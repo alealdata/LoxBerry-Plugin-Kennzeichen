@@ -33,7 +33,7 @@ import plates
 import presence
 import udp
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -46,10 +46,12 @@ CFG_FILE = os.path.join(CFGDIR, "kennzeichen.json")
 STATE_FILE = os.path.join(RAMDIR, "state.json")
 EVENTS_FILE = os.path.join(DATADIR, "events.json")
 JOURNAL_FILE = os.path.join(DATADIR, "journal.json")          # arrivals and departures of the own vehicles
+UNKNOWN_FILE = os.path.join(DATADIR, "unknown.json")
+UNKNOWN_MAX, UNKNOWN_S = 50, 7 * 86400
 PRESENCE_FILE = os.path.join(DATADIR, "presence.json")
 JOURNAL_MAX = 5000
 COURIER_S = 45                 # how often to look whether the delivery vehicle is still there
-COURIER_MAX_S = 1800
+COURIER_MAX_S, VISIT_MAX_S = 1800, 4 * 3600
 RECHECK_S = (30, 90, 240)      # look again after somebody moved: did the car stay or leave?
 LOG_FILE = os.path.join(LOGDIR, "kennzeichen.log")
 SETUP_LOG = os.path.join(LOGDIR, "setup.log")
@@ -356,7 +358,7 @@ class Camera:
         self.id = cid
         self.vals = {"busy": 0, "known": 0, "unknown": 0, "vehicle_id": 0, "confidence": 0, "counter": 0, "camera_ok": 1,
                      "courier": 0, "courier_id": 0, "delivered": 0, "passed": 0}
-        self.texts = {"vehicle": "-", "event_ts": "-", "last_event": "-", "courier_name": "-", "last_delivery": "-", "lettering": "-", "courier_today": "-"}
+        self.texts = {"vehicle": "-", "event_ts": "-", "last_event": "-", "courier_name": "-", "last_delivery": "-", "lettering": "-", "courier_today": "-", "last_visit": "-"}
         self.courier, self.said, self.day = None, {}, ""
         self.hold_until, self.last_seen, self.fails = 0, {}, 0
         self.error, self.last_scan = "", {}
@@ -365,7 +367,8 @@ class Camera:
 
 
 EVENT_TEXT = {"arrived": "eingetroffen", "left": "weggefahren", "stopped": "ist da (Zusteller)", "delivered": "Zustellung erfolgt",
-              "passed": "vorbeigefahren", "lettering": "Aufschrift gelesen"}
+              "passed": "vorbeigefahren",
+              "here": "ist da", "gone": "war da", "by": "vorbeigefahren", "lettering": "Aufschrift gelesen"}
 
 
 def ocr_ready():
@@ -397,17 +400,18 @@ class Daemon:
                 c.sent, c.full = {}, 0
                 saved = (read_json(PRESENCE_FILE, {}) or {}).get(c.id) or {}
                 known = {"%s_%d" % (p, v["id"]) for v in self.cfg["vehicles"] for p in ("vehicle", "arrived", "left", "present")}
-                known |= {"courier_day_%d" % s[0] for s in self.services()}
+                known |= {"%s_%d" % (p, s[0]) for s in self.services() for p in ("courier_day", "seen")}
                 for k in known:
                     c.vals.setdefault(k, 0)
                 for v in self.cfg["vehicles"]:
                     c.presence.setdefault(v["id"], saved.get(str(v["id"])) or {"present": None})
                     c.vals["present_%d" % v["id"]] = 1 if c.presence[v["id"]].get("present") else 0
-                for k in [k for k in c.vals if re.match(r"(vehicle|arrived|left|present|courier_day)_\d+$", k) and k not in known]:
+                for k in [k for k in c.vals if re.match(r"(vehicle|arrived|left|present|courier_day|seen)_\d+$", k) and k not in known]:
                     del c.vals[k]
                 for i in [i for i in c.presence if "present_%d" % i not in known]:
                     del c.presence[i]
                 self.courier_day(c)
+        self.tidy_unknown()                                   # plates go as soon as the switch is off
         want = self.cfg["mqtt"]["prefix"] if self.cfg["mqtt"]["enabled"] else None
         if self.mqtt and self.mqtt.prefix != want:
             self.mqtt.stop()
@@ -422,13 +426,13 @@ class Daemon:
         return lettering.service_list(self.cfg["courier"]) if self.cfg["courier"]["enabled"] else []
 
     def courier_day(self, c):
-        """0 = not here yet today, 1 = drove past, so there was nothing for us, 2 = delivered. From the journal, so it survives a restart"""
+        """0 = not here yet today, 1 = drove past (a courier had nothing for us), 2 = delivered or visited. From the journal, so it survives a restart"""
         c.day = time.strftime("%Y-%m-%d")
         best = {}
         for e in read_json(JOURNAL_FILE, []) or []:
             if time.strftime("%Y-%m-%d", time.localtime(e["ts"])) != c.day:
                 break                                          # newest first
-            n = {"passed": 1, "delivered": 2}.get(e["event"], 0)
+            n = {"passed": 1, "by": 1, "delivered": 2, "gone": 2}.get(e["event"], 0)
             if n and e["camera"] == c.id and n > best.get(e.get("service"), (0,))[0]:
                 best[e.get("service")] = (n, e["ts"])
         said = []
@@ -436,7 +440,7 @@ class Daemon:
             n, ts = best.get(s[0], (0, 0))
             c.vals["courier_day_%d" % s[0]] = n
             if n:
-                said.append((ts, "%s: %s %s" % (s[1], "zugestellt" if n == 2 else "vorbeigefahren, nichts dabei", time.strftime("%H:%M", time.localtime(ts)))))
+                said.append((ts, "%s: %s %s" % (s[1], ("war da" if n == 2 else "vorbeigefahren") if s[3] == "visit" else "zugestellt" if n == 2 else "vorbeigefahren, nichts dabei", time.strftime("%H:%M", time.localtime(ts)))))
         c.texts["courier_today"] = "; ".join(t for _ts, t in sorted(said)) or "-"
 
     def first_look(self, cams):
@@ -506,17 +510,21 @@ class Daemon:
         vote = plates.Vote(self.cfg["vehicles"], r["min_hits"], r["min_conf"], r["tolerant"])
         res = {}
         reported, times, repeat = set(), [], self.cfg["repeat_minutes"] * 60
-        tracks, view, r_min = {}, [], r["min_conf"]
+        tracks, view, r_min, final, spots = {}, [], r["min_conf"], set(), {}
         c.vals["busy"] = 1
         self.publish(c)
 
         def on_frame(f):
             times.append(f["ms"])
             vote.add(f["plates"])
+            if f.get("final"):
+                final.update(plates.normalize(p["text"]) for p in f["plates"])
             view[:] = f.get("view") or view
             w, h = f.get("size") or (0, 0)
             for p in f["plates"]:
                 v = plates.find_vehicle(p["text"], self.cfg["vehicles"], r["tolerant"])
+                if not v and w and p.get("box"):
+                    spots.setdefault(plates.normalize(p["text"]), []).append(((p["box"][0] + p["box"][2]) / 2.0 / w, (p["box"][1] + p["box"][3]) / 2.0 / h))
                 if not v or not w or p["conf"] < r_min or p.get("weakest", 1) < 0.5 or not p.get("box"):
                     continue
                 x1, y1, x2, y2 = p["box"]
@@ -561,27 +569,70 @@ class Daemon:
             self.worker_failed(str(e))
         finally:
             c.vals["busy"] = 0
-        unknown = vote.confirmed_unknown()
+        foreign = vote.confirmed_unknown()
+        unknown = {t: h for t, h in foreign.items() if not self.service_of([t])}      # adopted ones have their own values
         if not vote.confirmed_known() and unknown and source != "Nachkontrolle":
             text, h = max(unknown.items(), key=lambda kv: (kv[1]["hits"], kv[1]["conf"]))
-            self.report(c, 0, h, text)
-        result = "erkannt" if vote.confirmed_known() else "unbekannt" if unknown else "unsicher" if vote.unsure() else "nichts"
+            road = cam.get("ground") and not any(presence.inside(p, cam["ground"]) for p in spots.get(text, [])[-1:])
+            self.report(c, 0, h, "" if road else text)            # no plates from the public road
+        result = "erkannt" if vote.confirmed_known() else "unbekannt" if foreign else "unsicher" if vote.unsure() else "nichts"
         c.last_scan = {"ts": int(t0), "frames": vote.frames, "seconds": round(time.time() - t0, 1), "result": result,
                        "ms": int(sum(times) / len(times)) if times else 0}
         if not c.error and not self.worker_error:
             log("INFO", "%s: %s nach %d Bildern (%.1f s, %d ms je Bild)" % (cid, result, vote.frames, c.last_scan["seconds"], c.last_scan["ms"]))
         self.publish(c)
         if not c.error and not self.worker_error:
-            self.look_for_courier(c, res.get("foreign", 0))
+            self.look_for_courier(c, res.get("foreign", 0), foreign, final, source, spots)
 
-    def look_for_courier(self, c, foreign):
+    def service_of(self, texts):
+        """the user's own entry with one of these plates, like the result of find_service"""
+        own = [{"id": s[0], "name": s[1], "plate": s[5]} for s in self.services() if s[5]]
+        for t in texts:
+            v = plates.find_vehicle(t, own, self.cfg["recognition"]["tolerant"])
+            if v:
+                return v["id"], v["name"], 99
+        return None
+
+    def remember_unknown(self, c, seen, text):
+        """for "Unbekannte Fahrzeuge": the plate only if the user switched that on; everything is deleted after seven days"""
+        now, rows = int(time.time()), read_json(UNKNOWN_FILE, []) or []
+        plate = max(seen, key=lambda t: seen[t]["hits"]) if seen and self.cfg["keep_unknown"] else ""
+        if plate or text:
+            old = next((r for r in rows if plate and r["plate"] == plate or text and r["text"] == text and not (plate and r["plate"])), None)
+            row = dict(old or {"count": 0, "text": "", "plate": ""}, ts=now, camera=c.id)
+            row.update(count=row["count"] + 1, plate=plate or row["plate"], text=text or row["text"])
+            rows = [row] + [r for r in rows if r is not old]
+        self.save_unknown([r for r in rows if now - r["ts"] < UNKNOWN_S][:UNKNOWN_MAX])
+
+    def save_unknown(self, rows):
+        if not self.cfg["keep_unknown"]:
+            rows = [dict(r, plate="") for r in rows if r["text"]]
+        if rows != (read_json(UNKNOWN_FILE, []) or []):
+            try:
+                write_json(UNKNOWN_FILE, rows, 0o600)
+            except OSError as e:
+                log("ERROR", "Liste der unbekannten Fahrzeuge nicht speicherbar: %s" % e)
+
+    def tidy_unknown(self):
+        if not self.cfg["keep_unknown"] and any(e.get("plate") for e in self.events):
+            self.events = [{k: x for k, x in e.items() if k != "plate"} for e in self.events]
+            try:
+                write_json(EVENTS_FILE, self.events, 0o600)
+            except OSError as e:
+                log("ERROR", "Ereignisse nicht speicherbar: %s" % e)
+        self.save_unknown([r for r in read_json(UNKNOWN_FILE, []) or [] if time.time() - r["ts"] < UNKNOWN_S])
+
+    def look_for_courier(self, c, foreign, seen=None, final=(), source="", spots=None):
         """after the own vehicles, so that they never have to wait for it"""
         cfg = self.cfg["courier"]
-        if not cfg["enabled"] or not (foreign or c.courier) or not ocr_ready():
+        seen, read = seen or {}, bool(foreign or c.courier) and ocr_ready()
+        if not cfg["enabled"] or not (read or seen or c.courier):
             return
         try:
-            res = self.worker.call({"cmd": "lettering", "folder": OCR_DIR, "threads": self.cfg["recognition"]["threads"],
-                                    "place": c.courier["place"] if c.courier else None}, 60)
+            res = {"ok": True}
+            if read:
+                res = self.worker.call({"cmd": "lettering", "folder": OCR_DIR, "threads": self.cfg["recognition"]["threads"],
+                                        "place": c.courier["place"] if c.courier else None}, 60)
         except WorkerError as e:
             log("WARNING", "%s: Aufschrift nicht lesbar: %s" % (c.id, e))
             return
@@ -589,28 +640,49 @@ class Daemon:
             log("WARNING", "%s: Aufschrift nicht lesbar: %s" % (c.id, res.get("error")))
             return
         services = self.services()
+        visits, category = {s[0] for s in services if s[3] == "visit"}, {s[0]: s[4] for s in services}
         find = lambda k: lettering.find_service(res[k]["texts"], services) if res.get(k) else None  # noqa: E731
         moving, still, now, old = find("moving"), find("still"), int(time.time()), c.courier
+        there, plate = find("there"), self.service_of(final)
+        moving, still, there = moving or self.service_of(seen), still or plate, there or plate
         if moving and not still and res.get("stands"):         # stopped, but the lettering is not legible from here
             still = moving
         said = lettering.presentable([t for k in ("moving", "still") if res.get(k) for t in res[k]["texts"]])
-        event, c.courier = lettering.courier_step(old, moving, still, find("there"), res.get("place"), now)
-        if event == "passed" and now - max(c.said.get("%s %s" % (k, moving[0]), 0) for k in ("delivered", "passed")) < 900:
+        event, c.courier = lettering.courier_step(old, moving, still, there, res.get("place"), now)
+        if event == "passed" and now - max(c.said.get("%s %s" % (k, moving[0]), 0) for k in ("delivered", "passed", "gone", "by")) < 900:
             event = ""                                         # on the way back, or turned round
+        ground = next((x.get("ground") for x in self.cfg["cameras"] if x["id"] == c.id), None)
+        box, at = res.get("place"), [p for t in seen for p in (spots or {}).get(t, [])[-1:]]
+        if box:                                                # where its wheels are
+            at.append((box[0] + box[2] / 2.0, min(0.99, box[1] + box[3])))
+        where = ("own" if any(presence.inside(p, ground) for p in at) else "street") if ground and at else ""
+        if c.courier:
+            c.courier.setdefault("where", where)
         text = ", ".join(said) if cfg["lettering"] else ""
         if text:
             c.texts["lettering"] = text
         hit = old or c.courier or (moving and {"id": moving[0], "name": moving[1], "sure": moving[2]}) or None
-        c.vals["courier"] = 1 if c.courier else 0
-        if c.courier or not (c.vals["delivered"] or c.vals["passed"]):
-            c.vals["courier_id"] = c.courier["id"] if c.courier else 0
+        visit = bool(hit) and hit["id"] in visits
+        here = c.courier if c.courier and not visit else None      # these values are only for delivery services
+        c.vals["courier"] = 1 if here else 0
+        if here or not (c.vals["delivered"] or c.vals["passed"]):
+            c.vals["courier_id"] = here["id"] if here else 0
+        if hit and ("seen_%d" % hit["id"]) in c.vals and (event or c.courier):
+            c.vals["seen_%d" % hit["id"]] = 1
+            c.hold_until = max(c.hold_until, time.time() + self.cfg["hold_seconds"])
         if c.courier:
-            c.texts["courier_name"] = c.courier["name"]
-            if now - c.courier["since"] < COURIER_MAX_S:
-                c.recheck = sorted(c.recheck + [time.time() + (8 if c.courier["missing"] else COURIER_S)])
+            stay = now - c.courier["since"]
+            if here:
+                c.texts["courier_name"] = c.courier["name"]
+            if stay < (VISIT_MAX_S if visit else COURIER_MAX_S):
+                c.recheck = sorted(c.recheck + [time.time() + (8 if c.courier["missing"] else COURIER_S if stay < 900 else 180)])
             else:
                 c.courier, event, hit = None, "delivered", old or c.courier
                 c.vals["courier"] = c.vals["courier_id"] = 0
+        if visit:
+            event = {"stopped": "here", "delivered": "gone", "passed": "by"}.get(event, event)
+            if event:
+                c.texts["last_visit"] = "%s: %s %s %s" % (category[hit["id"]], hit["name"], EVENT_TEXT[event], time.strftime("%d.%m. %H:%M"))
         if event == "delivered":
             c.vals["delivered"], c.vals["courier_id"] = 1, hit["id"]
             c.texts.update(courier_name=hit["name"], last_delivery="%s %s" % (hit["name"], time.strftime("%d.%m. %H:%M")))
@@ -619,15 +691,18 @@ class Daemon:
             c.vals["passed"], c.vals["courier_id"], c.texts["courier_name"] = 1, hit["id"], hit["name"]
             c.hold_until = time.time() + self.cfg["hold_seconds"]
         if event:
-            self.entry(c, {"id": 0, "service": hit["id"], "vehicle": hit["name"], "event": event, "text": text or (old or {}).get("text", ""), "sure": hit.get("sure", 0)},
-                       now - old["since"] if old and event == "delivered" else None)
+            self.entry(c, {"id": 0, "service": hit["id"], "category": category.get(hit["id"], ""), "vehicle": hit["name"], "event": event, "text": text or (old or {}).get("text", ""), "sure": hit.get("sure", 0), "where": hit.get("where", where)},
+                       now - old["since"] if old and event in ("delivered", "gone") else None)
             c.said["%s %s" % (event, hit["id"])] = now
             self.courier_day(c)
         elif text and not old and not moving and now - c.said.get(text, 0) > 900:
-            self.entry(c, {"id": 0, "vehicle": "fremdes Fahrzeug", "event": "lettering", "text": text}, None)
+            self.entry(c, {"id": 0, "vehicle": "fremdes Fahrzeug", "event": "lettering", "text": text, "where": where}, None)
             c.said[text] = now
         if c.courier and text:
             c.courier["text"] = text
+        if not old and not moving and source != "Nachkontrolle":
+            # on the public road only the lettering counts, never the plate
+            self.remember_unknown(c, {} if where == "street" else seen, text)
         c.said = {k: t for k, t in c.said.items() if now - t < 3600}
         self.publish(c)
 
@@ -638,7 +713,7 @@ class Daemon:
             if not v.get("enabled", True):
                 continue
             old, t = c.presence.get(v["id"]) or {"present": None}, tracks.get(v["id"])
-            event, new = presence.decide(old, t, cam.get("zone"), presence.same_view(old.get("view"), view))
+            event, new = presence.decide(old, t, cam.get("zone"), presence.same_view(old.get("view"), view), cam.get("ground"))
             if t and view:
                 new["view"] = list(view)
             if event or new.get("present") != old.get("present"):
@@ -692,7 +767,7 @@ class Daemon:
         c.texts.update(vehicle=name, event_ts=time.strftime("%Y-%m-%d %H:%M:%S"))
         c.hold_until = time.time() + self.cfg["hold_seconds"]
         ev = {"ts": int(time.time()), "camera": c.id, "vehicle": name, "id": vid, "conf": c.vals["confidence"], "hits": hit["hits"]}
-        if not v and self.cfg["keep_unknown"]:
+        if not v and text and self.cfg["keep_unknown"]:
             ev["plate"] = text                            # foreign plates are personal data: only on request
         self.events = ([ev] + self.events)[:100]
         try:
@@ -734,7 +809,7 @@ class Daemon:
             if self.mqtt and self.mqtt.connected:
                 for k, v in list(texts.items()) + list(vals.items()):
                     # a retained "known" would open or switch something again after a restart of the gateway
-                    self.mqtt.publish("%s/%s/%s" % (self.mqtt.prefix, c.id, k), v, retain=k in ("camera_ok", "event_ts", "courier", "last_delivery", "courier_today") or k.startswith(("present_", "courier_day_")))
+                    self.mqtt.publish("%s/%s/%s" % (self.mqtt.prefix, c.id, k), v, retain=k in ("camera_ok", "event_ts", "courier", "last_delivery", "courier_today", "last_visit") or k.startswith(("present_", "courier_day_")))
             u = self.cfg["udp"]
             if u["enabled"] and vals:
                 _ok, err = udp.send(udp.target_host(LBHOME, u["ms"]), u["port"], [p for _k, p in udp.datagrams(vals, c.id)])
@@ -750,9 +825,9 @@ class Daemon:
         if c.hold_until and time.time() >= c.hold_until:
             c.hold_until = 0
             for k in c.vals:
-                if k == "courier_id" and c.courier:
+                if c.courier and k in ("courier_id", "seen_%d" % c.courier["id"]) and (k != "courier_id" or c.vals["courier"]):
                     continue
-                if k in ("known", "unknown", "vehicle_id", "delivered", "passed", "courier_id") or k.startswith(("vehicle_", "arrived_", "left_")):
+                if k in ("known", "unknown", "vehicle_id", "delivered", "passed", "courier_id") or k.startswith(("vehicle_", "arrived_", "left_", "seen_")):
                     c.vals[k] = 0
 
     def write_state(self):
@@ -786,6 +861,7 @@ class Daemon:
                 self.release(c)
                 if c.day != time.strftime("%Y-%m-%d"):
                     self.courier_day(c)
+                    self.tidy_unknown()
                 self.publish(c)
                 if c.recheck and time.time() >= c.recheck[0]:
                     c.recheck.pop(0)
@@ -892,7 +968,8 @@ def output_list(cfg):
            ("busy", "Erkennung läuft"), ("confidence", "Sicherheit in %"), ("counter", "Zähler"), ("camera_ok", "Kamera in Ordnung"),
            ("courier", "Zusteller da"), ("courier_id", "Zusteller-Nr."), ("delivered", "Zustellung erfolgt"), ("passed", "Zusteller vorbeigefahren")]
     if cfg["courier"]["enabled"]:
-        out += [("courier_day_%d" % s[0], "%s heute (1 = nichts dabei, 2 = zugestellt)" % s[1]) for s in lettering.service_list(cfg["courier"])]
+        out += [("courier_day_%d" % s[0], ("%s heute (1 = vorbeigefahren, 2 = war da)" if s[3] == "visit" else "%s heute (1 = nichts dabei, 2 = zugestellt)") % s[1]) for s in lettering.service_list(cfg["courier"])]
+        out += [("seen_%d" % s[0], "%s erkannt" % s[1]) for s in lettering.service_list(cfg["courier"])]
     return out + [("%s_%d" % (k, v["id"]), "%s %s" % (v["name"], t)) for v in cfg["vehicles"]
                   for k, t in (("vehicle", "erkannt"), ("arrived", "eingetroffen"), ("left", "weggefahren"), ("present", "anwesend"))]
 
@@ -960,6 +1037,22 @@ def main():
                 p["vehicle"] = v["name"] if v else ""
                 p["enough"] = p["conf"] >= cfg["recognition"]["min_conf"] and p["weakest"] >= 0.5
                 p["width"] = p["box"][2] - p["box"][0]
+        elif a.action == "try":                            # test picture of a camera that is not entered yet; the login comes in a file, not as argument
+            if not re.match(r"^try_[a-f0-9]{16}$", a.camera):
+                raise ValueError("Angaben fehlen")
+            path = os.path.join(RAMDIR, a.camera)
+            cam = read_json(path, None)
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            if not cam:
+                raise ValueError("Angaben fehlen")
+            w = Worker()
+            try:
+                out = w.call({"cmd": "picture", "camera": cam, "out": os.path.join(RAMDIR, "preview__test.jpg")}, 40)
+            finally:
+                w.stop()
         elif a.action == "discover":
             out = discover.discover()
             own = {urlsplit(c["url"]).hostname: c["id"] for c in cfg["cameras"]}

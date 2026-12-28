@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Lettering of a foreign vehicle: which delivery service is it, and what is written on it?
+"""Lettering of a foreign vehicle: which delivery service or known visitor is it, and what is written on it?
 
 The upper part needs no image library (matching, privacy filter), the class Reader reads text with the PP-OCR models
 of the package rapidocr (Apache 2.0) through onnxruntime.
@@ -17,6 +17,7 @@ SERVICES = (
     (7, "FedEx", ("fedex",)),
     (8, "Hermes", ("hermes",)),
 )
+COURIER = "Zusteller"
 OWN_FIRST = 21           # numbers of the services the user adds
 PLATE = re.compile(r"^[A-Z]{1,3}[0-9]{1,5}[A-Z]{0,3}$|^[A-Z]{1,3}[0-9]{1,3}[A-Z0-9]{2,4}$")
 
@@ -25,43 +26,56 @@ def words(text):
     return re.findall(r"[^\W_]+", str(text or "").lower())
 
 
+def distance(a, b, most):
+    """number of wrong, missing or additional characters; gives up above most"""
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        old, row = row, [i]
+        for j, y in enumerate(b, 1):
+            row.append(min(old[j] + 1, row[j - 1] + 1, old[j - 1] + (x != y)))
+        if min(row) > most:
+            return most + 1
+    return row[-1]
+
+
 def near(a, b):
-    """equal, or one wrong character in words of five and more letters (short names like DPD must fit exactly)"""
+    """equal, or a few wrong characters in longer words: one from five letters on, two from ten, three from fifteen.
+    Short names like DPD must fit exactly"""
     if a == b:
         return True
-    if min(len(a), len(b)) < 5 or abs(len(a) - len(b)) > 1:
-        return False
-    if len(a) == len(b):
-        return sum(x != y for x, y in zip(a, b)) <= 1
-    if len(a) > len(b):
-        a, b = b, a
-    return any(a == b[:i] + b[i + 1:] for i in range(len(b)))
+    most = min(len(a), len(b)) // 5
+    return most > 0 and abs(len(a) - len(b)) <= most and distance(a, b, most) <= most
 
 
 def service_list(cfg):
-    """built-in services that are switched on, then the user's own ones: [(number, name, words)]"""
+    """built-in services that are switched on, then the user's own letterings: [(number, name, words, kind, category, plate)]
+    The category is free text (Müllabfuhr, Rauchfangkehrer ...). kind: "courier" for the category Zusteller, otherwise visit"""
     off = set(cfg.get("off") or [])
-    out = [s for s in SERVICES if s[0] not in off]
+    out = [s + ("courier", COURIER, "") for s in SERVICES if s[0] not in off]
     for i, s in enumerate(cfg.get("own") or []):
         w = tuple(str(x).lower().strip() for x in s.get("words") or [] if len(str(x).strip()) >= 3)
-        if s.get("name") and w:
-            out.append((OWN_FIRST + i, str(s["name"]), w))
+        if s.get("name") and (w or s.get("plate")):
+            cat = str(s.get("category") or COURIER)
+            out.append((int(s.get("no") or OWN_FIRST + i), str(s["name"]), w, "courier" if cat.lower() == COURIER.lower() else "visit", cat, str(s.get("plate") or "")))
     return out
 
 
 def find_service(texts, services):
-    """-> (number, name, certainty in %) or None"""
-    said = [words(t["text"]) for t in texts]
+    """-> (number, name, certainty in %) or None. All words of an entry must be on the vehicle, no matter in which line"""
+    said = [(w, t["conf"]) for t in texts for w in words(t["text"])]
     best = None
-    for no, name, keys in services:
+    for no, name, keys, *_rest in services:
         for key in keys:
-            k = words(key)
-            for t, w in zip(texts, said):
-                if any(all(near(x, y) for x, y in zip(k, w[i:i + len(k)])) for i in range(len(w) - len(k) + 1)):
-                    sure = int(round(100 * t["conf"]))
-                    if not best or sure > best[2]:
-                        best = (no, name, sure)
-    return best
+            sure = []
+            need = words(key)
+            for k in need:
+                # long words also inside a longer one: the reader likes to swallow the blank between two words
+                sure.append(max([c for w, c in said if near(k, w) or len(k) >= (5 if len(need) > 1 else 6) and k in w] or [0]))
+            if sure and min(sure) > 0:
+                rank = (len(sure), min(sure))                  # "Post Huber" beats "Post"
+                if not best or rank > best[0]:
+                    best = (rank, (no, name, int(round(100 * min(sure)))))
+    return best[1] if best else None
 
 
 def added(texts, before):

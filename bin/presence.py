@@ -9,6 +9,15 @@ VIEW_SAME = 0.6          # correlation of two small pictures above which the cam
 
 
 def inside(pos, zone):
+    """zone: rectangle {"x", "y", "w", "h"} or polygon [[x, y], ...]"""
+    if isinstance(zone, list):
+        if not pos or len(zone) < 3:
+            return False
+        hit = False
+        for (x1, y1), (x2, y2) in zip(zone, zone[1:] + zone[:1]):
+            if (y1 > pos[1]) != (y2 > pos[1]) and pos[0] < (x2 - x1) * (pos[1] - y1) / float(y2 - y1) + x1:
+                hit = not hit
+        return hit
     return bool(zone and pos) and zone["x"] <= pos[0] <= zone["x"] + zone["w"] and zone["y"] <= pos[1] <= zone["y"] + zone["h"]
 
 
@@ -37,14 +46,15 @@ class Track:
         self.moved = self.moved or moved(self.first, pos, width)
 
 
-def decide(state, track, zone, view_ok):
-    """state: {"present": None|0|1, "pos": [x, y], "missing": n} -> ("arrived"|"left"|"", new state)"""
+def decide(state, track, zone, view_ok, ground=None):
+    """state: {"present": None|0|1, "pos": [x, y], "missing": n} -> ("arrived"|"left"|"", new state)
+    ground: the own property as polygon. A car that stands outside, on the road, is not at home"""
     new = dict(state)
     present, zone = state.get("present"), zone or None
     if track:
         new.update(pos=list(track.last), width=track.width, missing=0)
         started, ended = inside(track.first, zone), inside(track.last, zone)
-        if track.visible or ended:
+        if track.visible and (not ground or inside(track.last, ground)) or ended:
             new["present"] = 1
             if present == 0 or present is None and track.moved:
                 return "arrived", new

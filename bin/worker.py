@@ -194,6 +194,30 @@ def open_camera(cam):
 
 # ------------------------------------------------------------------ recognition
 
+def negative(img):
+    import cv2
+    return 255 - cv2.cvtColor(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+
+
+def red_plates(img, parts, most=6):
+    """boxes of red things the size of a plate, biggest first. Mopeds in Austria have white letters on red (motorcycles: black on white), which the
+    detector does not know; the red area itself is the plate and is read directly as a negative, 15 % wider"""
+    import cv2
+    import numpy as np
+    h, w = img.shape[:2]
+    k = min(1.0, 1280.0 / w)
+    hsv = cv2.cvtColor(cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img, cv2.COLOR_BGR2HSV)
+    m = cv2.inRange(hsv, (0, 110, 60), (9, 255, 255)) | cv2.inRange(hsv, (170, 110, 60), (180, 255, 255))
+    st = cv2.connectedComponentsWithStats(cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)))[2]
+    out = []
+    for x, y, bw, bh, area in sorted(st[1:].tolist(), key=lambda c: -c[4]):
+        cx, cy, pad = (x + bw / 2.0) / k, (y + bh / 2.0) / k, 0.15 * max(bw, bh)
+        if 16 <= bw <= 200 and 12 <= bh <= 200 and 0.2 <= bh / float(bw) <= 2.6 and area > 0.45 * bw * bh and any(
+                px <= cx <= px + pw and py <= cy <= py + ph for px, py, pw, ph in parts):
+            out.append((max(0, int((x - pad) / k)), max(0, int((y - pad) / k)), min(w, int((x + bw + pad) / k)), min(h, int((y + bh + pad) / k))))
+    return out[:most]
+
+
 class PlateAnalyzer:
     name = "plates"
 
@@ -210,20 +234,40 @@ class PlateAnalyzer:
         self.alpr = ALPR(detector_model="yolo-v9-t-384-license-plate-end2end", ocr_model="cct-xs-v2-global-model",
                          detector_providers=cpu, ocr_providers=cpu, detector_sess_options=opts(), ocr_sess_options=opts())
 
+    def read_red(self, img, x1, y1, x2, y2):
+        """five slightly different cuttings vote (20 ms each); a single one often mistakes one letter"""
+        size, votes = max(x2 - x1, y2 - y1) / 1.3, {}
+        for extra in (0, -0.05, 0.05, 0.1, 0.15):
+            d = int(extra * size)
+            o = self.alpr.ocr.predict(negative(img[max(0, y1 - d):y2 + d, max(0, x1 - d):x2 + d]))
+            if not o or len(o.text or "") < 5:
+                if not extra:
+                    return None                               # a tail light, not a plate
+                continue
+            c = o.confidence
+            c = [float(x) for x in c][:len(o.text)] if hasattr(c, "__len__") else [float(c)]
+            votes.setdefault(o.text.replace("I", "1").replace("O", "0"), []).append((sum(c) / len(c), o))
+        best = max(votes.values(), key=lambda v: sum(x[0] for x in v))
+        return max(best, key=lambda x: x[0])[1] if len(best) > 1 else None
+
     def analyze(self, img, roi, parts=None, tile=840):
         h, w = img.shape[:2]
         rx, ry, rw, rh = roi_pixels(roi, w, h)
-        found = []
-        for ox, oy, tw, th in parts or [(rx + x, ry + y, tw, th) for x, y, tw, th in tiles(rw, rh, tile)]:
+        found, parts = [], parts or [(rx + x, ry + y, tw, th) for x, y, tw, th in tiles(rw, rh, tile)]
+
+        def add(ocr, box, least=1):
+            if not ocr or len(ocr.text or "") < least:
+                return
+            c = ocr.confidence
+            # one value per character position; the empty positions at the end would only embellish the average
+            c = [float(x) for x in c][:len(ocr.text)] if hasattr(c, "__len__") else [float(c)]
+            found.append({"text": ocr.text, "conf": round(sum(c) / len(c), 3), "weakest": round(min(c), 3), "box": box, "region": ocr.region or ""})
+        for ox, oy, tw, th in parts:
             for r in self.alpr.predict(img[oy:oy + th, ox:ox + tw].copy()):
-                if not r.ocr or not r.ocr.text:
-                    continue
-                c = r.ocr.confidence
-                # one value per character position; the empty positions at the end would only embellish the average
-                c = [float(x) for x in c][:len(r.ocr.text)] if hasattr(c, "__len__") else [float(c)]
                 b = r.detection.bounding_box
-                found.append({"text": r.ocr.text, "conf": round(sum(c) / len(c), 3), "weakest": round(min(c), 3),
-                              "box": [int(b.x1) + ox, int(b.y1) + oy, int(b.x2) + ox, int(b.y2) + oy], "region": r.ocr.region or ""})
+                add(r.ocr, [int(b.x1) + ox, int(b.y1) + oy, int(b.x2) + ox, int(b.y2) + oy])
+        for x1, y1, x2, y2 in red_plates(img, parts):
+            add(self.read_red(img, x1, y1, x2, y2), [x1, y1, x2, y2], 5)
         return merge_boxes([f for f in found if not is_overlay(f["box"], w, h)])
 
 
@@ -354,7 +398,7 @@ def scan(req, requests):
     places, seen, begin = {}, set(), time.time()
     end, wait = begin + base, float(req.get("wait", base))
     LAST.update(views=[], place=None, first=None, final=None)
-    moved, confirm = False, []
+    moved, confirm, strange = False, [], {}
 
     def grab():
         while True:
@@ -383,6 +427,8 @@ def scan(req, requests):
             v = own(p)
             if v:
                 ids[v["id"]] = p["box"]
+            else:                                              # where foreign plates were last
+                strange[p["text"]] = ((p["box"][0] + p["box"][2]) / 2.0 / img.shape[1], (p["box"][1] + p["box"][3]) / 2.0 / img.shape[0])
         score = (len(ids), len(res))
         if st["best"] is None or score >= st["best"][0]:            # the most telling picture, otherwise the newest
             st["best"] = (score, img, res)
@@ -449,7 +495,7 @@ def scan(req, requests):
             must = set(spots)
             there = set()
             if last_full and spots:                              # quick: only where the own vehicles were last
-                there = set(look(img, [spot(p, w, h) for p in spots.values()], True))
+                there = set(look(img, [spot(p, w, h) for p in list(spots.values()) + list(strange.values())[-3:]], True))
             if last_full and not spots:
                 look(img, None, True, 720)                       # nobody found: once more with smaller parts
             elif not last_full or must - there:

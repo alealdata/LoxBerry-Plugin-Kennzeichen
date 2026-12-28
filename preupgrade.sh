@@ -9,7 +9,7 @@ mkdir -p "$KEEP"
 if [ -f "$LBHOME/config/plugins/$PFOLDER/kennzeichen.json" ]; then
     cp -p "$LBHOME/config/plugins/$PFOLDER/kennzeichen.json" "$KEEP/kennzeichen.json" && echo "<OK> Einstellungen gesichert"
 fi
-for x in venv models events.json journal.json presence.json; do
+for x in venv models events.json journal.json presence.json unknown.json; do
     [ -e "$DATA/$x" ] && { rm -rf "${KEEP:?}/$x"; mv "$DATA/$x" "$KEEP/$x"; }
 done
 exit 0

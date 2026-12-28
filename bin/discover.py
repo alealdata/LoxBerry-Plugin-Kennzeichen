@@ -29,10 +29,13 @@ PROBE = ('<?xml version="1.0" encoding="UTF-8"?><e:Envelope xmlns:e="http://www.
          '<e:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></e:Body></e:Envelope>')
 
 VENDORS = (("INSTAR", r"\binstar\b"), ("Hikvision", r"\bhikvision\b"), ("Dahua", r"\bdahua\b"), ("Amcrest", r"\bamcrest\b"),
-           ("Reolink", r"\breolink\b"), ("Axis", r"\baxis\b"))
+           ("Reolink", r"\breolink\b"), ("Axis", r"\baxis\b"), ("Shelly", r"\bshelly"), ("eufy", r"\beufy\b"), ("Synology", r"\bsynology\b"))
+NO_CAMERA = ("Synology",)            # offers a video stream (Surveillance Station) but is none
+MACS = {"8c:85:80": "eufy"}          # Smart Innovation (Anker): only a guess
 
 # picture addresses from the documentation of the makers; {w} = address of the web server, {ip} = address.
 # INSTAR: wiki.instar.com "UltraHD Series CGI List"; Axis: developer.axis.com "Video streaming";
+# Shelly: shelly-api-docs.shelly.cloud "Camera" (snapshot: tried with a S1CM-0DXW00); eufy: usual address, the app shows the real one;
 # Reolink: support article 900000630706; Hikvision: "RTSP and HTTP URLs"; Dahua/Amcrest: Amcrest HTTP API
 PATHS = {
     "INSTAR": (("Einzelbild", "{w}/snap.cgi?chn=11"), ("Videostrom", "rtsp://{ip}:554/livestream/11")),
@@ -41,6 +44,8 @@ PATHS = {
     "Amcrest": (("Einzelbild", "{w}/cgi-bin/snapshot.cgi?channel=1"),),
     "Reolink": (("Videostrom", "rtsp://{ip}:554/Preview_01_main"),),
     "Axis": (("Einzelbild", "{w}/axis-cgi/jpg/image.cgi"),),
+    "Shelly": (("Einzelbild", "{w}/camera/0/snapshot"), ("Videostrom", "rtsp://{ip}:554/stream/0")),
+    "eufy": (("Videostrom", "rtsp://{ip}:554/live0"),),
 }
 
 
@@ -168,7 +173,7 @@ def talk(ip, port, request, limit=65536):
                 if not part:
                     break
                 out += part
-                if request.startswith("OPTIONS") and b"\r\n\r\n" in out:
+                if not request.startswith("GET") and b"\r\n\r\n" in out:
                     break
     except OSError:
         pass
@@ -177,6 +182,26 @@ def talk(ip, port, request, limit=65536):
 
 def is_rtsp(ip):
     return talk(ip, RTSP_PORT, "OPTIONS rtsp://%s:%d/ RTSP/1.0\r\nCSeq: 1\r\n\r\n" % (ip, RTSP_PORT), 4096).startswith("RTSP/1.")
+
+
+def rtsp_paths(ip):
+    """addresses of other makers this device knows, asked without a login. Many devices say 401 to everything: then this tells nothing"""
+    def code(path):
+        a = talk(ip, RTSP_PORT, "DESCRIBE rtsp://%s:%d%s RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n" % (ip, RTSP_PORT, path), 200)
+        return a[9:12] if a.startswith("RTSP/1.") else ""
+    if code("/kennzeichen-gibt-es-nicht") not in ("400", "404"):
+        return []
+    paths = sorted({p.split(":554", 1)[1] for v in PATHS.values() for _l, p in v if p.startswith("rtsp")})
+    return [{"label": "Videostrom", "url": "rtsp://%s:554%s" % (ip, p)} for p in paths if code(p) in ("200", "401")]
+
+
+def macs():
+    exe = shutil.which("ip") or shutil.which("ip", path="/usr/sbin:/sbin:/usr/bin:/bin")
+    try:
+        t = subprocess.run([exe, "-4", "neigh"], capture_output=True, text=True, timeout=5).stdout if exe else ""
+    except (OSError, subprocess.SubprocessError):
+        t = ""
+    return {ip: mac.lower() for ip, mac in re.findall(r"^(\S+) .*?lladdr ([0-9a-fA-F:]{17})", t, re.M)}
 
 
 def web_name(ip, port):
@@ -196,14 +221,19 @@ def addresses(maker, ip, web_port, rtsp):
             if (rtsp if p.startswith("rtsp") else web)]
 
 
-def describe(ip, info, rtsp):
+def describe(ip, info, rtsp, mac=""):
     d = {"ip": ip, "onvif": bool(info), "rtsp": rtsp, "vendor": (info or {}).get("vendor", ""), "model": (info or {}).get("model", "")}
     special = (info or {}).get("ports", set()) - {80}                 # the ONVIF port usually delivers no pictures
     ports = [p for p in WEB_PORTS if is_open(ip, p)]
     port = next((p for p in ports if p not in special), ports[0] if ports else 0)
     if port and not d["vendor"]:
         d["vendor"] = vendor(web_name(ip, port))
-    d["urls"] = addresses(d["vendor"], ip, port, rtsp)
+    d["guess"] = not d["vendor"] and mac[:8] in MACS
+    if d["guess"]:
+        d["vendor"] = MACS[mac[:8]]
+    d["web"] = "http://%s%s/" % (ip, "" if port == 80 else ":%d" % port) if port else ""
+    d["camera"] = d["vendor"] not in NO_CAMERA
+    d["urls"] = addresses(d["vendor"], ip, port, rtsp) or (rtsp_paths(ip) if rtsp and d["camera"] else [])
     return d
 
 
@@ -221,5 +251,7 @@ def discover(network=None):
         listener.join(LISTEN_S + 2)
         onv = dict(cams)
         ips = sorted(set(onv) | video, key=lambda i: (i not in onv, ipaddress.ip_address(i)))[:MAX_CAMERAS]
-        out = list(pool.map(lambda i: describe(i, onv.get(i), i in video), ips))
+        mac = macs()
+        out = list(pool.map(lambda i: describe(i, onv.get(i), i in video, mac.get(i, "")), ips))
+        out.sort(key=lambda c: not c["camera"])
     return {"ok": True, "network": str(net), "seconds": round(time.time() - t0, 1), "cameras": out}

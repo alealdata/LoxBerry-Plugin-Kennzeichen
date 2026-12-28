@@ -100,6 +100,28 @@ for line in sys.stdin:
 '''
 
 
+class Red(unittest.TestCase):
+    """red plates of mopeds; needs OpenCV"""
+
+    def test_places(self):
+        try:
+            import cv2                                      # noqa: F401
+            import numpy as np
+        except ImportError:
+            self.skipTest("OpenCV fehlt")
+        import worker
+        img = np.full((1440, 2560, 3), 110, np.uint8)
+        img[700:810, 1000:1080] = (40, 30, 180)              # plate, BGR
+        img[100:900, 1900:2500] = (40, 30, 180)              # a red car is too big
+        img[300:306, 300:306] = (40, 30, 180)                # a small light
+        full = [(0, 0, 2560, 1440)]
+        boxes = worker.red_plates(img, full)
+        self.assertEqual(len(boxes), 1)
+        x1, y1, x2, y2 = boxes[0]
+        self.assertTrue(x1 < 1000 and y1 < 700 and x2 > 1080 and y2 > 810 and x2 - x1 < 130)
+        self.assertEqual(worker.red_plates(img, [(0, 0, 500, 500)]), [])
+
+
 class Service(unittest.TestCase):
     def setUp(self):
         for d in (kz.CFGDIR, kz.DATADIR, kz.LOGDIR, kz.RAMDIR):
@@ -271,6 +293,17 @@ class Presence(unittest.TestCase):
         self.assertEqual(self.go(1, None, pos=OUT, missing=1, view=False), ("", 1))              # camera turned
         self.assertEqual(self.go(1, track(OUT, visible=False), pos=OUT), ("", 1))                # somebody stands in front of it
 
+    def test_ground(self):
+        g = [[0, .77], [.3, .5], [.64, .25], [.68, 0], [1, 0], [1, 1], [0, 1]]             # road at the upper left
+        for p, own in ((IN, True), (OUT, True), ((.05, .9), True), ((.05, .5), False), ((.4, .1), False), ((.6, .1), False)):
+            self.assertEqual(presence.inside(p, g), own, p)
+        road, road2 = (.1, .5), (.4, .2)
+        go = lambda p, t, pos=IN: presence.decide({"present": p, "pos": list(pos)}, t, GARAGE, True, g)[0]  # noqa: E731
+        self.assertEqual(go(0, track(road, road2)), "")                                          # stands on the road
+        self.assertEqual(go(0, track(road, OUT)), "arrived")
+        self.assertEqual(go(1, track(IN, OUT, road)), "left")                                    # stops on the road, still visible
+        self.assertEqual(go(1, track(IN)), "")
+
     def test_view(self):
         import random
         rnd = random.Random(1)
@@ -335,8 +368,16 @@ class Lettering(unittest.TestCase):
         s = lettering.service_list({"off": [6], "own": [{"name": "Gurkerl", "words": ["gurkerl"]}, {"name": "x", "words": ["ab"]}]})
         f = lambda *t: (lettering.find_service(said(*t), s) or (0,))[0]  # noqa: E731
         for text, no in (("Post", 1), ("post.at", 1), ("Österreichische Post", 1), ("dpd", 3), ("DPD.at", 3), ("GLS", 4), ("ups", 5), ("FedEx Express", 7),
-                         ("Hernes", 8), ("gurkerl.at", 21), ("amazon", 0), ("Postler", 0), ("Upsala", 0), ("dpa", 0), ("Poster GmbH", 0), ("", 0)):
+                         ("Hernes", 8), ("gurkerl.at", 21), ("Postbus Reisen", 0), ("amazon", 0), ("Postler", 0), ("Upsala", 0), ("dpa", 0), ("Poster GmbH", 0), ("", 0)):
             self.assertEqual(f(text), no, text)
+
+    def test_own_lettering(self):
+        s = lettering.service_list({"own": [{"no": 25, "name": "Rauchfangkehrer", "words": ["Rauchfangkehrer Huber", "Kaminkehrer"], "category": "Müllabfuhr"}, {"no": 21, "name": "Bote", "words": ["Post Huber"]}]})
+        self.assertEqual([(x[0], x[3], x[4]) for x in s[-2:]], [(25, "visit", "Müllabfuhr"), (21, "courier", "Zusteller")])
+        f = lambda *t: (lettering.find_service(said(*t), s) or (0,))[0]  # noqa: E731
+        for t, no in ((("Rauchfangkehrer Huber",), 25), (("HUBER", "Rauchfangkehrer"), 25), (("Rauchfangkehrermeister", "Huber GmbH"), 25), (("Rauchfanqkehrar", "Huber"), 25),
+                      (("RauchfangkehrerHuber",), 25), (("Kaminkehrer",), 25), (("Rauchfangkehrer", "Maier"), 0), (("Huber",), 0), (("Post", "Huber"), 21), (("Post",), 1)):
+            self.assertEqual(f(*t), no, t)
 
     def test_text_for_people(self):
         self.assertEqual(lettering.presentable(said("Elektro Huber", "ELEKTRO HUBER", "RI123AB", "W-12345X", "0664 1234567", "2026-12-28-13:15:24", "N")), ["Elektro Huber"])
@@ -400,6 +441,103 @@ class Lettering(unittest.TestCase):
         kz.write_json(kz.JOURNAL_FILE, j)
         self.assertEqual([(e["event"], e["vehicle"]) for e in kz.read_json(kz.JOURNAL_FILE)],
                          [("passed", "DPD"), ("lettering", "fremdes Fahrzeug"), ("delivered", "GLS"), ("stopped", "GLS")])
+        d.cfg["courier"]["own"] = [{"no": 30, "name": "Rauchfangkehrer", "words": ["Rauchfangkehrer Huber"], "category": "Müllabfuhr"}]
+        c.hold_until = 1
+        d.release(c)
+        d.apply_config()
+        s = ("Rauchfangkehrer", "Huber")
+        self.assertEqual((visit(s, s), c.vals["seen_30"]), ((0, 0, 0), 1))               # no courier
+        c.hold_until = 1
+        d.release(c)
+        self.assertEqual(c.vals["seen_30"], 1)                                          # as long as it stands there
+        c.courier["since"] -= 3600                                                      # may stay longer than a courier
+        self.assertEqual(visit(there=s, foreign=0), (0, 0, 0))
+        visit(foreign=0)
+        self.assertEqual((visit(foreign=0), c.vals["courier_day_30"]), ((0, 0, 0), 2))
+        self.assertIn("Rauchfangkehrer: war da", c.texts["courier_today"])
+        c.hold_until = 1
+        d.release(c)
+        self.assertEqual(c.vals["seen_30"], 0)
+        self.assertEqual([e["event"] for e in kz.read_json(kz.JOURNAL_FILE)][:2], ["gone", "here"])
+        self.assertEqual(kz.read_json(kz.JOURNAL_FILE)[0]["category"], "Müllabfuhr")
+        self.assertTrue(c.texts["last_visit"].startswith("Müllabfuhr: Rauchfangkehrer war da"))
+
+
+class Unknown(unittest.TestCase):
+    def setUp(self):
+        for d in (kz.CFGDIR, kz.DATADIR, kz.LOGDIR, kz.RAMDIR):
+            os.makedirs(d, exist_ok=True)
+        for p in (kz.JOURNAL_FILE, kz.PRESENCE_FILE, kz.UNKNOWN_FILE, kz.EVENTS_FILE):
+            if os.path.exists(p):
+                os.remove(p)
+        kz.write_json(kz.CFG_FILE, {"cameras": [{"id": "einfahrt", "url": "http://x/"}], "vehicles": CARS, "mqtt": {"enabled": False}})
+        self.d = kz.Daemon()
+        self.d.apply_config()
+        self.c, ready = self.d.cams["einfahrt"], kz.ocr_ready
+        kz.ocr_ready = lambda: True
+        self.addCleanup(setattr, kz, "ocr_ready", ready)
+
+    def drive(self, plate="", text="", stays=False, source="HTTP"):
+        def call(req, timeout, on_frame=None):
+            if req["cmd"] == "lettering":
+                return {"ok": True, "place": [.1, .1, .3, .3], "moving": {"texts": said(text) if text else []}, "still": None, "there": None}
+            f = {"plates": [{"text": plate, "conf": .97, "weakest": .9, "box": [900, 700, 1000, 730]}] if plate else [], "size": [2560, 1440], "ms": 1, "view": list(range(576))}
+            for last in (False, False, True):
+                on_frame(dict(f, final=last, plates=f["plates"] if stays or not last else []))
+            return {"ok": True, "foreign": 1}
+        self.d.worker.call = call
+        self.d.scan("einfahrt", source)
+
+    def rows(self):
+        return [(r["plate"], r["text"], r["count"]) for r in kz.read_json(kz.UNKNOWN_FILE, [])]
+
+    def stored(self):
+        """everything the service wrote to the disk"""
+        return "".join(open(os.path.join(p, n), encoding="utf-8").read() for p in {kz.DATADIR, kz.LOGDIR} for n in os.listdir(p) if n.endswith((".json", ".log")))
+
+    def test_plate_only_on_request(self):
+        self.drive("W12345X", "Elektro Maier")
+        self.drive("W12345X")                                               # nothing legible, plate not allowed
+        self.assertEqual(self.rows(), [("", "Elektro Maier", 1)])
+        self.assertNotIn("W12345X", self.stored())
+        self.d.cfg["keep_unknown"] = True
+        self.drive("W12345X", "Elektro Maier")
+        self.drive("W12345X")
+        self.drive("L999AB")
+        self.assertEqual(self.rows(), [("L999AB", "", 1), ("W12345X", "Elektro Maier", 3)])
+        self.d.cfg["keep_unknown"] = False
+        self.d.apply_config()
+        self.assertEqual(self.rows(), [("", "Elektro Maier", 3)])
+        self.assertNotIn("W12345X", self.stored())                          # gone from the history as well
+        kz.write_json(kz.UNKNOWN_FILE, [dict(r, ts=r["ts"] - 8 * 86400) for r in kz.read_json(kz.UNKNOWN_FILE)])
+        self.d.tidy_unknown()
+        self.assertEqual(self.rows(), [])
+
+    def test_no_plates_from_the_road(self):
+        self.d.cfg["keep_unknown"] = True
+        for ground, plate, where in (([[0, 0], [.2, 0], [.2, .2]], "", "street"), ([[0, 0], [1, 0], [1, 1], [0, 1]], "W12345X", "own")):
+            self.c.said = {}
+            kz.write_json(kz.UNKNOWN_FILE, [])
+            self.d.cfg["cameras"][0]["ground"] = ground
+            self.drive("W12345X", "Elektro Maier")
+            self.assertEqual(self.rows(), [(plate, "Elektro Maier", 1)])
+            self.assertEqual("W12345X" in self.stored(), bool(plate))
+            self.assertEqual(kz.read_json(kz.JOURNAL_FILE)[0]["where"], where)
+
+    def test_adopted_by_plate(self):
+        self.d.cfg["courier"]["own"] = [{"no": 21, "name": "Huber", "words": [], "plate": "W-12345 X", "category": "Müllabfuhr"}]
+        self.d.apply_config()
+        self.drive("W12345X")
+        c = self.c.vals
+        self.assertEqual((c["seen_21"], c["courier_day_21"], c["unknown"], self.rows()), (1, 1, 0, []))
+        self.c.said = {}
+        self.drive("W12345X", stays=True)
+        self.assertEqual(self.c.courier["id"], 21)
+        self.drive("W12345X", stays=True, source="Nachkontrolle")
+        self.assertEqual(self.c.courier["missing"], 0)
+        self.drive(source="Nachkontrolle"); self.drive(source="Nachkontrolle")
+        self.assertEqual((self.c.courier, c["courier_day_21"]), (None, 2))
+        self.assertEqual([e["event"] for e in kz.read_json(kz.JOURNAL_FILE)], ["gone", "here", "by"])
 
 
 IMG = os.environ.get("KZ_TEST_IMAGE")          # photo with plate 5AU5341, needs the recognition libraries (KZ_REAL_PY)

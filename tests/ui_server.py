@@ -12,7 +12,7 @@ PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8766
 PIC = sys.argv[3] if len(sys.argv) > 3 else ""
 CFG = {"enabled": True, "mqtt": {"enabled": True, "prefix": "kennzeichen"}, "udp": {"enabled": True, "ms": "1", "port": 7072}, "trigger_key": "abc123",
        "recognition": {"seconds": 12, "interval": 1.0, "threads": 2, "min_hits": 2, "min_conf": 0.85, "tolerant": True}, "hold_seconds": 10, "repeat_minutes": 2,
-       "keep_unknown": False, "courier": {"enabled": True, "lettering": True, "off": [8], "own": [{"name": "Gurkerl", "words": ["gurkerl"]}]}, "notify": {"enabled": True, "camera": True, "worker": True},
+       "keep_unknown": False, "courier": {"enabled": True, "lettering": True, "off": [8], "own": [{"no": 21, "name": "Gurkerl", "words": ["gurkerl"], "category": "Zusteller"}, {"no": 24, "name": "Huber", "words": ["Müllabfuhr Huber"], "category": "Müllabfuhr"}]}, "notify": {"enabled": True, "camera": True, "worker": True},
        "cameras": [{"id": "einfahrt", "name": "Einfahrt", "url": "http://192.168.1.20/snap.cgi", "user": "x", "password": "********", "roi": None}],
        "vehicles": [{"id": 1, "name": "Enyaq", "plate": "RI-123AB", "enabled": True}, {"id": 2, "name": "Combo", "plate": "RI-456CD", "enabled": True}]}
 
@@ -22,7 +22,11 @@ if EMPTY:
 CAMS = [{"ip": "192.168.1.20", "onvif": True, "rtsp": True, "vendor": "INSTAR", "model": "IN-9420-2K", "urls": [
             {"label": "Einzelbild", "url": "http://192.168.1.20/snap.cgi?chn=11"}, {"label": "Videostrom", "url": "rtsp://192.168.1.20:554/livestream/11"}]},
         {"ip": "192.168.1.31", "onvif": True, "rtsp": False, "vendor": "<img src=x onerror=alert(1)>", "model": "\"><b>x</b>", "urls": []},
-        {"ip": "192.168.1.32", "onvif": False, "rtsp": True, "vendor": "", "model": "", "urls": []}]
+        {"ip": "192.168.1.32", "onvif": False, "rtsp": True, "vendor": "", "model": "", "urls": []},
+        {"ip": "192.168.1.38", "onvif": False, "rtsp": True, "vendor": "Shelly", "model": "", "web": "http://192.168.1.38/", "camera": True, "urls": [
+            {"label": "Einzelbild", "url": "http://192.168.1.38/camera/0/snapshot"}, {"label": "Videostrom", "url": "rtsp://192.168.1.38:554/stream/0"}]},
+        {"ip": "192.168.1.92", "onvif": False, "rtsp": True, "vendor": "eufy", "guess": True, "model": "", "camera": True, "urls": [{"label": "Videostrom", "url": "rtsp://192.168.1.92:554/live0"}]},
+        {"ip": "192.168.1.25", "onvif": False, "rtsp": True, "vendor": "Synology", "model": "", "web": "http://192.168.1.25/", "camera": False, "urls": []}]
 
 
 class H(BaseHTTPRequestHandler):
@@ -58,12 +62,16 @@ class H(BaseHTTPRequestHandler):
         if a == "get":
             r = {"ok": True, "config": CFG, "running": True, "stopped_by_user": False, "setup_running": False, "now": now,
                  "state": {"ts": now, "installed": True, "worker_error": "", "mqtt": {"connected": True}, "udp": {}, "cameras": {"einfahrt": {
-                     "values": {"known": 1, "busy": 0, "courier": 1, "courier_day_1": 2, "courier_day_3": 1}, "texts": {"vehicle": "Enyaq", "courier_name": "GLS"}, "error": "", "presence": {"1": {"present": 1, "since": now - 700}, "2": {"present": 0, "since": now - 90000}}, "picture_ts": 0 if EMPTY else 1798458000, "last_scan": {"ts": now - 8, "frames": 2, "seconds": 2.9, "ms": 410, "result": "erkannt"}}}},
+                     "values": {"known": 1, "busy": 0, "courier": 1, "courier_day_1": 2, "courier_day_3": 1, "courier_day_24": 2}, "texts": {"vehicle": "Enyaq", "courier_name": "GLS"}, "error": "", "presence": {"1": {"present": 1, "since": now - 700}, "2": {"present": 0, "since": now - 90000}}, "picture_ts": 0 if EMPTY else 1798458000, "last_scan": {"ts": now - 8, "frames": 2, "seconds": 2.9, "ms": 410, "result": "erkannt"}}}},
                  "events": [{"ts": now - 8, "camera": "einfahrt", "vehicle": "Enyaq", "conf": 99}, {"ts": now - 900, "camera": "einfahrt", "vehicle": "unbekannt", "conf": 93}]}
             if EMPTY:
                 r["events"] = []
                 s = r["state"]["cameras"]["einfahrt"]
                 s["last_scan"] = dict(s["last_scan"], ts=SCAN["ts"]) if 0 < SCAN["ts"] <= now else {}
+        elif a == "unknown":
+            r = {"ok": True, "rows": [{"ts": now - 60, "camera": "einfahrt", "plate": "W12345X", "text": "Elektro Maier, 24h", "count": 3}, {"ts": now - 600, "camera": "einfahrt", "plate": "", "text": "<img src=x onerror=alert(1)>", "count": 1}]}
+        elif a == "try":
+            r = {"ok": True, "size": [1280, 720]} if "38" in q["url"] or q["password"] == "geheim" else {"ok": False, "error": "Videostrom lässt sich nicht öffnen (Adresse, Benutzer oder Passwort prüfen)"}
         elif a == "discover":
             time.sleep(1)
             own = {urlparse(c["url"]).hostname: c["id"] for c in CFG["cameras"]}
@@ -84,10 +92,13 @@ class H(BaseHTTPRequestHandler):
         elif a == "save_roi":
             CFG["cameras"][0]["zone" if q.get("what") == "zone" else "roi"] = q["roi"]
             r = {"ok": True, "config": CFG}
+        elif a == "save_ground":
+            CFG["cameras"][0]["ground"] = q["points"] or None
+            r = {"ok": True, "config": CFG}
         elif a.startswith(("save", "delete")):
             r = {"ok": True, "config": CFG}
         elif a == "journal":
-            r = {"ok": True, "journal": [{"ts": now - 60, "camera": "einfahrt", "id": 0, "service": 1, "vehicle": "Post", "event": "delivered", "seconds": 240, "text": "Post, post.at"}, {"ts": now - 400, "camera": "einfahrt", "id": 0, "service": 3, "vehicle": "DPD", "event": "passed", "text": "dpd"}, {"ts": now - 500, "camera": "einfahrt", "id": 0, "vehicle": "fremdes Fahrzeug", "event": "lettering", "text": "<img src=x onerror=alert(1)>"}, {"ts": now - 700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "arrived", "seconds": 30000}, {"ts": now - 30700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "left", "seconds": 200000},
+            r = {"ok": True, "journal": [{"ts": now - 30, "camera": "einfahrt", "id": 0, "service": 24, "vehicle": "Huber", "category": "Müllabfuhr", "event": "gone", "seconds": 120, "text": "Müllabfuhr, Huber"}, {"ts": now - 60, "camera": "einfahrt", "id": 0, "service": 1, "vehicle": "Post", "event": "delivered", "seconds": 240, "text": "Post, post.at"}, {"ts": now - 400, "camera": "einfahrt", "id": 0, "service": 3, "vehicle": "DPD", "event": "passed", "text": "dpd"}, {"ts": now - 500, "camera": "einfahrt", "id": 0, "vehicle": "fremdes Fahrzeug", "event": "lettering", "text": "<img src=x onerror=alert(1)>"}, {"ts": now - 700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "arrived", "seconds": 30000}, {"ts": now - 30700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "left", "seconds": 200000},
                                        {"ts": now - 90000, "camera": "einfahrt", "id": 2, "vehicle": "<b>Combo</b>", "event": "left"}]}
         elif a == "udp_ports":
             r = {"ok": True, "known": [{"port": 7072, "side": "miniserver", "source": "Plugin x", "what": "udp_port"}], "suggest": 7073}

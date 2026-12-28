@@ -52,7 +52,7 @@ case 'save_camera':
     $pw = isset($c['password']) ? (string)$c['password'] : '';
     if ($pw === '********') $pw = $old && isset($old['password']) ? $old['password'] : '';
     $n = array('id' => $id, 'name' => str_in($c, 'name', 60) ?: $id, 'url' => $url, 'user' => str_in($c, 'user', 100), 'password' => substr($pw, 0, 200),
-               'roi' => $old && isset($old['roi']) ? $old['roi'] : null, 'zone' => $old && isset($old['zone']) ? $old['zone'] : null);
+               'roi' => $old && isset($old['roi']) ? $old['roi'] : null, 'zone' => $old && isset($old['zone']) ? $old['zone'] : null, 'ground' => $old && isset($old['ground']) ? $old['ground'] : null);
     $list = array();
     foreach ($cfg['cameras'] as $o) {
         if ($o['id'] === $orig) { $list[] = $n; continue; }
@@ -78,6 +78,15 @@ case 'save_roi':
         $r = $roi['w'] >= 0.02 && $roi['h'] >= 0.02 ? $roi : null;
     }
     foreach ($cfg['cameras'] as &$c) if ($c['id'] === str_in($in, 'id')) $c[str_in($in, 'what') === 'zone' ? 'zone' : 'roi'] = $r;
+    unset($c);
+    save($cfg);
+
+case 'save_ground':                                        // the own property as polygon
+    $p = array();
+    foreach (isset($in['points']) && is_array($in['points']) ? $in['points'] : array() as $q)
+        $p[] = array(round((float)num(isset($q[0]) ? $q[0] : null, 0, 1, 'Grundstück'), 4), round((float)num(isset($q[1]) ? $q[1] : null, 0, 1, 'Grundstück'), 4));
+    if ($p && (count($p) < 3 || count($p) > 40)) fail('Grundstück: 3 bis 40 Punkte');
+    foreach ($cfg['cameras'] as &$c) if ($c['id'] === str_in($in, 'id')) $c['ground'] = $p ?: null;
     unset($c);
     save($cfg);
 
@@ -125,19 +134,42 @@ case 'save_settings':
 
 case 'save_courier':
     $s = isset($in['courier']) && is_array($in['courier']) ? $in['courier'] : fail('Keine Daten');
-    $own = array();
-    foreach (preg_split('/\R/u', isset($s['own']) && is_string($s['own']) ? $s['own'] : '') as $line) {
-        if (trim($line) === '') continue;
-        $a = explode(':', $line, 2);
-        $name = trim($a[0]);
-        $words = array_values(array_filter(array_map('trim', explode(',', isset($a[1]) ? $a[1] : $a[0])), 'strlen'));
-        if ($name === '' || mb_strlen($name) > 40 || !$words || count($words) > 10) fail('Eigene Zusteller: je Zeile „Name: Wort, Wort“, höchstens 10 Wörter');
-        foreach ($words as $w) if (mb_strlen($w) < 3 || mb_strlen($w) > 40) fail('Wort „' . $w . '“: 3 bis 40 Zeichen');
-        $own[] = array('name' => $name, 'words' => $words);
+    $own = $used = array();
+    foreach (isset($s['own']) && is_array($s['own']) ? $s['own'] : array() as $o) if (is_array($o)) {
+        $name = str_in($o, 'name', 40);
+        $words = array_values(array_filter(array_map('trim', explode(',', str_in($o, 'text', 400))), 'strlen'));
+        $plate = strtoupper(str_in($o, 'plate', 15));
+        $norm = strlen(preg_replace('/[^A-Z0-9]/', '', strtr($plate, array('Ä' => 'A', 'Ö' => 'O', 'Ü' => 'U', 'ä' => 'A', 'ö' => 'O', 'ü' => 'U'))));
+        if ($name === '' && !$words && $plate === '') continue;
+        $cat = str_in($o, 'category', 30);
+        if ($cat === '') fail(($name ?: 'Eintrag') . ': Kategorie fehlt, zum Beispiel Müllabfuhr');
+        if ($plate !== '' && ($norm < 4 || $norm > 10)) fail($name . ' – Kennzeichen: 4 bis 10 Buchstaben und Ziffern');
+        if ($name === '') fail('Beschriftung: Name fehlt');
+        if (!$words && $plate === '') $words = array($name);
+        if (count($words) > 10) fail($name . ': höchstens 10 Texte');
+        foreach ($words as $w) if (mb_strlen($w) < 3 || mb_strlen($w) > 60 || !preg_match('/[\p{L}\p{N}]{2}/u', $w)) fail('Text „' . $w . '“: 3 bis 60 Zeichen');
+        $no = isset($o['no']) ? (int)$o['no'] : 0;                       // the number stays the same for Loxone
+        if ($no < 21 || $no > 99 || isset($used[$no])) $no = 0;
+        if ($no) $used[$no] = true;
+        $own[] = array('no' => $no, 'name' => $name, 'words' => $words, 'plate' => $plate, 'category' => $cat);
     }
-    if (count($own) > 10) fail('Höchstens 10 eigene Zusteller');
+    if (count($own) > 30) fail('Höchstens 30 eigene Beschriftungen');
+    foreach ($own as &$o) if (!$o['no']) { for ($n = 21; isset($used[$n]); $n++); $o['no'] = $n; $used[$n] = true; }
+    unset($o);
     $off = array_values(array_filter(array_map('intval', isset($s['off']) && is_array($s['off']) ? $s['off'] : array()), function ($n) { return $n >= 1 && $n <= 8; }));
     $cfg['courier'] = array('enabled' => !empty($s['enabled']), 'lettering' => !empty($s['lettering']), 'off' => $off, 'own' => $own);
+    save($cfg);
+
+case 'unknown':
+    out(array('ok' => true, 'rows' => kz_json(LBPDATADIR . '/unknown.json', array())));
+
+case 'unknown_clear':
+    $p = LBPDATADIR . '/unknown.json';
+    if (file_exists($p) && file_put_contents($p, '[]', LOCK_EX) === false) fail('Liste nicht löschbar');
+    out(array('ok' => true));
+
+case 'save_unknown':
+    $cfg['keep_unknown'] = !empty($in['on']);
     save($cfg);
 
 case 'journal':
@@ -152,15 +184,15 @@ case 'journal_csv':
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename="Kommen_und_Gehen.csv"');
     header('Cache-Control: no-store');
-    echo "\xEF\xBB\xBFDatum;Uhrzeit;Kamera;Fahrzeug;Ereignis;Dauer davor (min);Aufschrift\r\n";
+    echo "\xEF\xBB\xBFDatum;Uhrzeit;Kamera;Fahrzeug;Ereignis;Dauer davor (min);Aufschrift;Kategorie\r\n";
     foreach (kz_json(LBPDATADIR . '/journal.json', array()) as $e) {
         $cell = function ($t) {
             $t = str_replace('"', '""', (string)$t);
             return '"' . (preg_match('/^[=+\-@\t]/', $t) ? "'" : '') . $t . '"';       // no formulas in the spreadsheet
         };
-        $what = array('arrived' => 'eingetroffen', 'left' => 'weggefahren', 'stopped' => 'Zusteller ist da', 'delivered' => 'Zustellung erfolgt', 'passed' => 'vorbeigefahren, nichts dabei', 'lettering' => 'Aufschrift gelesen');
+        $what = array('arrived' => 'eingetroffen', 'left' => 'weggefahren', 'stopped' => 'Zusteller ist da', 'delivered' => 'Zustellung erfolgt', 'passed' => 'vorbeigefahren, nichts dabei', 'here' => 'ist da', 'gone' => 'war da', 'by' => 'vorbeigefahren', 'lettering' => 'Aufschrift gelesen');
         echo date('d.m.Y;H:i:s', (int)$e['ts']) . ';' . $e['camera'] . ';' . $cell($e['vehicle']) . ';' . (isset($what[$e['event']]) ? $what[$e['event']] : '') . ';'
-            . (isset($e['seconds']) ? (int)round($e['seconds'] / 60) : '') . ';' . $cell(isset($e['text']) ? $e['text'] : '') . "\r\n";
+            . (isset($e['seconds']) ? (int)round($e['seconds'] / 60) : '') . ';' . $cell(isset($e['text']) ? $e['text'] : '') . ';' . $cell(isset($e['category']) ? $e['category'] : ($e['id'] ? 'eigenes Fahrzeug' : '')) . "\r\n";
     }
     exit;
 
@@ -178,6 +210,20 @@ case 'image':
 
 case 'discover':
     out(kz_cli('discover', array(), 30));
+
+case 'try':
+    $url = str_in($in, 'url', 500);
+    if (!preg_match('#^(https?|rtsp)://[^\s"\'<>@]+$#i', $url)) fail('Adresse muss mit http://, https:// oder rtsp:// beginnen, ohne Benutzer und Passwort darin');
+    $name = 'try_' . bin2hex(random_bytes(8));
+    $p = KZ_RAM . '/' . $name;
+    if (!is_dir(KZ_RAM)) fail('Der Dienst läuft nicht');
+    $um = umask(0077);
+    $ok = file_put_contents($p, json_encode(array('id' => '_test', 'url' => $url, 'user' => str_in($in, 'user', 100), 'password' => substr(isset($in['password']) ? (string)$in['password'] : '', 0, 200))));
+    umask($um);
+    if ($ok === false) fail('Testbild nicht möglich');
+    $r = kz_cli('try', array('camera' => $name), 55);
+    if (file_exists($p)) unlink($p);
+    out($r);
 
 case 'trigger':
     out(kz_cli('trigger', array('camera' => str_in($in, 'id', 20)), 10));

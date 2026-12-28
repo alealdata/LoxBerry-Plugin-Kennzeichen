@@ -67,7 +67,7 @@ class Network(unittest.TestCase):
 
 class Search(unittest.TestCase):
     def setUp(self):
-        self.saved = {k: getattr(d, k) for k in ("onvif", "is_open", "talk", "own_network")}
+        self.saved = {k: getattr(d, k) for k in ("onvif", "is_open", "talk", "own_network", "macs")}
 
     def tearDown(self):
         for k, v in self.saved.items():
@@ -90,6 +90,28 @@ class Search(unittest.TestCase):
         self.assertFalse([a for a in asked if "authorization" in a.lower() or "@" in a])      # never a login
         d.own_network = lambda: None
         self.assertFalse(d.discover()["ok"])
+
+    def test_unknown_devices(self):
+        web = {"192.168.1.25": "Server: nginx\r\n\r\n<title>Synology NAS</title>", "192.168.1.38": "Server: ShellyHTTP/1.0.0\r\n\r\n"}
+        asked = []
+
+        def talk(ip, port, req, limit=0):
+            asked.append(req)
+            if port != 554:
+                return "HTTP/1.0 200 OK\r\n" + web[ip]
+            if req.startswith("OPTIONS"):
+                return "RTSP/1.0 200 OK\r\n\r\n"
+            return "RTSP/1.0 %s\r\n\r\n" % ("401 Unauthorized" if ip == "192.168.1.77" or ip == "192.168.1.76" and "/Preview_01_main " in req else "404 Not Found")
+        d.onvif, d.talk = lambda own, net: {}, talk
+        d.is_open = lambda ip, p: p == 554 and ip in ("192.168.1.25", "192.168.1.38", "192.168.1.76", "192.168.1.77", "192.168.1.92") or p == 80 and ip in web
+        d.macs = lambda: {"192.168.1.92": "8c:85:80:00:00:01"}
+        c = {x["ip"][10:]: x for x in d.discover(NET)["cameras"]}
+        self.assertEqual([u["url"] for u in c["38"]["urls"]], ["http://192.168.1.38/camera/0/snapshot", "rtsp://192.168.1.38:554/stream/0"])
+        self.assertEqual((c["25"]["camera"], c["25"]["urls"]), (False, []))
+        self.assertEqual((c["92"]["vendor"], c["92"]["guess"], c["92"]["urls"][0]["url"]), ("eufy", True, "rtsp://192.168.1.92:554/live0"))
+        self.assertEqual([u["url"] for u in c["76"]["urls"]], ["rtsp://192.168.1.76:554/Preview_01_main"])      # knows this path
+        self.assertEqual(c["77"]["urls"], [])                                                                   # 401 to everything tells nothing
+        self.assertFalse([a for a in asked if "authorization" in a.lower() or "@" in a])
 
     def test_slow_device_is_limited(self):
         s = socket.create_server(("127.0.0.1", 0))
