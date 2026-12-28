@@ -89,7 +89,7 @@
 <ol><li>In der Kamera ONVIF einschalten.</li><li>Bei <a href="index.php?tab=cameras">Kameras</a> auf „Verbindung testen“ klicken.</li><li>„Alarm über ONVIF verwenden“ einschalten und einmal durch das Bild gehen. Danach steht dort der letzte Alarm.</li></ol>
 <ul><li><b>Was zählt:</b> Bewegung, Person, Fahrzeug, überschrittene Linie, betretener Bereich und der Alarmeingang der Kamera. Geräusche, Tiere, Gesichter und die Türklingel zählen nicht.</li>
 <li><b>Anmeldung abgelehnt?</b> Lege in der Kamera einen Benutzer mit dem Recht ONVIF an und trage ihn im Plugin bei „Bildschärfe“ → „Zugang zum Steuern und für ONVIF“ ein. Nach einer Ablehnung wartet das Plugin 30 Minuten, damit die Kamera den Benutzer nicht sperrt.</li>
-<li><b>INSTAR 2K+/4K:</b> Benutzer unter „System“ → „Benutzerverwaltung“ mit dem grünen Plus anlegen, Rechte „ONVIF (User)“ und PTZ-Steuerung. Name und Passwort je 8 bis 30 Zeichen ohne Umlaute, das Passwort mit Groß- und Kleinbuchstaben, Ziffer und Sonderzeichen. Unter „Netzwerk“ → „ONVIF“ einschalten. Lehnt die Kamera die Anmeldung trotzdem ab, dort „WS-Security“ einschalten. Die Kamera speichert Passwörter dann entschlüsselbar, nimm deshalb für ONVIF ein eigenes Passwort.</li>
+<li><b>INSTAR 2K+/4K:</b> Benutzer unter „System“ → „Benutzerverwaltung“ mit dem grünen Plus anlegen, Rechte „ONVIF (User)“ und PTZ-Steuerung. Name und Passwort je 8 bis 30 Zeichen ohne Umlaute, das Passwort mit Groß- und Kleinbuchstaben, Ziffer und Sonderzeichen. Unter „Netzwerk“ → „ONVIF“ einschalten. „WS-Security“ kann ausgeschaltet bleiben.</li>
 <li><b>Uhrzeit:</b> Den Unterschied zwischen den Uhren von Kamera und LoxBerry gleicht das Plugin aus.</li>
 <li><b>Nicht möglich</b> ist es bei Kameras ohne ONVIF-Ereignisse, das sind oft Akkukameras. Nimm dann einen anderen Auslöser.</li></ul>
 </section>
@@ -98,7 +98,7 @@
 <p>Löst die Kamera nicht aus, sieht das Plugin ein Auto nicht. Bei <a href="index.php?tab=cameras">Kameras</a> kannst du deshalb weitere Auslöser wählen, zum Beispiel den Kontakt am Garagentor oder den Taster im Auto. Zur Auswahl steht, was über MQTT ankommt.</p>
 <p>Nach so einem Auslöser läuft die Erkennung mindestens 40 Sekunden und schaut nach 1 und 2,5 Minuten noch einmal nach.</p>
 <p><b>INSTAR-Kameras:</b> Trage in der Kamera unter „Smarthome“ → „MQTT“ den Broker deines LoxBerry ein. Danach steht hier „Alarm der Kamera“ zur Auswahl. So bleiben die drei Plätze im Alarmserver der Kamera frei. Ist dort die Objekterkennung an, muss unter „Alarm“ → „Aktionen“ auch „Fahrzeuge voraussetzen“ an sein, sonst unterdrückt die Kamera Alarme durch Autos.</p>
-<p><b>Nachts</b> überstrahlt das Infrarotlicht mancher Kameras das Kennzeichen. Verringere dann in der Kamera die Stärke des Infrarotlichts oder die Belichtung. Steht ein eigenes Auto unverändert auf seinem Platz, gilt es auch mit unlesbarem Kennzeichen als da.</p>
+<p><b>Nachts</b> überstrahlt das Infrarotlicht mancher Kameras das Kennzeichen. Verringere dann in der Kamera die Stärke des Infrarotlichts oder die Belichtung. Steht ein eigenes Auto unverändert auf seinem Platz, gilt es auch mit unlesbarem Kennzeichen als da. Sieht ein Kennzeichen einem eigenen zum Verwechseln ähnlich, etwa H statt M oder 8 statt 3, zählt es nicht als fremdes Fahrzeug. Als erkannt gilt es damit aber auch nicht.</p>
 </section>
 
 <section id="h-vehicles"><h3>Fahrzeuge</h3>

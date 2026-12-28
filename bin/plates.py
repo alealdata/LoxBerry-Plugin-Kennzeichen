@@ -25,6 +25,24 @@ def nearly(a, b):
     return bool(a) and len(a) == len(b) and sum(x != y for x, y in zip(a, b)) <= 2
 
 
+# what a blurred or overexposed plate is mistaken for; wider than LOOKALIKE, therefore never enough to recognise a vehicle
+BLURRED = ("MHNWK", "38B96", "BDRP8E", "17ITLJ", "CG60OQ", "S5689", "0ODQUC", "VYU", "FPE", "2Z7", "A4", "XK")
+
+
+def misread(text, vehicles):
+    """the own vehicle whose plate this very likely is: one or two characters differ, and only by ones that look alike.
+    Good for not calling it a foreign vehicle, not good enough for recognising it"""
+    t, hits = normalize(text), []
+    for v in vehicles:
+        p = normalize(v["plate"])
+        if not v.get("enabled", True) or len(p) != len(t) or not t:
+            continue
+        diff = [(x, y) for x, y in zip(t, p) if x != y and x.translate(LOOKALIKE) != y.translate(LOOKALIKE)]
+        if len(diff) <= 2 and all(any(x in g and y in g for g in BLURRED) for x, y in diff):
+            hits.append(v)
+    return hits[0] if len(hits) == 1 else None
+
+
 def find_vehicle(text, vehicles, tolerant=True):
     """exact match first; a tolerant match only if it is unambiguous"""
     active = [v for v in vehicles if v.get("enabled", True)]

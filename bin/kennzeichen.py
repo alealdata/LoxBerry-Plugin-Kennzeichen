@@ -42,7 +42,7 @@ import speech
 import udp
 import waste
 
-VERSION = "0.9.8"
+VERSION = "0.9.9"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -915,7 +915,7 @@ class Daemon:
                                     "threads": r["threads"], "out": picture_file(cid), "vehicles": self.cfg["vehicles"],
                                     "tolerant": r["tolerant"], "whole": r["whole"], "show_unknown": self.cfg["keep_unknown"],
                                     # behind the garage door nothing can be seen: do not search there
-                                    "expect": [{"id": i, "pos": p["pos"]} for i, p in c.presence.items()
+                                    "expect": [{"id": i, "pos": p["pos"], "width": p.get("width")} for i, p in c.presence.items()
                                                if p.get("present") and p.get("pos") and not p.get("hidden") and not presence.inside(p["pos"], cam.get("zone"))],
                                     # after a trigger the car may still be on its way, otherwise do not wait
                                     "wait": seconds if by_hand else 0}, seconds + 150, on_frame)
@@ -940,7 +940,7 @@ class Daemon:
             self.worker_failed(str(e))
         finally:
             c.vals["busy"] = 0
-        foreign = vote.confirmed_unknown()
+        foreign = {t: h for t, h in vote.confirmed_unknown().items() if not plates.misread(t, self.cfg["vehicles"])}
         unknown = {t: h for t, h in foreign.items() if not self.service_of([t])}      # adopted ones have their own values
         if not vote.confirmed_known() and unknown and source != "Nachkontrolle":
             text, h = max(unknown.items(), key=lambda kv: (kv[1]["hits"], kv[1]["conf"]))
@@ -949,7 +949,7 @@ class Daemon:
             if not road and time.time() - c.said.get("unknown", 0) > 900:
                 c.said["unknown"] = time.time()
                 self.speak("unknown")
-        result = "erkannt" if vote.confirmed_known() else "unbekannt" if foreign else "unsicher" if vote.unsure() else "nichts"
+        result = "erkannt" if vote.confirmed_known() else "unbekannt" if foreign else "unsicher" if vote.unsure() or vote.confirmed_unknown() else "nichts"
         c.last_scan = {"ts": int(t0), "frames": vote.frames, "seconds": round(time.time() - t0, 1), "result": result,
                        "ms": int(sum(times) / len(times)) if times else 0}
         if not c.error and not self.worker_error:
@@ -1194,7 +1194,15 @@ class Daemon:
                 write_json(EVENTS_FILE, self.events, 0o600)
             except OSError as e:
                 log("ERROR", "Ereignisse nicht speicherbar: %s" % e)
-        self.save_unknown([r for r in read_json(UNKNOWN_FILE, []) or [] if time.time() - r["ts"] < UNKNOWN_S])
+        own = lambda e: bool(e.get("plate")) and plates.misread(e["plate"], self.cfg["vehicles"])  # noqa: E731
+        self.save_unknown([r for r in read_json(UNKNOWN_FILE, []) or [] if time.time() - r["ts"] < UNKNOWN_S and not own(r)])
+        good = [e for e in self.events if e.get("id") or not own(e)]      # own vehicles that were read wrongly are no foreign ones
+        if len(good) != len(self.events):
+            self.events = good
+            try:
+                write_json(EVENTS_FILE, self.events, 0o600)
+            except OSError as e:
+                log("ERROR", "Ereignisse nicht speicherbar: %s" % e)
 
     def look_for_courier(self, c, foreign, seen=None, final=(), source="", spots=None):
         """after the own vehicles, so that they never have to wait for it"""

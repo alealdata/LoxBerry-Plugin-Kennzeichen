@@ -419,13 +419,24 @@ def rss_mb():
         return 0
 
 
-def save_picture(img, found, out, vehicles=None, tolerant=True, show_unknown=True):
+def stands(p, expect, vehicles, w, h):
+    """a plate that is hard to read, exactly where an own car is parked"""
+    x, y = (p["box"][0] + p["box"][2]) / 2.0 / w, (p["box"][1] + p["box"][3]) / 2.0 / h
+    for e in expect or []:
+        v = next((v for v in vehicles or [] if v["id"] == e["id"]), None)
+        near = abs(e["pos"][0] - x) + abs(e["pos"][1] - y) <= 0.5 * (e.get("width") or 0.03)
+        if v and near and (plate_rules.nearly(p["text"], v["plate"]) or p.get("conf", 1) < 0.85):
+            return True
+    return False
+
+
+def save_picture(img, found, out, vehicles=None, tolerant=True, show_unknown=True, expect=None):
     """JPEG with a frame around every plate (green = own vehicle, orange = other); foreign plates are made unreadable on request"""
     import cv2
     img, w = img.copy(), img.shape[1]
     for p in found:
         x1, y1, x2, y2 = p["box"]
-        own = vehicles is None or plate_rules.find_vehicle(p["text"], vehicles, tolerant)
+        own = vehicles is None or plate_rules.find_vehicle(p["text"], vehicles, tolerant) or stands(p, expect, vehicles, w, img.shape[0])
         if not own and not show_unknown:
             part = img[max(0, y1 - 4):y2 + 4, max(0, x1 - 4):x2 + 4]
             if part.size:
@@ -659,7 +670,7 @@ def scan(req, requests):
         SHOTS.clear()
     elif req.get("out") and st["best"]:
         try:
-            save_picture(st["best"][1], st["best"][2], req["out"], vehicles, tolerant, bool(req.get("show_unknown")))
+            save_picture(st["best"][1], st["best"][2], req["out"], vehicles, tolerant, bool(req.get("show_unknown")), req.get("expect"))
         except (OSError, CameraError):
             pass                                              # the result counts, not the picture
     return {"frames": st["n"], "foreign": len(LAST["views"]), "turned": st["turned"]}

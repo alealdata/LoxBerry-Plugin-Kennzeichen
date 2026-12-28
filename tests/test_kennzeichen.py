@@ -30,6 +30,20 @@ class Plates(unittest.TestCase):
         self.assertEqual(plates.find_vehicle("RIOAB1", two)["id"], 2)
         self.assertIsNone(plates.find_vehicle("RIQAB1", two))
 
+    def test_misread(self):
+        cars = [{"id": 1, "plate": "GX-837KB"}, {"id": 2, "plate": "MD-311CD"}]
+        for t, want in (("GX887KB", 1), ("GK887KB", 1), ("GX837KD", 1), ("GX837KB", 1), ("GX847KB", None), ("GX887KDX", None), ("GX887RP", None), ("", None), ("MD311CD", 2), ("MD388CD", None)):
+            v = plates.misread(t, cars)
+            self.assertEqual(v and v["id"], want, t)
+        self.assertIsNone(plates.find_vehicle("GK887KB", cars))      # never enough to recognise or to open anything
+        self.assertIsNone(plates.misread("GX887KB", [cars[0], {"id": 3, "plate": "GX867KB"}]))
+        e = [{"id": 1, "pos": [.5, .5], "width": .04}]
+        p = lambda text, x, conf=.97: {"text": text, "conf": conf, "box": [x - 20, 490, x + 20, 510]}  # noqa: E731
+        self.assertTrue(worker.stands(p("GK887KB", 505), e, cars, 1000, 1000))
+        self.assertTrue(worker.stands(p("7X", 505, .4), e, cars, 1000, 1000))
+        self.assertFalse(worker.stands(p("GK887KB", 600), e, cars, 1000, 1000))
+        self.assertFalse(worker.stands(p("W12345X", 505), e, cars, 1000, 1000))
+
     def test_vote(self):
         v = plates.Vote(CARS)
         v.add([r("RI123AB"), r("RI123A8")])                          # twice in ONE picture counts once
@@ -1006,6 +1020,18 @@ class Unknown(unittest.TestCase):
         self.d.worker.call = call
         self.d.scan("einfahrt", source)
 
+    def test_misread(self):
+        """an own plate with one wrong character is no foreign vehicle, neither now nor in what was stored before"""
+        self.d.cfg["keep_unknown"] = True
+        self.drive("RI123AE")
+        self.assertEqual((self.rows(), self.d.events, self.c.last_scan["result"]), ([], [], "unsicher"))
+        self.drive("W12345X")
+        self.assertEqual(([e["plate"] for e in self.d.events], len(self.rows())), (["W12345X"], 1))
+        self.d.events.append(dict(self.d.events[0], plate="RI123AE"))
+        kz.write_json(kz.UNKNOWN_FILE, kz.read_json(kz.UNKNOWN_FILE) + [{"ts": int(time.time()), "plate": "RI123AE", "text": "", "count": 1, "camera": "einfahrt"}])
+        self.d.tidy_unknown()
+        self.assertEqual(([e["plate"] for e in self.d.events], [r[0] for r in self.rows()]), (["W12345X"], ["W12345X"]))
+
     def rows(self):
         return [(r["plate"], r["text"], r["count"]) for r in kz.read_json(kz.UNKNOWN_FILE, [])]
 
@@ -1458,7 +1484,7 @@ class Onvif(unittest.TestCase):
         return ('<wsnt:NotificationMessage><wsnt:Topic Dialect="x">%s</wsnt:Topic><wsnt:Message><tt:Message UtcTime="2026-12-28T17:00:00Z" PropertyOperation="%s"><tt:Source><tt:SimpleItem Name="Src" Value="0"/></tt:Source>'
                 '<tt:Data>%s</tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage>' % (topic, op, '<tt:SimpleItem Name="%s" Value="%s"/>' % (name, value) if name else ""))
 
-    def camera(self, pulls, other="203.0.113.9", shift=7200):
+    def camera(self, pulls, other="203.0.113.9", shift=7200, http=False):
         import base64, hashlib, re, threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         seen = []
@@ -1471,7 +1497,16 @@ class Onvif(unittest.TestCase):
                 what = re.search(r"<s:Body><(\w+)", x).group(1)
                 seen.append((what, self.path, x))
                 code, now = 200, time.gmtime(time.time() + shift)
-                if what != "GetSystemDateAndTime":
+                if http and what not in ("GetSystemDateAndTime", "GetCapabilities"):      # like an INSTAR: login in the HTTP part, a login in the message is refused
+                    a = dict(re.findall(r'(\w+)="?([^",]*)"?', self.headers.get("Authorization") or ""))
+                    md = lambda *t: hashlib.md5(":".join(t).encode()).hexdigest()  # noqa: E731
+                    good = a and "Security" not in x and a.get("response") == md(md("u&", "ipc", "geheim"), a["nonce"], a["nc"], a["cnonce"], "auth", md("POST", self.path))
+                    if a or "Security" in x:
+                        seen.append(("Anmeldung", bool(good), x))
+                    if not good:
+                        self.send_response(401); self.send_header("WWW-Authenticate", 'Digest realm="ipc",qop="auth",algorithm=MD5,nonce="%d"' % len(seen))
+                        self.send_header("Content-Length", "0"); self.end_headers(); return
+                elif not http and what != "GetSystemDateAndTime":
                     g = lambda k: re.search(r"<\w+:%s(?: [^>]*)?>([^<]*)<" % k, x).group(1)  # noqa: E731
                     try:
                         ok = g("Username") == "u&amp;" and g("Password") == base64.b64encode(hashlib.sha1(base64.b64decode(g("Nonce")) + g("Created").encode() + b"geheim").digest()).decode()
@@ -1495,6 +1530,18 @@ class Onvif(unittest.TestCase):
         kz.onvif.PORTS = (s.server_port,)
         self.addCleanup(setattr, kz.onvif, "PORTS", old)
         return {"id": "einfahrt", "url": "http://127.0.0.1/snap", "user": "u&", "password": "geheim", "onvif": True}, seen
+
+    def test_http_login(self):
+        """cameras that check the login in the HTTP part and refuse the one in the message"""
+        cam, seen = self.camera([self.note(self.TOPIC, "Changed", "IsMotion", "true")], shift=0, http=True)
+        r = kz.onvif.test(cam)
+        self.assertEqual([t["kind"] for t in r["topics"]], ["Bewegung"])
+        self.assertTrue(all(x[1] for x in seen if x[0] == "Anmeldung"))
+        self.assertFalse(any("Security" in x[2] for x in seen))
+        cam, seen = self.camera([], shift=0, http=True)
+        with self.assertRaises(kz.onvif.Denied):
+            kz.onvif.test(dict(cam, password="falsch"))
+        self.assertEqual([x[1] for x in seen if x[0] == "Anmeldung"], [False])          # one try only, otherwise the camera locks the user
 
     def test_edges(self):
         e, T = kz.onvif.Edges(), self.TOPIC

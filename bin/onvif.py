@@ -51,6 +51,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class Digest(urllib.request.HTTPDigestAuthHandler):
+    """answers a camera once; the original tries a wrong password up to six times, and the camera locks the user"""
+    answered = False
+
+    def http_error_401(self, req, fp, code, msg, headers):
+        if req.has_header("Authorization") or "digest" not in (headers.get("WWW-Authenticate") or "").lower():
+            return None
+        self.answered = True
+        return self.retry_http_digest_auth(req, " ".join(v for v in headers.get_all("WWW-Authenticate") if v.lower().startswith("digest")))
+
+
 def local(e):
     return str(e.tag).rpartition("}")[2]
 
@@ -137,7 +148,8 @@ class Client:
             raise OnvifError("Adresse der Kamera fehlt")
         self.shift, self.service, self.sub, self.refs = 0, "", "", ""
         m = urllib.request.HTTPPasswordMgrWithDefaultRealm()
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(), *([urllib.request.HTTPDigestAuthHandler(m)] if self.user else []))
+        self.digest, self.way = Digest(m), ""                  # way: "http" or "ws", as soon as the camera has shown what it wants
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(), *([self.digest] if self.user else []))
         if self.user:
             m.add_password(None, "http://%s/" % self.netloc(80), self.user, self.password)
         self.passwords = m
@@ -157,10 +169,27 @@ class Client:
         return "http://%s%s%s" % (self.netloc(port), p.path, "?" + p.query if p.query else "")
 
     def call(self, url, body, action="", login=True, timeout=8, refs=""):
+        """with the login the camera asks for, never both at once: an INSTAR refuses the one in the message although the other is right"""
+        if not login or not self.user:
+            return self.send(url, body, action, False, timeout, refs)
+        if self.way != "ws":
+            self.digest.answered = False
+            try:
+                tree = self.send(url, body, action, False, timeout, refs)
+                self.way = "http" if self.digest.answered else self.way
+                return tree
+            except Denied:
+                if self.digest.answered or self.way:
+                    raise
+        tree = self.send(url, body, action, True, timeout, refs)
+        self.way = "ws"
+        return tree
+
+    def send(self, url, body, action, ws, timeout, refs):
         head = '<a:Action>%s</a:Action><a:MessageID>urn:uuid:%s</a:MessageID><a:To>%s</a:To>' % (action, uuid.uuid4(), escape(url)) if action else ""
         x = '<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="%s" xmlns:a="%s"><s:Header>%s%s%s</s:Header><s:Body>%s</s:Body></s:Envelope>' % (
-            SOAP, WSA, head, refs, security(self.user, self.password, self.shift) if login else "", body)
-        if login and self.user:
+            SOAP, WSA, head, refs, security(self.user, self.password, self.shift) if ws else "", body)
+        if self.user:
             self.passwords.add_password(None, "http://%s/" % urlsplit(url).netloc, self.user, self.password)
         r = urllib.request.Request(url, x.encode(), {"Content-Type": "application/soap+xml; charset=utf-8" + ('; action="%s"' % action if action else "")})
         try:
