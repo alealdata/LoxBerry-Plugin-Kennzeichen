@@ -14,7 +14,7 @@ PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8766
 PIC = sys.argv[3] if len(sys.argv) > 3 else ""
 CFG = {"enabled": True, "mqtt": {"enabled": True, "prefix": "kennzeichen"}, "udp": {"enabled": True, "ms": "1", "port": 7072}, "trigger_key": "abc123",
        "recognition": {"seconds": 12, "interval": 1.0, "threads": 2, "min_hits": 2, "min_conf": 0.85, "tolerant": True}, "hold_seconds": 10, "repeat_minutes": 2,
-       "keep_unknown": False, "courier": {"enabled": True, "lettering": True, "off": [8], "own": [{"no": 21, "name": "Gurkerl", "words": ["gurkerl"], "category": "Zusteller"}, {"no": 24, "name": "Huber", "words": ["Müllabfuhr Huber"], "category": "Müllabfuhr"}]}, "notify": {"enabled": True, "camera": True, "worker": True, "waste": True}, "pictures": {"days": 7}, "waste": {"enabled": True, "place": "", "hour": 18},
+       "keep_unknown": False, "courier": {"enabled": True, "lettering": True, "off": [8], "own": [{"no": 21, "name": "Gurkerl", "words": ["gurkerl"], "category": "Zusteller"}, {"no": 24, "name": "Huber", "words": ["Müllabfuhr Huber"], "category": "Müllabfuhr"}]}, "notify": {"enabled": True, "camera": True, "worker": True, "waste": True}, "pictures": {"days": 7}, "journal": {"days": 0}, "waste": {"enabled": True, "place": "", "hour": 18},
        "cameras": [{"id": "einfahrt", "name": "Einfahrt", "url": "http://192.168.1.20/snap.cgi", "user": "x", "password": "********", "roi": None}],
        "vehicles": [{"id": 1, "name": "Enyaq", "plate": "RI-123AB", "enabled": True}, {"id": 2, "name": "Combo", "plate": "RI-456CD", "enabled": True}]}
 
@@ -86,7 +86,7 @@ class H(BaseHTTPRequestHandler):
             SCAN["ts"] = now + 3
         elif EMPTY and a == "save_camera":
             c = q["camera"]
-            CFG["cameras"] = [x for x in CFG["cameras"] if x["id"] != c["orig_id"]] + [{"id": c["id"], "name": c["name"], "url": c["url"], "user": c["user"], "password": "********", "roi": None}]
+            CFG["cameras"] = [x for x in CFG["cameras"] if x["id"] != c["orig_id"]] + [{"id": c["id"], "name": c["name"], "url": c["url"], "user": c["user"], "password": "********", "roi": None, "hide_ask": True}]
             r = {"ok": True, "config": CFG}
         elif EMPTY and a == "save_vehicle":
             CFG["vehicles"].append(dict(q["vehicle"], id=len(CFG["vehicles"]) + 1))
@@ -94,7 +94,7 @@ class H(BaseHTTPRequestHandler):
         elif EMPTY and a == "picture" and "falsch" in CFG["cameras"][0]["user"]:
             r = {"ok": False, "error": "Benutzer oder Passwort der Kamera falsch"}
         elif a == "picture":
-            r = {"ok": True, "size": [2560, 1440], "ms": 1700, "plates": [{"text": "5AU5341", "vehicle": "", "conf": 1, "enough": True, "width": 91}] if q.get("recognize") else []}
+            r = {"ok": True, "size": [2560, 1440], "view": [1] * 576, "ms": 1700, "plates": [{"text": "5AU5341", "vehicle": "", "conf": 1, "enough": True, "width": 91}] if q.get("recognize") else []}
         elif a == "save_roi":
             CFG["cameras"][0]["zone" if q.get("what") == "zone" else "roi"] = q["roi"]
             r = {"ok": True, "config": CFG}
@@ -122,6 +122,16 @@ class H(BaseHTTPRequestHandler):
             print(json.dumps(k, ensure_ascii=False), flush=True)
             split = lambda o: {"no": o["no"] or 40, "name": o.get("name", ""), "words": [w.strip() for w in o["text"].split(",") if w.strip()], "plate": o["plate"], "category": o.get("category", "")}  # noqa: E731
             CFG["courier"] = {"enabled": k["enabled"], "lettering": k["lettering"], "off": k["off"], "own": [split(o) for o in k["own"]], "more": [split(o) for o in k["more"]]}
+            r = {"ok": True, "config": CFG}
+        elif a == "save_hide":
+            print(json.dumps({k: v for k, v in q.items() if k != "view"}), len(q.get("view") or []), flush=True)
+            if not q.get("same"):
+                CFG["cameras"][0].update(hide=q["areas"], hide_ask=False)
+            r = {"ok": True, "config": CFG}
+        elif a == "pictures_clear":
+            r = {"ok": True, "n": 7}
+        elif a == "save_unknown":
+            CFG["keep_unknown"] = q["on"]
             r = {"ok": True, "config": CFG}
         elif a == "save_ground":
             CFG["cameras"][0]["ground"] = q["points"] or None

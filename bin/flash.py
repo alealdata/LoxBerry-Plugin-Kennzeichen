@@ -27,7 +27,9 @@ MIN_CELLS = 5
 class Flash:
     """feed(time, small BGR picture W x H) -> None or a dict"""
 
-    def __init__(self):
+    def __init__(self, visible=None):
+        """visible: cells that are not blackened (public area); None = all"""
+        self.seen = np.ones((H, W), bool) if visible is None else visible
         self.t, self.f, self.checked, self.block = [], [], 0, 0
 
     def feed(self, t, bgr):
@@ -48,7 +50,7 @@ class Flash:
     def look(self):
         t, f = np.array(self.t), np.stack(self.f).astype(np.int16)
         grey = f.max(axis=3)                                   # orange and blue light count as bright, too
-        grey = grey - np.median(grey, axis=(1, 2)).astype(np.int16)[:, None, None]       # the camera adjusts its exposure
+        grey = grey - np.median(grey[:, self.seen], axis=1).astype(np.int16)[:, None, None]       # the camera adjusts its exposure
         g = grey.copy()                                        # neighbours: the car rolls on between two flashes
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):
@@ -57,7 +59,7 @@ class Flash:
         on = g > low + np.maximum(RISE, 0.45 * (g.max(axis=0) - low))
         step = np.diff(on.astype(np.int8), axis=0)
         ups = (step == 1).sum(axis=0)
-        cells = (ups >= 2) & (ups <= 8) & ~on[0] & ~on[-1]
+        cells = (ups >= 2) & (ups <= 8) & ~on[0] & ~on[-1] & self.seen
         if cells.sum() < MIN_CELLS:
             return None
         # the cells that blink together
@@ -88,7 +90,7 @@ class Flash:
         full = f[s][:, same].max(axis=2).mean(axis=0) > 245
         part = add[~full] if (~full).sum() >= 3 else add
         blue, green, red = [float(v) for v in part.mean(axis=0)]
-        colourless = float(np.abs(f[:, :, :, 2] - f[:, :, :, 0]).mean()) < 1.5
+        colourless = float(np.abs(f[:, self.seen, 2] - f[:, self.seen, 0]).mean()) < 1.5
         if not colourless and (blue < 0.45 * red or green < 0.75 * red and blue < 0.6 * red):
             return None                                        # orange: indicator
         return {"n": int(len(up)), "ago": float(t[-1] - t[up[0]]), "at": int(up[0]), "pos": [round(float(xs.mean()) / W, 3), round(float(ys.mean()) / H, 3)],
@@ -126,6 +128,10 @@ def main():
             if n == 1:
                 begin = time.time()
                 say(type="ready", size=[img.shape[1], img.shape[0]])
+                bright = cv2.resize(worker.cover(np.full_like(img, 255), req["camera"]), (W, H), interpolation=cv2.INTER_AREA)[:, :, 0] > 250
+                look = Flash(bright if bright.any() else None)
+                if worker.turned(req["camera"], src.view):
+                    req["out"] = ""                             # no picture: the public area would be on it
             keep.append((t, img))
             while keep[0][0] < t - WINDOW_S or len(keep) > 160:
                 keep.pop(0)

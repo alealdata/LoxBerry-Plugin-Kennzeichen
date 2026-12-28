@@ -3,6 +3,8 @@
  "mqtt": {"enabled": true, "prefix": "kennzeichen"},
  "udp": {"enabled": false, "ms": "1", "port": 7072},
  "trigger_key": "",
+ "pictures": {"days": 3},
+ "journal": {"days": 90},
  "cameras": [],
  "vehicles": []
 }

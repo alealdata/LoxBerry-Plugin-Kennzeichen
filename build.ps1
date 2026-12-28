@@ -56,7 +56,7 @@ New-Item -ItemType Directory -Force $dist | Out-Null
 $zipPath = Join-Path $dist "loxberry-kennzeichen-$version.zip"
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 
-$include = @('plugin.cfg', 'README.md', 'LICENSE', 'preupgrade.sh', 'postinstall.sh', 'postupgrade.sh', 'postroot.sh',
+$include = @('plugin.cfg', 'README.md', 'LICENSE', 'THIRD-PARTY.md', 'preupgrade.sh', 'postinstall.sh', 'postupgrade.sh', 'postroot.sh',
              'bin', 'config', 'cron', 'daemon', 'dpkg', 'icons', 'templates', 'uninstall', 'webfrontend')
 $textExt = @('.cfg', '.sh', '.py', '.php', '.json', '.md', '.svg', '.html', '.js', '.css', '.txt', '')
 $execNames = @('preupgrade.sh', 'postinstall.sh', 'postupgrade.sh', 'postroot.sh', 'worker.py', 'kennzeichen.py', 'kennzeichen.sh', 'cron.01min', 'daemon', 'uninstall')

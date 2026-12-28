@@ -11,7 +11,7 @@ function out($d) {
 }
 function fail($msg) { out(array('ok' => false, 'error' => $msg)); }
 function num($v, $min, $max, $name) {
-    if (!is_numeric($v) || $v < $min || $v > $max) fail("$name: Wert $min–$max erwartet");
+    if (!is_numeric($v) || $v < $min || $v > $max) fail("$name: Wert {$min}–{$max} erwartet");
     return $v + 0;
 }
 function str_in($a, $k, $max = 200) { return isset($a[$k]) && is_scalar($a[$k]) ? mb_substr(trim((string)$a[$k]), 0, $max) : ''; }
@@ -55,7 +55,9 @@ case 'save_camera':
     $pw = isset($c['password']) ? (string)$c['password'] : '';
     if ($pw === '********') $pw = $old && isset($old['password']) ? $old['password'] : '';
     $n = array('id' => $id, 'name' => str_in($c, 'name', 60) ?: $id, 'url' => $url, 'user' => str_in($c, 'user', 100), 'password' => substr($pw, 0, 200),
-               'roi' => $old && isset($old['roi']) ? $old['roi'] : null, 'zone' => $old && isset($old['zone']) ? $old['zone'] : null, 'ground' => $old && isset($old['ground']) ? $old['ground'] : null, 'video' => $old && isset($old['video']) ? $old['video'] : '');
+               'roi' => $old && isset($old['roi']) ? $old['roi'] : null, 'zone' => $old && isset($old['zone']) ? $old['zone'] : null, 'ground' => $old && isset($old['ground']) ? $old['ground'] : null, 'video' => $old && isset($old['video']) ? $old['video'] : '',
+               'hide' => $old && isset($old['hide']) ? $old['hide'] : array(), 'hide_views' => $old && isset($old['hide_views']) ? $old['hide_views'] : array(),
+               'hide_ask' => $old ? !empty($old['hide_ask']) : true);          // no pictures are kept until the user has answered
     $list = array();
     foreach ($cfg['cameras'] as $o) {
         if ($o['id'] === $orig) { $list[] = $n; continue; }
@@ -92,6 +94,35 @@ case 'save_ground':                                        // the own property a
     foreach ($cfg['cameras'] as &$c) if ($c['id'] === str_in($in, 'id')) $c['ground'] = $p ?: null;
     unset($c);
     save($cfg);
+
+case 'save_hide':                                          // public areas as polygons, blackened in every picture
+    $id = str_in($in, 'id', 20);
+    $areas = array();
+    foreach (isset($in['areas']) && is_array($in['areas']) ? $in['areas'] : array() as $a) {
+        $p = array();
+        foreach (is_array($a) ? $a : array() as $q)
+            $p[] = array(round((float)num(isset($q[0]) ? $q[0] : null, 0, 1, 'Öffentlicher Bereich'), 4), round((float)num(isset($q[1]) ? $q[1] : null, 0, 1, 'Öffentlicher Bereich'), 4));
+        if (count($p) < 3 || count($p) > 44) fail('Öffentlicher Bereich: 3 bis 44 Punkte');
+        $areas[] = $p;
+    }
+    if (count($areas) > 6) fail('Höchstens 6 Bereiche');
+    $view = array();
+    foreach (isset($in['view']) && is_array($in['view']) ? $in['view'] : array() as $v) $view[] = (int)num($v, 0, 255, 'Ansicht');
+    if (count($view) !== 576) $view = null;
+    foreach ($cfg['cameras'] as &$c) if ($c['id'] === $id) {
+        $same = !empty($in['same']);                       // the border still fits, only the light is different: one more view
+        if (!$same) { $c['hide'] = $areas; $c['hide_ask'] = false; }
+        $old = $same && isset($c['hide_views']) && is_array($c['hide_views']) ? $c['hide_views'] : array();
+        $c['hide_views'] = $view && !empty($c['hide']) ? array_slice(array_merge($old, array($view)), -6) : $old;
+        if (!$same) foreach (array('last', 'preview', 'flash', 'raw') as $k) @unlink(KZ_RAM . "/{$k}_{$c['id']}.jpg");
+    }
+    unset($c);
+    save($cfg);
+
+case 'pictures_clear':                                     // pictures of the journal; the entries stay
+    $n = 0;
+    foreach (glob(LBPDATADIR . '/pictures/*.jpg') ?: array() as $p) if (preg_match('/^\d{1,12}_[0-9a-f]{8}\.jpg$/', basename($p)) && @unlink($p)) $n++;
+    out(array('ok' => true, 'n' => $n));
 
 case 'save_vehicle':
     $v = isset($in['vehicle']) && is_array($in['vehicle']) ? $in['vehicle'] : fail('Keine Daten');
@@ -167,6 +198,7 @@ case 'save_settings':
         $cfg['keep_unknown'] = !empty($s['keep_unknown']);
         $cfg['notify'] = array('enabled' => !empty($s['notify_enabled']), 'camera' => !empty($s['notify_camera']), 'worker' => !empty($s['notify_worker']), 'waste' => !empty($s['notify_waste']));
         $cfg['pictures'] = array('days' => (int)num($s['picture_days'], 0, 30, 'Bilder im Protokoll'));
+        $cfg['journal'] = array('days' => (int)num($s['journal_days'], 0, 3650, 'Protokoll'));
         $place = str_in($s, 'waste_place', 40);
         if (!preg_match('/^[a-z0-9_]*$/', $place)) fail('Ort ungültig');
         $cfg['waste'] = array('enabled' => !empty($s['waste_enabled']), 'place' => $place, 'hour' => (int)num($s['waste_hour'], 0, 23, 'Uhrzeit der Erinnerung'));
@@ -265,7 +297,7 @@ case 'journal_csv':
     exit;
 
 case 'picture':
-    out(kz_cli('picture', array('camera' => str_in($in, 'id', 20), 'recognize' => empty($in['recognize']) ? '0' : '1'), 75));
+    out(kz_cli('picture', array('camera' => str_in($in, 'id', 20), 'recognize' => empty($in['recognize']) ? '0' : '1', 'raw' => empty($in['raw']) ? '0' : '1'), 75));
 
 case 'event_image':
     $n = str_in($in, 'name', 40);
@@ -278,11 +310,13 @@ case 'event_image':
 
 case 'image':
     $id = str_in($in, 'id', 20);
-    $p = KZ_RAM . (str_in($in, 'kind') === 'last' ? '/last_' : '/preview_') . "$id.jpg";
+    $kind = in_array(str_in($in, 'kind'), array('last', 'raw'), true) ? str_in($in, 'kind') : 'preview';
+    $p = KZ_RAM . "/{$kind}_$id.jpg";
     if (!preg_match('/^[a-z0-9_]{1,20}$/', $id) || !is_file($p)) { http_response_code(404); exit; }
     header('Content-Type: image/jpeg');
     header('Cache-Control: no-store');
     readfile($p);
+    if ($kind === 'raw') @unlink($p);                      // uncovered: shown once, never kept
     exit;
 
 case 'discover':

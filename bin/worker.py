@@ -14,6 +14,7 @@ ANALYZERS is the place where further recognitions (step 2: objects) are added.
 import base64
 import json
 import os
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"       # ONNX Runtime reports to Microsoft by default; must be set before it is loaded
 import queue
 import re
 import sys
@@ -25,7 +26,8 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lettering  # noqa: E402
-import plates as plate_rules
+import plates as plate_rules  # noqa: E402
+import presence
 
 MAX_PICTURE = 20 * 1024 * 1024
 OUT = None
@@ -141,8 +143,30 @@ class BasicOnce(urllib.request.HTTPBasicAuthHandler):
     https_request = http_request
 
 
+def cover(img, cam):
+    """blackens the public areas the user has drawn, before anything else sees the picture"""
+    if cam.get("hide"):
+        import cv2
+        import numpy as np
+        h, w = img.shape[:2]
+        for area in cam["hide"]:
+            cv2.fillPoly(img, [np.array([[int(round(x * w)), int(round(y * h))] for x, y in area], np.int32)], (0, 0, 0))
+    return img
+
+
+def turned(cam, view):
+    """the camera looks somewhere else than when the areas were drawn: they are at the wrong place now"""
+    if cam.get("hide_ask"):                                    # new camera: the user has not said yet what is public
+        return True
+    views = cam.get("hide_views") or []
+    return bool(cam.get("hide") and views) and view is not None and not any(presence.same_view(v, view) for v in views)
+
+
 class HttpCamera:
+    view = None
+
     def __init__(self, cam):
+        self.cam = cam
         self.url, user, pw = cam["url"], cam.get("user") or "", cam.get("password") or ""
         handlers = [urllib.request.ProxyHandler({})]
         if user:
@@ -174,7 +198,8 @@ class HttpCamera:
         img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
         if img is None:
             raise CameraError("Die Kamera-Adresse liefert kein Bild (JPEG erwartet)")
-        return img
+        self.view = [int(v) for v in view_of(img)]            # of the uncovered picture: 32 x 18 grey values show no person
+        return cover(img, self.cam)
 
     def close(self):
         pass
@@ -210,7 +235,9 @@ class Ahead:
             (data, error), self.item = self.item, None
         if error:
             raise error
-        return self.cam.decode(data)
+        img = self.cam.decode(data)
+        self.view = self.cam.view
+        return img
 
     def close(self):
         with self.cond:
@@ -233,7 +260,7 @@ class RtspCamera:
         self.cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG, [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000])
         if not self.cap.isOpened():
             raise CameraError("Videostrom lässt sich nicht öffnen (Adresse, Benutzer oder Passwort prüfen)")
-        self.frame, self.no, self.taken, self.end = None, 0, 0, False
+        self.frame, self.no, self.taken, self.end, self.cam, self.view = None, 0, 0, False, cam, None
         self.start_pos = None
         self.cond = threading.Condition()
         self.thread = threading.Thread(target=self._read, daemon=True)
@@ -250,7 +277,9 @@ class RtspCamera:
         if self.start_pos is None or pos <= 0 or abs(self.start_pos + pos - now) > 3:
             self.start_pos = now - pos
         self.start_pos = min(self.start_pos, now - pos)
-        return self.start_pos + pos, img
+        if self.view is None:
+            self.view = [int(v) for v in view_of(img)]
+        return self.start_pos + pos, cover(img, self.cam)
 
     def _read(self):
         while not self.end:
@@ -267,8 +296,9 @@ class RtspCamera:
             self.cond.wait_for(lambda: self.end or self.no > self.taken, 9)
             if self.no <= self.taken:
                 raise CameraError("Videostrom abgebrochen")
-            self.taken = self.no
-            return self.frame
+            self.taken, img = self.no, self.frame.copy()
+        self.view = [int(v) for v in view_of(img)]
+        return cover(img, self.cam)
 
     def close(self):
         self.end = True
@@ -351,6 +381,7 @@ class PlateAnalyzer:
         h, w = img.shape[:2]
         rx, ry, rw, rh = roi_pixels(roi, w, h)
         found, parts = [], parts or [(rx + x, ry + y, tw, th) for x, y, tw, th in tiles(rw, rh, tile)]
+        parts = [p for p in parts if img[p[1]:p[1] + p[3]:16, p[0]:p[0] + p[2]:16].any()]       # nothing to read in a blackened part
 
         def add(ocr, box, least=1):
             if not ocr or len(ocr.text or "") < least:
@@ -501,7 +532,7 @@ def scan(req, requests):
     src = open_camera(cam)
     if isinstance(src, HttpCamera):
         src = Ahead(src)
-    st = {"n": 0, "best": None, "errors": 0, "stop": False}
+    st = {"n": 0, "best": None, "errors": 0, "stop": False, "turned": False}
     own = lambda p: plate_rules.find_vehicle(p["text"], vehicles, tolerant)  # noqa: E731
     places, seen, begin = {}, set(), time.time()
     end, wait = begin + base, float(req.get("wait", base))
@@ -513,7 +544,7 @@ def scan(req, requests):
         while True:
             try:
                 img = src.grab()
-                st["errors"] = 0
+                st["errors"], st["turned"] = 0, st["turned"] or turned(cam, src.view)
                 return img
             except CameraError:
                 st["errors"] += 1
@@ -544,7 +575,7 @@ def scan(req, requests):
         score = (len(ids), len(res))
         if st["best"] is None or score >= st["best"][0]:            # the most telling picture, otherwise the newest
             st["best"] = (score, img, res)
-        extra = {} if parts and not final else {"view": [int(v) for v in view_of(img)]}
+        extra = {} if parts and not final else {"view": src.view}
         answer(type="frame", n=st["n"], plates=res, ms=int((time.time() - t) * 1000), size=[img.shape[1], img.shape[0]],
                full=not parts, final=final, **extra)
         return ids
@@ -623,12 +654,14 @@ def scan(req, requests):
             SHOTS["end"] = shrink(img)
     finally:
         src.close()
-    if req.get("out") and st["best"]:
+    if st["turned"]:                                          # the public area would be on the pictures
+        SHOTS.clear()
+    elif req.get("out") and st["best"]:
         try:
             save_picture(st["best"][1], st["best"][2], req["out"], vehicles, tolerant, bool(req.get("show_unknown")))
         except (OSError, CameraError):
             pass                                              # the result counts, not the picture
-    return {"frames": st["n"], "foreign": len(LAST["views"])}
+    return {"frames": st["n"], "foreign": len(LAST["views"]), "turned": st["turned"]}
 
 
 def shrink(img, width=1280):
@@ -655,6 +688,8 @@ def shot(req, _requests):
         f = w / float(width)
         small = img if width == w else cv2.resize(img, (width, int(round(h / f))), interpolation=cv2.INTER_AREA)
         for x, y, tw, th in tiles(width, small.shape[0], 640):
+            if not small[y:y + th:16, x:x + tw:16].any():
+                continue
             for d in a.alpr.detector.predict(small[y:y + th, x:x + tw].copy()):
                 b = d.bounding_box
                 other.append([int((b.x1 + x) * f), int((b.y1 + y) * f), int((b.x2 + x) * f), int((b.y2 + y) * f)])
@@ -708,7 +743,7 @@ def view_of(img):
 
 def picture(req, _requests):
     import cv2
-    cam = req["camera"]
+    cam, view = req["camera"], None
     if req.get("file"):
         img = cv2.imread(req["file"])
         if img is None:
@@ -716,11 +751,11 @@ def picture(req, _requests):
     else:
         src = open_camera(cam)
         try:
-            img = src.grab()
+            img, view = src.grab(), src.view
         finally:
             src.close()
     h, w = img.shape[:2]
-    out = {"size": [w, h], "plates": []}
+    out = {"size": [w, h], "plates": [], "view": view, "turned": turned(cam, view)}
     if req.get("recognize"):
         a = analyzer("plates", int(req.get("threads") or 2))
         t = time.time()

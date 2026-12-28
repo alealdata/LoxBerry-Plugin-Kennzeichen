@@ -20,6 +20,7 @@ import os
 import queue
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -38,7 +39,7 @@ import proofs
 import udp
 import waste
 
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -91,6 +92,7 @@ DEFAULTS = {
     "courier": {"enabled": True, "lettering": True, "off": [], "own": [], "more": []},
     "notify": {"enabled": True, "camera": True, "worker": True, "waste": True},
     "pictures": {"days": 7},
+    "journal": {"days": 0},                                    # 0 = no limit; new installations start with 90 (config/kennzeichen.json)
     "waste": {"enabled": True, "place": "", "hour": 18},
     "cameras": [],
     "vehicles": [],
@@ -135,6 +137,7 @@ def load_config():
     r = cfg["recognition"]
     r["seconds"], r["interval"] = max(2, min(60, r["seconds"])), max(0.3, min(10, r["interval"]))
     cfg["pictures"]["days"], cfg["waste"]["hour"] = max(0, min(30, int(cfg["pictures"]["days"]))), max(0, min(23, int(cfg["waste"]["hour"])))
+    cfg["journal"]["days"] = max(0, min(3650, int(cfg["journal"]["days"])))
     r["threads"], r["min_hits"] = max(1, min(4, int(r["threads"]))), max(1, min(10, int(r["min_hits"])))
     return cfg
 
@@ -300,7 +303,7 @@ class Watcher:
 
     def __init__(self, cam, seconds, out, on_event):
         self.on_event, self.end = on_event, time.time() + seconds + 12
-        env = dict(os.environ, HOME=MODEL_HOME, USERPROFILE=MODEL_HOME, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+        env = dict(os.environ, HOME=MODEL_HOME, USERPROFILE=MODEL_HOME, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", ORT_DISABLE_TELEMETRY="1")
         self.p = subprocess.Popen([VENV_PY, os.path.join(BINDIR, "flash.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=DATADIR)
         self.p.stdin.write((json.dumps({"camera": cam, "seconds": seconds, "out": out}) + "\n").encode("utf-8"))      # never as argument: it holds the password
         self.p.stdin.flush()
@@ -369,7 +372,7 @@ class Worker:
                 len(self.starts), int((self.starts[0] + START_WINDOW - now) / 60) + 1))
         self.starts.append(now)
         os.makedirs(MODEL_HOME, exist_ok=True)
-        env = dict(os.environ, HOME=MODEL_HOME, USERPROFILE=MODEL_HOME, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+        env = dict(os.environ, HOME=MODEL_HOME, USERPROFILE=MODEL_HOME, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", ORT_DISABLE_TELEMETRY="1")
         self.p = subprocess.Popen([VENV_PY, os.path.join(BINDIR, "worker.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, env=env, cwd=DATADIR)
         self.lines = queue.Queue()
@@ -440,7 +443,7 @@ class Camera:
         self.texts = {"vehicle": "-", "event_ts": "-", "last_event": "-", "courier_name": "-", "last_delivery": "-", "lettering": "-", "courier_today": "-", "last_visit": "-", "waste_text": "-"}
         self.courier, self.said, self.day = None, {}, ""
         self.hold_until, self.last_seen, self.fails = 0, {}, 0
-        self.error, self.last_scan = "", {}
+        self.error, self.last_scan, self.turned = "", {}, None
         self.presence, self.recheck = {}, []
         self.sent, self.full = {}, 0
         self.watcher, self.flash = None, {}                    # headlight flash: process and what the page shows
@@ -465,7 +468,7 @@ class Daemon:
         self.cams, self.jobs = {}, queue.Queue()
         self.pending, self.lock = set(), threading.RLock()
         self.worker, self.events = Worker(), read_json(EVENTS_FILE, []) or []
-        self.shots, self.waste, self.waste_ts = [], {}, 0
+        self.shots, self.waste, self.waste_ts, self.tidy_ts = [], {}, 0, 0
         self.wrong, self.wrong_mtime = read_json(WRONG_FILE, {}) or {}, self._mtime(WRONG_FILE)
         self.worker_error, self.warned = "", {}
         self.proofs = proofs.Proofs()
@@ -669,6 +672,9 @@ class Daemon:
                 if c.fails >= 3:
                     self.warn("camera", "Kamera %s liefert wieder Bilder" % cid, clear=cid)
                 c.fails, c.error, c.vals["camera_ok"] = 0, "", 1
+                if res.get("turned") and not c.turned:
+                    log("WARNING", "%s: %s, keine Bilder gespeichert" % (cid, "Öffentliche Grenze noch nicht festgelegt" if cam.get("hide_ask") else "Blick der Kamera passt nicht zur öffentlichen Grenze"))
+                c.turned = {"why": "ask" if cam.get("hide_ask") else "view", "view": list(view)} if res.get("turned") else None
                 ok = vote.confirmed_known()
                 self.update_presence(c, cam, {i: t for i, t in tracks.items() if i in ok}, view, source)
         except WorkerError as e:
@@ -776,6 +782,8 @@ class Daemon:
         else:
             lines += ["%s  %d-mal aufgeblendet%s" % (clock(h["ts"]), h["n"], " (graues Nachtbild)" if h["grey"] else "") for h in hits] or ["Es wurde keine Lichthupe erkannt."]
             lines += ["", "Videostrom: %s Bilder je Sekunde%s" % (str(me["fps"]).replace(".", ","), " – zu wenige, bitte in der Kamera mindestens 10 einstellen" if slow else "")]
+        if c.turned:
+            lines += ["", "Ohne Bild, weil die öffentliche Grenze noch fehlt." if c.turned["why"] == "ask" else "Ohne Bild, weil die Kamera anders steht als beim Festlegen der öffentlichen Grenze."]
         cars = [v for v in self.cfg["vehicles"] if v.get("enabled", True) and v["access"]["flash"]]
         if cars:
             lines += ["", "Nachweise am Ende des Tests:"]
@@ -1006,6 +1014,8 @@ class Daemon:
     def take_shots(self, c):
         todo, self.shots, done = self.shots, [], {}
         for k, ts, what in todo:
+            if c.turned:
+                continue
             name = "%d_%s.jpg" % (ts, k)
             try:
                 os.makedirs(PICTURE_DIR, mode=0o700, exist_ok=True)
@@ -1031,6 +1041,21 @@ class Daemon:
             except OSError as e:
                 log("ERROR", "Protokoll nicht speicherbar: %s" % e)
         self.tidy_pictures()
+
+    def tidy_journal(self):
+        """entries older than the user wants to keep"""
+        days = self.cfg["journal"]["days"]
+        if not days:
+            return
+        with self.lock:
+            rows = read_json(JOURNAL_FILE, []) or []
+            keep = [e for e in rows if time.time() - e["ts"] <= days * 86400]
+            if len(keep) == len(rows):
+                return
+            try:
+                write_json(JOURNAL_FILE, keep, 0o600)
+            except OSError as e:
+                log("ERROR", "Protokoll nicht speicherbar: %s" % e)
 
     def tidy_pictures(self):
         """old ones go; those marked as wrong stay longer, they show what has to become better"""
@@ -1209,7 +1234,7 @@ class Daemon:
               "proofs": {str(v["id"]): self.proof_state(v) for v in self.cfg["vehicles"] if v["access"]["proofs"]}}
         for c in list(self.cams.values()):
             st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan, "flash": c.flash,
-                                   "picture_ts": picture_time(c.id),
+                                   "picture_ts": picture_time(c.id), "turned": c.turned,
                                    "presence": {str(i): {"present": p.get("present"), "since": p.get("since", 0)} for i, p in c.presence.items()}}
         write_json(STATE_FILE, st)
 
@@ -1217,6 +1242,7 @@ class Daemon:
         os.makedirs(RAMDIR, mode=0o700, exist_ok=True)
         os.makedirs(QUEUE_DIR, exist_ok=True)
         log("INFO", "Dienst gestartet (Version %s, %d Kamera(s), %d Fahrzeug(e))" % (VERSION, len(self.cfg["cameras"]), len(self.cfg["vehicles"])))
+        shutil.rmtree(os.path.join(MODEL_HOME, ".cache", "Microsoft"), ignore_errors=True)      # device id and event store of the ONNX telemetry of older versions
         signal.signal(signal.SIGTERM, lambda *a: setattr(self, "running", False))
         signal.signal(signal.SIGINT, lambda *a: setattr(self, "running", False))
         self.first_look(self.apply_config())
@@ -1232,12 +1258,15 @@ class Daemon:
             self.read_wrong()
             if time.time() - self.waste_ts >= 60:
                 self.waste_update()
+            if time.time() - self.tidy_ts >= 3600:
+                self.tidy_ts = time.time()
+                self.tidy_pictures()
+                self.tidy_journal()
             for c in list(self.cams.values()):
                 self.release(c)
                 if c.day != time.strftime("%Y-%m-%d"):
                     self.courier_day(c)
                     self.tidy_unknown()
-                    self.tidy_pictures()
                 self.publish(c)
                 if c.recheck and time.time() >= c.recheck[0]:
                     c.recheck.pop(0)
@@ -1268,7 +1297,6 @@ class Daemon:
 def setup_lettering(low, env):
     """two models (31 MB) out of the pinned package rapidocr; nothing else of it is used"""
     import hashlib
-    import shutil
     import tempfile
     import zipfile
 
@@ -1314,7 +1342,7 @@ def setup():
         return 2
     os.makedirs(DATADIR, exist_ok=True)
     os.makedirs(MODEL_HOME, exist_ok=True)
-    env = dict(os.environ, HOME=MODEL_HOME, PIP_DISABLE_PIP_VERSION_CHECK="1", PYTHONUTF8="1")
+    env = dict(os.environ, HOME=MODEL_HOME, ORT_DISABLE_TELEMETRY="1", PIP_DISABLE_PIP_VERSION_CHECK="1", PYTHONUTF8="1")
     low = ["nice", "-n", "15"]
     steps = [] if os.path.exists(VENV_PY) else [("Umgebung anlegen", [sys.executable, "-m", "venv", VENV])]
     steps.append(("Bibliotheken laden", low + [VENV_PY, "-m", "pip", "install", "-q", "--no-cache-dir", "-r", os.path.join(BINDIR, "requirements.txt")]))
@@ -1390,6 +1418,7 @@ def main():
     ap.add_argument("action")
     ap.add_argument("--camera", default="")
     ap.add_argument("--recognize", default="0")
+    ap.add_argument("--raw", default="0")
     ap.add_argument("--kind", default="udp")
     ap.add_argument("--base", default="")
     a = ap.parse_args()
@@ -1408,12 +1437,15 @@ def main():
             cam = next((c for c in cfg["cameras"] if c["id"] == a.camera), None)
             if not cam:
                 raise ValueError("Kamera nicht gefunden")
+            raw = a.raw == "1"                                 # uncovered, only to draw the border; the page deletes it at once
+            if raw:
+                cam = dict(cam, hide=None)
             w = Worker()
             os.makedirs(RAMDIR, mode=0o700, exist_ok=True)
             try:
                 out = w.call({"cmd": "picture", "camera": cam, "recognize": a.recognize == "1",
                               "vehicles": cfg["vehicles"], "tolerant": cfg["recognition"]["tolerant"], "whole": cfg["recognition"]["whole"], "threads": cfg["recognition"]["threads"],
-                              "out": os.path.join(RAMDIR, "preview_%s.jpg" % cam["id"])}, 60)
+                              "out": os.path.join(RAMDIR, ("raw_%s.jpg" if raw else "preview_%s.jpg") % cam["id"])}, 60)
             finally:
                 w.stop()
             for p in out.get("plates", []):

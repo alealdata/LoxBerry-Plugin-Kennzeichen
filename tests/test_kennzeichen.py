@@ -607,6 +607,17 @@ class Pictures(unittest.TestCase):
         d.journal(c, CARS[0], "arrived", {})
         self.assertEqual(d.shots, [])
 
+    def test_journal_expires(self):
+        d, c = self.service()
+        rows = [{"ts": int(time.time() - n * 86400), "k": "0000000%d" % n, "event": "arrived"} for n in (1, 5, 9)]
+        kz.write_json(kz.JOURNAL_FILE, rows)
+        d.cfg["journal"]["days"] = 0
+        d.tidy_journal()
+        self.assertEqual(kz.read_json(kz.JOURNAL_FILE), rows)
+        d.cfg["journal"]["days"] = 6
+        d.tidy_journal()
+        self.assertEqual(kz.read_json(kz.JOURNAL_FILE), rows[:2])
+
     def test_no_picture_no_harm(self):
         d, c = self.service()
 
@@ -767,6 +778,21 @@ class Access(unittest.TestCase):
         for smtp, want in (({"ACTIVATE_MAIL": "1", "EMAIL": "a@example.com"}, True), ({"ACTIVATE_MAIL": "0", "EMAIL": "a@example.com"}, False), ({"ACTIVATE_MAIL": "1"}, False), ({"ACTIVATE_MAIL": True, "EMAIL": "a@example.com"}, True)):
             kz.write_json(os.path.join(home, "config", "system", "mail.json"), {"SMTP": smtp})
             self.assertEqual(kz.mailer.settings(home)["active"], want)
+
+    def test_turned_no_pictures(self):
+        d, c = self.make("any", [self.FOB])
+        calls = []
+        d.worker.call = lambda req, *a: calls.append(req["cmd"]) or {"ok": True}
+        c.turned = {"why": "view", "view": []}
+        d.shots = [("0000000a", int(time.time()), "scene")]
+        d.take_shots(c)
+        self.assertEqual((calls, d.shots), ([], []))
+        me = {"ts": time.time(), "test": True, "fps": 15, "error": "", "hits": []}
+        self.assertIn("anders steht", d.mail_text(c, me)[1])
+        c.turned = None
+        d.shots = [("0000000a", int(time.time()), "scene")]
+        d.take_shots(c)
+        self.assertEqual(calls, ["shot"])
 
     def test_several(self):
         now = time.time()

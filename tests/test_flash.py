@@ -57,6 +57,20 @@ class FlashTest(unittest.TestCase):
         low = lambda t: 0.25 + 0.75 * two(t)  # noqa: E731                                    low beam is on already
         self.assertEqual(len(self.hits(low)), 1)
 
+    def test_covered(self):
+        """two thirds of the picture are blackened: colour and exposure are judged only by what can be seen"""
+        seen = np.zeros((flash.H, flash.W), bool)
+        seen[:, 40:] = True
+        two = pulses([3, 3.6])
+
+        def hits(light, mask=seen, **kw):
+            f = flash.Flash(mask)
+            return [h for h in (f.feed(t, np.where(mask[:, :, None], i, 0).astype(np.uint8)) for t, i in video(light, **kw)) if h]
+        self.assertEqual([(x["n"], x["grey"]) for x in hits(two)], [(2, False)])
+        self.assertEqual([x["n"] for x in hits(two, exposure=25)], [2])
+        self.assertEqual(hits(two, colour=ORANGE), [])
+        self.assertEqual(hits(two, mask=~seen), [])                                  # the lights are in the public area
+
     def test_no_flash(self):
         blink = lambda t: 1.0 if t > 2 and (t % 0.7) < 0.35 else 0.0  # noqa: E731
         for name, (light, kw) in {
