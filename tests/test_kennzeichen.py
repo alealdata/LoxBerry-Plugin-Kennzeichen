@@ -394,6 +394,19 @@ class Presence(unittest.TestCase):
         self.assertEqual(go({"present": 1, "pos": [.8, .2]}, seen(near, yard))[:2], ("left", 0))
         self.assertEqual(go(away, seen(road, road2))[:2], ("", 0))                           # only drove past
 
+    def test_hidden_road(self):
+        """the road is blackened: cars are seen on the property only. Garage at the lower edge, parking place at the upper right"""
+        g, zone = [[0, .78], [.27, .575], [.44, .39], [.64, .25], [.69, 0], [1, 0], [1, 1], [0, 1]], {"x": .2, "y": .7, "w": .8, "h": .3}
+        away, inside, parked = {"present": 0, "since": 1}, {"present": 1, "since": 1, "hidden": True, "pos": [.6, .9]}, {"present": 1, "since": 1, "pos": [.81, .24]}
+        for st, way, want in ((parked, [(.81, .24), (.6, .4), (.4, .5)], ("left", 0)), (parked, [(.81, .24), (.6, .33)], ("left", 0)), (parked, [(.81, .24), (.6, .45), (.25, .63)], ("left", 0)),
+                              (parked, [(.81, .24), (.7, .5), (.6, .66)], ("", 1)), (away, [(.35, .62), (.5, .65)], ("arrived", 1)), (away, [(.55, .4), (.55, .6)], ("arrived", 1)),
+                              (inside, [(.6, .85), (.35, .6)], ("left", 0)), (inside, [(.6, .85), (.5, .45)], ("left", 0))):
+            t = presence.Track(way[0], .045)
+            for p in way[1:]:
+                t.add(p, .045)
+            e, new = presence.decide(st, t, zone, True, g, False, 10000)
+            self.assertEqual((e, new["present"]), want, way)
+
     def test_gate(self):
         """nothing drawn: the contact of the garage door decides"""
         T, seen = 10000, lambda *p: track(*p, visible=False)  # noqa: E731

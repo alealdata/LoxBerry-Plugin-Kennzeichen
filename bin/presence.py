@@ -52,6 +52,25 @@ def distance(pos, zone):
     return ((pos[0] - zone["x"] - zone["w"] / 2.0) ** 2 + ((pos[1] - zone["y"] - zone["h"] / 2.0) * 0.5625) ** 2) ** 0.5
 
 
+def gap(pos, zone):
+    """from a position to the nearest edge of a rectangle, 0 inside"""
+    x, y = max(zone["x"] - pos[0], 0, pos[0] - zone["x"] - zone["w"]), max(zone["y"] - pos[1], 0, pos[1] - zone["y"] - zone["h"])
+    return (x ** 2 + (y * 0.5625) ** 2) ** 0.5
+
+
+def road(pos, ground):
+    """from a position to the border between property and road; the edge of the picture is no border"""
+    best = 9.0
+    for a, b in zip(ground, list(ground[1:]) + [ground[0]]):
+        if any(a[i] <= 0.02 and b[i] <= 0.02 or a[i] >= 0.98 and b[i] >= 0.98 for i in (0, 1)):
+            continue
+        ax, ay, bx, by, x, y = a[0], a[1] * 0.5625, b[0], b[1] * 0.5625, pos[0], pos[1] * 0.5625
+        n = (bx - ax) ** 2 + (by - ay) ** 2
+        t = min(1.0, max(0.0, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / n)) if n else 0.0
+        best = min(best, ((x - ax - t * (bx - ax)) ** 2 + (y - ay - t * (by - ay)) ** 2) ** 0.5)
+    return best
+
+
 def direction(track, zone, ground):
     """"in" = from the road onto the property or towards the garage, "out" = the other way, "" = cannot be told"""
     if not track or not track.moved or not ground:
@@ -60,6 +79,10 @@ def direction(track, zone, ground):
     if a != b:
         return "in" if b else "out"
     if a and isinstance(zone, dict):
+        # a road that is blackened cannot be seen: who vanishes near it, after driving towards it, has left
+        near = road(track.last, ground)
+        if near < gap(track.last, zone) and road(track.first, ground) - near > track.width:
+            return "out"
         d = distance(track.first, zone) - distance(track.last, zone)
         return "in" if d > track.width else "out" if d < -track.width else ""
     return ""
