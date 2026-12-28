@@ -14,10 +14,12 @@ The service itself only needs the Python of the system. Recognition runs in work
 low priority): if it crashes or hangs, only the worker is restarted.
 """
 import argparse
+import datetime
 import json
 import os
 import queue
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -32,8 +34,9 @@ import lettering
 import plates
 import presence
 import udp
+import waste
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -47,6 +50,10 @@ STATE_FILE = os.path.join(RAMDIR, "state.json")
 EVENTS_FILE = os.path.join(DATADIR, "events.json")
 JOURNAL_FILE = os.path.join(DATADIR, "journal.json")          # arrivals and departures of the own vehicles
 UNKNOWN_FILE = os.path.join(DATADIR, "unknown.json")
+WRONG_FILE = os.path.join(DATADIR, "wrong.json")              # {entry key: {"ts", "note"}}, written only by the web page
+PICTURE_DIR = os.path.join(DATADIR, "pictures")
+PICTURES_MAX, WRONG_DAYS = 400, 30
+WASTE_FILE = os.path.join(DATADIR, "waste.json")              # which messages have been sent
 UNKNOWN_MAX, UNKNOWN_S = 50, 7 * 86400
 PRESENCE_FILE = os.path.join(DATADIR, "presence.json")
 JOURNAL_MAX = 5000
@@ -77,7 +84,9 @@ DEFAULTS = {
     "repeat_minutes": 2,
     "keep_unknown": False,
     "courier": {"enabled": True, "lettering": True, "off": [], "own": [], "more": []},
-    "notify": {"enabled": True, "camera": True, "worker": True},
+    "notify": {"enabled": True, "camera": True, "worker": True, "waste": True},
+    "pictures": {"days": 7},
+    "waste": {"enabled": True, "place": "", "hour": 18},
     "cameras": [],
     "vehicles": [],
 }
@@ -118,6 +127,7 @@ def load_config():
     cfg["vehicles"] = [v for v in cfg["vehicles"] if isinstance(v, dict) and v.get("id") and plates.normalize(v.get("plate"))]
     r = cfg["recognition"]
     r["seconds"], r["interval"] = max(2, min(60, r["seconds"])), max(0.3, min(10, r["interval"]))
+    cfg["pictures"]["days"], cfg["waste"]["hour"] = max(0, min(30, int(cfg["pictures"]["days"]))), max(0, min(23, int(cfg["waste"]["hour"])))
     r["threads"], r["min_hits"] = max(1, min(4, int(r["threads"]))), max(1, min(10, int(r["min_hits"])))
     return cfg
 
@@ -358,7 +368,7 @@ class Camera:
         self.id = cid
         self.vals = {"busy": 0, "known": 0, "unknown": 0, "vehicle_id": 0, "confidence": 0, "counter": 0, "camera_ok": 1,
                      "courier": 0, "courier_id": 0, "delivered": 0, "passed": 0}
-        self.texts = {"vehicle": "-", "event_ts": "-", "last_event": "-", "courier_name": "-", "last_delivery": "-", "lettering": "-", "courier_today": "-", "last_visit": "-"}
+        self.texts = {"vehicle": "-", "event_ts": "-", "last_event": "-", "courier_name": "-", "last_delivery": "-", "lettering": "-", "courier_today": "-", "last_visit": "-", "waste_text": "-"}
         self.courier, self.said, self.day = None, {}, ""
         self.hold_until, self.last_seen, self.fails = 0, {}, 0
         self.error, self.last_scan = "", {}
@@ -383,11 +393,13 @@ class Daemon:
         self.cams, self.jobs = {}, queue.Queue()
         self.pending, self.lock = set(), threading.RLock()
         self.worker, self.events = Worker(), read_json(EVENTS_FILE, []) or []
+        self.shots, self.waste, self.waste_ts = [], {}, 0
+        self.wrong, self.wrong_mtime = read_json(WRONG_FILE, {}) or {}, self._mtime(WRONG_FILE)
         self.worker_error, self.warned = "", {}
 
-    def _mtime(self):
+    def _mtime(self, path=None):
         try:
-            return os.stat(CFG_FILE).st_mtime_ns
+            return os.stat(path or CFG_FILE).st_mtime_ns
         except OSError:
             return 0
 
@@ -411,6 +423,8 @@ class Daemon:
                 for i in [i for i in c.presence if "present_%d" % i not in known]:
                     del c.presence[i]
                 self.courier_day(c)
+        self.tidy_pictures()
+        self.waste_update()
         self.tidy_unknown()                                   # plates go as soon as the switch is off
         want = self.cfg["mqtt"]["prefix"] if self.cfg["mqtt"]["enabled"] else None
         if self.mqtt and self.mqtt.prefix != want:
@@ -432,6 +446,8 @@ class Daemon:
         for e in read_json(JOURNAL_FILE, []) or []:
             if time.strftime("%Y-%m-%d", time.localtime(e["ts"])) != c.day:
                 break                                          # newest first
+            if e.get("k") in self.wrong:
+                continue
             n = {"passed": 1, "by": 1, "delivered": 2, "gone": 2}.get(e["event"], 0)
             if n and e["camera"] == c.id and n > best.get(e.get("service"), (0,))[0]:
                 best[e.get("service")] = (n, e["ts"])
@@ -583,6 +599,7 @@ class Daemon:
         self.publish(c)
         if not c.error and not self.worker_error:
             self.look_for_courier(c, res.get("foreign", 0), foreign, final, source, spots)
+        self.take_shots(c)                                     # last, so that no message has to wait for it
 
     def service_of(self, texts):
         """the user's own entry with one of these plates, like the result of find_service"""
@@ -692,11 +709,12 @@ class Daemon:
             c.hold_until = time.time() + self.cfg["hold_seconds"]
         if event:
             self.entry(c, {"id": 0, "service": hit["id"], "category": category.get(hit["id"], ""), "vehicle": hit["name"], "event": event, "text": text or (old or {}).get("text", ""), "sure": hit.get("sure", 0), "where": hit.get("where", where)},
-                       now - old["since"] if old and event in ("delivered", "gone") else None)
+                       now - old["since"] if old and event in ("delivered", "gone") else None,
+                       old if old and event in ("delivered", "gone") else "end" if event in ("stopped", "here") else "scene")
             c.said["%s %s" % (event, hit["id"])] = now
             self.courier_day(c)
         elif text and not old and not moving and now - c.said.get(text, 0) > 900:
-            self.entry(c, {"id": 0, "vehicle": "fremdes Fahrzeug", "event": "lettering", "text": text, "where": where}, None)
+            self.entry(c, {"id": 0, "vehicle": "fremdes Fahrzeug", "event": "lettering", "text": text, "where": where}, None, "" if where == "street" else "scene")
             c.said[text] = now
         if c.courier and text:
             c.courier["text"] = text
@@ -733,19 +751,28 @@ class Daemon:
         if again and source != "Nachkontrolle":
             c.recheck = [time.time() + s for s in RECHECK_S]
         if changed:                                       # the disk is written only when something happened
-            try:
-                write_json(PRESENCE_FILE, {i: {str(k): p for k, p in x.presence.items()} for i, x in self.cams.items()}, 0o600)
-            except OSError as e:
-                log("ERROR", "Anwesenheit nicht speicherbar: %s" % e)
+            self.save_presence()
+
+    def save_presence(self):
+        try:
+            write_json(PRESENCE_FILE, {i: {str(k): p for k, p in x.presence.items()} for i, x in self.cams.items()}, 0o600)
+        except OSError as e:
+            log("ERROR", "Anwesenheit nicht speicherbar: %s" % e)
 
     def journal(self, c, v, event, old):
         """arrivals and departures of the own vehicles; no foreign plates in here"""
         known = old.get("since") and old.get("present") == (0 if event == "arrived" else 1)
         # away before the arrival / stay before the departure
-        self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": event}, int(time.time()) - old["since"] if known else None)
+        self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": event}, int(time.time()) - old["since"] if known else None, v["id"])
 
-    def entry(self, c, ev, seconds):
-        ev = dict({"ts": int(time.time()), "camera": c.id}, **ev)
+    def entry(self, c, ev, seconds, shot=""):
+        """shot: which picture belongs to it; a dict = the stay that ends here, it has already got one"""
+        ev = dict({"ts": int(time.time()), "camera": c.id, "k": secrets.token_hex(4)}, **ev)
+        if isinstance(shot, dict):
+            if shot.get("pic"):
+                ev["pic"] = shot["pic"]
+        elif shot and self.cfg["pictures"]["days"]:
+            self.shots.append((ev["k"], ev["ts"], shot))
         if seconds is not None:
             ev["seconds"] = seconds
         log("INFO", "%s: %s %s" % (c.id, ev["vehicle"], EVENT_TEXT[ev["event"]]))
@@ -753,6 +780,125 @@ class Daemon:
             write_json(JOURNAL_FILE, ([ev] + (read_json(JOURNAL_FILE, []) or []))[:JOURNAL_MAX], 0o600)
         except OSError as e:
             log("ERROR", "Protokoll nicht speicherbar: %s" % e)
+        if waste.TRUCK.search(str(ev.get("category") or "")):
+            self.waste_ts = 0                                  # the main loop does it at once
+
+    # ---- pictures of the journal
+    def take_shots(self, c):
+        todo, self.shots, done = self.shots, [], {}
+        for k, ts, what in todo:
+            name = "%d_%s.jpg" % (ts, k)
+            try:
+                os.makedirs(PICTURE_DIR, mode=0o700, exist_ok=True)
+                res = self.worker.call({"cmd": "shot", "what": what, "out": os.path.join(PICTURE_DIR, name), "vehicles": self.cfg["vehicles"],
+                                        "tolerant": self.cfg["recognition"]["tolerant"], "threads": self.cfg["recognition"]["threads"]}, 60)
+                if res.get("ok"):
+                    done[k] = name
+                else:
+                    log("WARNING", "%s: kein Bild zum Ereignis: %s" % (c.id, res.get("error")))
+            except (WorkerError, OSError) as e:
+                log("WARNING", "%s: kein Bild zum Ereignis: %s" % (c.id, e))
+        if not done:
+            return
+        rows = read_json(JOURNAL_FILE, []) or []
+        for e in rows[:200]:
+            if e.get("k") in done:
+                e["pic"] = done[e["k"]]
+                if c.courier and e["event"] in ("stopped", "here"):
+                    c.courier["pic"] = e["pic"]                # also for the entry when it leaves
+        try:
+            write_json(JOURNAL_FILE, rows, 0o600)
+        except OSError as e:
+            log("ERROR", "Protokoll nicht speicherbar: %s" % e)
+        self.tidy_pictures()
+
+    def tidy_pictures(self):
+        """old ones go; those marked as wrong stay longer, they show what has to become better"""
+        days, now = self.cfg["pictures"]["days"], time.time()
+        try:
+            names = sorted((n for n in os.listdir(PICTURE_DIR) if re.match(r"^\d+_[0-9a-f]{8}\.jpg(\.tmp)?$", n)), reverse=True)
+        except OSError:
+            return
+        for i, n in enumerate(names):
+            keep = 0 if not days else max(days, WRONG_DAYS) if n.split("_")[1][:8] in self.wrong else days
+            if i >= PICTURES_MAX or now - int(n.split("_")[0]) > keep * 86400 or n.endswith(".tmp"):
+                try:
+                    os.remove(os.path.join(PICTURE_DIR, n))
+                except OSError as e:
+                    log("WARNING", "Bild nicht löschbar: %s" % e)
+
+    def read_wrong(self):
+        """the user marked an entry as wrong or took that back: correct the state of the day and who is there"""
+        m = self._mtime(WRONG_FILE)
+        if m == self.wrong_mtime:
+            return
+        self.wrong_mtime, old = m, self.wrong
+        self.wrong = read_json(WRONG_FILE, {}) or {}
+        changed, newest = set(old) ^ set(self.wrong), set()
+        for e in read_json(JOURNAL_FILE, []) or []:
+            who = (e.get("camera"), e.get("id"))
+            if not e.get("id") or who in newest or e["event"] not in ("arrived", "left"):
+                continue
+            newest.add(who)                                    # only the last entry of a vehicle says where it is now
+            c = self.cams.get(who[0])
+            if e.get("k") in changed and c and e["id"] in c.presence:
+                here = int((e["event"] == "arrived") != (e["k"] in self.wrong))
+                # without a place: only a new sighting can say that it left
+                c.presence[e["id"]] = dict(c.presence[e["id"]], present=here, pos=None, missing=0, since=e["ts"])
+                c.vals["present_%d" % e["id"]] = here
+                self.save_presence()
+        for c in list(self.cams.values()):
+            self.courier_day(c)
+        self.waste_update()
+
+    # ---- garbage truck
+    def waste_update(self):
+        """pickup dates of the plugin Abfallkalender together with the garbage truck that was seen"""
+        w, self.waste_ts = self.cfg["waste"], time.time()
+        found = waste.places(LBHOME) if w["enabled"] else []
+        self.waste = {"places": found}
+        if not found:
+            for c in list(self.cams.values()):
+                c.texts["waste_text"] = "-"
+                for k in ("waste_today", "waste_tomorrow", "waste_done"):
+                    c.vals.pop(k, None)
+            return
+        now = datetime.datetime.now()
+        o = waste.outlook(waste.dates(LBHOME, w["place"]), now.date())
+        done = 0
+        for e in read_json(JOURNAL_FILE, []) or []:
+            if datetime.date.fromtimestamp(e["ts"]) != now.date():
+                break
+            if e["event"] == "gone" and e.get("k") not in self.wrong and waste.TRUCK.search(str(e.get("category") or "")):
+                done = e["ts"]
+                break
+        done = done if o["today"] else 0
+        self.waste.update(o, done=done)
+        parts = []
+        if o["today"]:
+            parts.append("Heute: %s%s" % (", ".join(o["today"]), " (war da %s)" % time.strftime("%H:%M", time.localtime(done)) if done else ""))
+        if o["tomorrow"]:
+            parts.append("Morgen: " + ", ".join(o["tomorrow"]))
+        for c in list(self.cams.values()):
+            c.vals.update(waste_today=int(bool(o["today"])), waste_tomorrow=int(bool(o["tomorrow"])), waste_done=int(bool(done)))
+            c.texts["waste_text"] = "; ".join(parts) or "-"
+        sent = read_json(WASTE_FILE, {}) or {}
+        day, tell = now.date().isoformat(), []
+        if o["tomorrow"] and now.hour >= w["hour"] and sent.get("reminded") != day:
+            sent["reminded"] = day
+            tell.append("Morgen wird abgeholt: %s. Bitte hinausstellen." % ", ".join(o["tomorrow"]))
+        if done and sent.get("done") != day:
+            sent["done"] = day
+            tell.append("Müllabfuhr war um %s da (%s). Die Tonne kann herein." % (time.strftime("%H:%M", time.localtime(done)), ", ".join(o["today"])))
+        if tell:
+            try:
+                write_json(WASTE_FILE, sent)                   # first, otherwise a full disk would send it every minute
+            except OSError as e:
+                log("ERROR", "Müllabfuhr: Zustand nicht speicherbar: %s" % e)
+                return
+            for t in tell:
+                log("INFO", t)
+                self.warn("waste", t)
 
     def report(self, c, vid, hit, text=""):
         v = next((x for x in self.cfg["vehicles"] if x["id"] == vid), None)
@@ -809,7 +955,7 @@ class Daemon:
             if self.mqtt and self.mqtt.connected:
                 for k, v in list(texts.items()) + list(vals.items()):
                     # a retained "known" would open or switch something again after a restart of the gateway
-                    self.mqtt.publish("%s/%s/%s" % (self.mqtt.prefix, c.id, k), v, retain=k in ("camera_ok", "event_ts", "courier", "last_delivery", "courier_today", "last_visit") or k.startswith(("present_", "courier_day_")))
+                    self.mqtt.publish("%s/%s/%s" % (self.mqtt.prefix, c.id, k), v, retain=k in ("camera_ok", "event_ts", "courier", "last_delivery", "courier_today", "last_visit") or k.startswith(("present_", "courier_day_", "waste_")))
             u = self.cfg["udp"]
             if u["enabled"] and vals:
                 _ok, err = udp.send(udp.target_host(LBHOME, u["ms"]), u["port"], [p for _k, p in udp.datagrams(vals, c.id)])
@@ -834,7 +980,7 @@ class Daemon:
         st = {"ts": int(time.time()), "version": VERSION, "pid": os.getpid(), "started": int(self.started),
               "installed": self.worker.installed(), "lettering": ocr_ready(), "worker_running": self.worker.alive(), "worker_error": self.worker_error,
               "mqtt": {"connected": bool(self.mqtt and self.mqtt.connected), "error": self.mqtt.error if self.mqtt else ""},
-              "udp": {"error": self.udp_error}, "cameras": {}}
+              "udp": {"error": self.udp_error}, "waste": self.waste, "cameras": {}}
         for c in list(self.cams.values()):
             st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan,
                                    "picture_ts": picture_time(c.id),
@@ -857,11 +1003,15 @@ class Daemon:
                 log("INFO", "Einstellungen neu geladen")
                 self.first_look(self.apply_config())
             self.read_queue()
+            self.read_wrong()
+            if time.time() - self.waste_ts >= 60:
+                self.waste_update()
             for c in list(self.cams.values()):
                 self.release(c)
                 if c.day != time.strftime("%Y-%m-%d"):
                     self.courier_day(c)
                     self.tidy_unknown()
+                    self.tidy_pictures()
                 self.publish(c)
                 if c.recheck and time.time() >= c.recheck[0]:
                     c.recheck.pop(0)
@@ -927,8 +1077,8 @@ def setup_lettering(low, env):
 
 def setup():
     """creates the virtual environment and loads libraries and models (about 350 MB); needs the internet"""
-    if sys.version_info < (3, 10):
-        print("<FAIL> Die Erkennung braucht Python 3.10 oder neuer (LoxBerry mit Debian 12/13), vorhanden ist %s" % sys.version.split()[0])
+    if sys.version_info < (3, 11):
+        print("<FAIL> Die Erkennung braucht Python 3.11 oder neuer (LoxBerry mit Debian 12/13), vorhanden ist %s" % sys.version.split()[0])
         return 2
     if sys.maxsize < 2 ** 32:
         print("<FAIL> Die Erkennung braucht ein 64-Bit-System")
@@ -970,6 +1120,8 @@ def output_list(cfg):
     if cfg["courier"]["enabled"]:
         out += [("courier_day_%d" % s[0], ("%s heute (1 = vorbeigefahren, 2 = war da)" if s[3] == "visit" else "%s heute (1 = nichts dabei, 2 = zugestellt)") % s[1]) for s in lettering.service_list(cfg["courier"])]
         out += [("seen_%d" % s[0], "%s erkannt" % s[1]) for s in lettering.service_list(cfg["courier"])]
+    if cfg["waste"]["enabled"] and waste.places(LBHOME):
+        out += [("waste_tomorrow", "Müllabfuhr morgen"), ("waste_today", "Müllabfuhr heute"), ("waste_done", "Müllabfuhr war da")]
     return out + [("%s_%d" % (k, v["id"]), "%s %s" % (v["name"], t)) for v in cfg["vehicles"]
                   for k, t in (("vehicle", "erkannt"), ("arrived", "eingetroffen"), ("left", "weggefahren"), ("present", "anwesend"))]
 

@@ -386,7 +386,12 @@ def save_picture(img, found, out, vehicles=None, tolerant=True, show_unknown=Tru
         cv2.rectangle(img, (x1 - 3, y1 - 3), (x2 + 3, y2 + 3), (0, 200, 0) if own else (0, 140, 255), max(2, w // 800))
     if w > 1600:
         img = cv2.resize(img, (1600, int(img.shape[0] * 1600.0 / w)), interpolation=cv2.INTER_AREA)
-    ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 82])
+    write_jpeg(img, out, 82)
+
+
+def write_jpeg(img, out, quality):
+    import cv2
+    ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise CameraError("Bild nicht speicherbar")
     fd = os.open(out + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
@@ -444,6 +449,7 @@ def cut(img, box):
 
 # what the last scan leaves for "lettering": the biggest views of a foreign moving vehicle, where it was last, the final picture
 LAST = {"views": [], "place": None, "first": None, "final": None}
+SHOTS = {}                # small pictures of the last scan for the journal: {vehicle id | "scene" | "end": picture}
 START_S = 1.0            # so long only movement counts before the whole picture is searched
 QUIET_S = 4.0            # nothing moved for so long: the scan ends early
 
@@ -485,6 +491,7 @@ def scan(req, requests):
     places, seen, begin = {}, set(), time.time()
     end, wait = begin + base, float(req.get("wait", base))
     LAST.update(views=[], place=None, first=None, final=None)
+    SHOTS.clear()
     moved, confirm, strange = False, [], {}
 
     def grab():
@@ -509,9 +516,12 @@ def scan(req, requests):
         else:
             res = find_plates(a, img, req, tile)
         st["n"] += 1
-        ids = {}
+        ids, little = {}, None
         for p in res:
             v = own(p)
+            if v:                                              # for the journal: the last picture of each own vehicle
+                little = shrink(img) if little is None else little
+                SHOTS[v["id"]] = little
             if v:
                 ids[v["id"]] = p["box"]
             else:                                              # where foreign plates were last
@@ -564,6 +574,8 @@ def scan(req, requests):
                     if any(x <= p[0] <= x + w and y <= p[1] <= y + h for p in mids):
                         LAST["place"] = None                    # an own vehicle drives: nothing to read
                     else:
+                        if w * h > max([v[0] for v in LAST["views"]] or [0]):
+                            SHOTS["scene"] = shrink(img)
                         if w * h > 0.4 * max([v[0] for v in LAST["views"]] or [0]):
                             LAST["place"] = thing               # not the driver who walks to the door afterwards
                         LAST["views"] = sorted(LAST["views"] + [(w * h, cut(img, thing).copy(), thing)], key=lambda v: -v[0])[:2]
@@ -593,6 +605,7 @@ def scan(req, requests):
                 if must - there:                                 # one picture alone proves nothing; smaller parts see more
                     img = LAST["final"] = grab()
                     look(img, None, True, 720)
+            SHOTS["end"] = shrink(img)
     finally:
         src.close()
     if req.get("out") and st["best"]:
@@ -601,6 +614,38 @@ def scan(req, requests):
         except (OSError, CameraError):
             pass                                              # the result counts, not the picture
     return {"frames": st["n"], "foreign": len(LAST["views"])}
+
+
+def shrink(img, width=1280):
+    import cv2
+    h, w = img.shape[:2]
+    return cv2.resize(img, (width, int(h * float(width) / w)), interpolation=cv2.INTER_AREA) if w > width else img.copy()
+
+
+def shot(req, _requests):
+    """picture for the journal. Every plate that is not an own one is made unreadable, even if it could only be found and not read"""
+    import cv2
+    img = next((SHOTS[k] for k in [req.get("what"), "scene", "end"] if k in SHOTS), None)
+    if img is None:
+        raise CameraError("Kein Bild vorhanden")
+    a, img = analyzer("plates", int(req.get("threads") or 2)), img.copy()
+    h, w = img.shape[:2]
+    parts, own, other = tiles(w, h, 640), [], []
+    for p in a.analyze(img, None, parts):
+        (own if plate_rules.find_vehicle(p["text"], req.get("vehicles") or [], bool(req.get("tolerant", True))) else other).append(p["box"])
+    for x, y, tw, th in parts:
+        for d in a.alpr.detector.predict(img[y:y + th, x:x + tw].copy()):
+            b = d.bounding_box
+            other.append([int(b.x1) + x, int(b.y1) + y, int(b.x2) + x, int(b.y2) + y])
+    for x1, y1, x2, y2 in other:
+        if all(iou((x1, y1, x2, y2), o) < 0.3 for o in own):
+            part = img[max(0, y1 - 4):y2 + 4, max(0, x1 - 4):x2 + 4]
+            if part.size:
+                part[:] = part.mean(axis=(0, 1))
+    for x1, y1, x2, y2 in own:
+        cv2.rectangle(img, (x1 - 3, y1 - 3), (x2 + 3, y2 + 3), (0, 200, 0), 2)
+    write_jpeg(shrink(img, 960), req["out"], 75)
+    return {}
 
 
 def spot(pos, w, h, size=560):
@@ -691,7 +736,7 @@ def main():
         req = requests.get()
         if req is None:
             break
-        fn = {"ping": ping, "scan": scan, "picture": picture, "lettering": read_lettering}.get(req.get("cmd"))
+        fn = {"ping": ping, "scan": scan, "picture": picture, "lettering": read_lettering, "shot": shot}.get(req.get("cmd"))
         if not fn:
             continue                                    # a late "stop"
         cam = req.get("camera") or {}

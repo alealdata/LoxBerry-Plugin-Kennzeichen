@@ -29,7 +29,7 @@ $post = $_SERVER['REQUEST_METHOD'] === 'POST' && stripos(isset($_SERVER['CONTENT
 $in = $post ? json_decode((string)file_get_contents('php://input'), true) : $_GET;
 if (!is_array($in)) $in = array();
 $action = str_in($in, 'action');
-if (!$post && !in_array($action, array('image', 'template', 'journal_csv'), true)) fail('Nur per POST');
+if (!$post && !in_array($action, array('image', 'event_image', 'template', 'journal_csv'), true)) fail('Nur per POST');
 $cfg = kz_config();
 
 switch ($action) {
@@ -128,7 +128,11 @@ case 'save_settings':
         $cfg['hold_seconds'] = (int)num($s['hold_seconds'], 1, 600, 'Anzeigedauer');
         $cfg['repeat_minutes'] = (int)num($s['repeat_minutes'], 0, 1440, 'Wiederholsperre');
         $cfg['keep_unknown'] = !empty($s['keep_unknown']);
-        $cfg['notify'] = array('enabled' => !empty($s['notify_enabled']), 'camera' => !empty($s['notify_camera']), 'worker' => !empty($s['notify_worker']));
+        $cfg['notify'] = array('enabled' => !empty($s['notify_enabled']), 'camera' => !empty($s['notify_camera']), 'worker' => !empty($s['notify_worker']), 'waste' => !empty($s['notify_waste']));
+        $cfg['pictures'] = array('days' => (int)num($s['picture_days'], 0, 30, 'Bilder im Protokoll'));
+        $place = str_in($s, 'waste_place', 40);
+        if (!preg_match('/^[a-z0-9_]*$/', $place)) fail('Ort ungültig');
+        $cfg['waste'] = array('enabled' => !empty($s['waste_enabled']), 'place' => $place, 'hour' => (int)num($s['waste_hour'], 0, 23, 'Uhrzeit der Erinnerung'));
     }
     save($cfg);
 
@@ -184,11 +188,27 @@ case 'save_unknown':
     save($cfg);
 
 case 'journal':
-    out(array('ok' => true, 'now' => time(), 'journal' => array_slice(kz_json(LBPDATADIR . '/journal.json', array()), 0, 1000)));
+    out(array('ok' => true, 'now' => time(), 'journal' => array_slice(kz_json(LBPDATADIR . '/journal.json', array()), 0, 1000), 'wrong' => (object)kz_json(LBPDATADIR . '/wrong.json', array())));
+
+case 'journal_wrong':                                      // the service reads this file and corrects the state
+    $k = str_in($in, 'k', 8);
+    $keys = array();
+    foreach (kz_json(LBPDATADIR . '/journal.json', array()) as $e) if (isset($e['k'])) $keys[$e['k']] = true;
+    if (!isset($keys[$k])) fail('Eintrag nicht gefunden');
+    $w = array_intersect_key(kz_json(LBPDATADIR . '/wrong.json', array()), $keys);
+    if (empty($in['on'])) unset($w[$k]); else $w[$k] = array('ts' => time(), 'note' => str_in($in, 'note', 80));
+    $p = LBPDATADIR . '/wrong.json';
+    $um = umask(0077);
+    $ok = file_put_contents("$p.tmp", json_encode((object)$w, JSON_UNESCAPED_UNICODE), LOCK_EX) !== false && rename("$p.tmp", $p);
+    umask($um);
+    if (!$ok) fail('Rückmeldung nicht speicherbar');
+    out(array('ok' => true, 'wrong' => (object)$w));
 
 case 'journal_clear':
     $p = LBPDATADIR . '/journal.json';
     if (file_exists($p) && file_put_contents($p, '[]', LOCK_EX) === false) fail('Protokoll nicht löschbar');
+    foreach (glob(LBPDATADIR . '/pictures/*.jpg') ?: array() as $f) @unlink($f);
+    @unlink(LBPDATADIR . '/wrong.json');
     out(array('ok' => true));
 
 case 'journal_csv':
@@ -209,6 +229,15 @@ case 'journal_csv':
 
 case 'picture':
     out(kz_cli('picture', array('camera' => str_in($in, 'id', 20), 'recognize' => empty($in['recognize']) ? '0' : '1'), 75));
+
+case 'event_image':
+    $n = str_in($in, 'name', 40);
+    $p = LBPDATADIR . '/pictures/' . $n;
+    if (!preg_match('/^\d{1,12}_[0-9a-f]{8}\.jpg$/', $n) || !is_file($p)) { http_response_code(404); exit; }
+    header('Content-Type: image/jpeg');
+    header('Cache-Control: private, max-age=86400');
+    readfile($p);
+    exit;
 
 case 'image':
     $id = str_in($in, 'id', 20);

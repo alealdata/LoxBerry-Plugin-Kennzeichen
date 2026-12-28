@@ -389,7 +389,7 @@ class Journal(unittest.TestCase):
         for p in (kz.JOURNAL_FILE, kz.PRESENCE_FILE):
             if os.path.exists(p):
                 os.remove(p)
-        kz.write_json(kz.CFG_FILE, {"cameras": [{"id": "einfahrt", "url": "http://x/", "zone": GARAGE}], "vehicles": CARS, "mqtt": {"enabled": False}})
+        kz.write_json(kz.CFG_FILE, {"cameras": [{"id": "einfahrt", "url": "http://x/", "zone": GARAGE}], "vehicles": CARS, "mqtt": {"enabled": False}, "pictures": {"days": 0}, "waste": {"enabled": False}})
         d = kz.Daemon()
         d.apply_config()
         c, asked, view = d.cams["einfahrt"], [], list(range(576))
@@ -480,7 +480,7 @@ class Lettering(unittest.TestCase):
         for p in (kz.JOURNAL_FILE, kz.PRESENCE_FILE):
             if os.path.exists(p):
                 os.remove(p)
-        kz.write_json(kz.CFG_FILE, {"cameras": [{"id": "einfahrt", "url": "http://x/"}], "vehicles": CARS, "mqtt": {"enabled": False}})
+        kz.write_json(kz.CFG_FILE, {"cameras": [{"id": "einfahrt", "url": "http://x/"}], "vehicles": CARS, "mqtt": {"enabled": False}, "pictures": {"days": 0}, "waste": {"enabled": False}})
         d = kz.Daemon()
         d.apply_config()
         c, ready = d.cams["einfahrt"], kz.ocr_ready
@@ -537,6 +537,127 @@ class Lettering(unittest.TestCase):
         self.assertTrue(c.texts["last_visit"].startswith("Müllabfuhr: Rauchfangkehrer war da"))
 
 
+class Pictures(unittest.TestCase):
+    """pictures of the journal, "Falsch erkannt" and the garbage truck"""
+    K = ("Huber", 21)
+
+    def setUp(self):
+        import shutil
+        for d in (kz.CFGDIR, kz.DATADIR, kz.LOGDIR, kz.RAMDIR):
+            os.makedirs(d, exist_ok=True)
+        for p in (kz.JOURNAL_FILE, kz.PRESENCE_FILE, kz.WRONG_FILE, kz.WASTE_FILE):
+            if os.path.exists(p):
+                os.remove(p)
+        shutil.rmtree(kz.PICTURE_DIR, ignore_errors=True)
+        self.abf = [os.path.join(kz.LBHOME, x, "plugins", "abfallkalender") for x in ("config", "data")]
+        for d in self.abf:
+            shutil.rmtree(d, ignore_errors=True)
+            self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        self.told, tell = [], kz.notify
+        kz.notify = lambda t, error=False: self.told.append(t)
+        self.addCleanup(setattr, kz, "notify", tell)
+
+    def service(self, **cfg):
+        kz.write_json(kz.CFG_FILE, dict({"cameras": [{"id": "einfahrt", "url": "http://x/"}], "vehicles": CARS, "mqtt": {"enabled": False},
+                                         "courier": {"own": [{"no": 21, "name": "Huber", "words": ["huber"], "category": "Müllabfuhr"}]}}, **cfg))
+        d, self.asked = kz.Daemon(), []
+
+        def call(req, timeout, on_frame=None):
+            self.asked.append(req)
+            with open(req["out"], "wb") as f:
+                f.write(b"jpg")
+            return {"ok": True}
+        d.worker.call = call
+        d.apply_config()
+        return d, d.cams["einfahrt"]
+
+    def calendar(self, **days):
+        import datetime
+        day = lambda n: (datetime.date.today() + datetime.timedelta(days=n)).isoformat()  # noqa: E731
+        kz.write_json(os.path.join(self.abf[0], "abfall.json"), {"home_name": "Daheim", "locations": [{"id": "arbeit", "name": "Arbeit"}, {"id": "../x", "name": "y"}]})
+        kz.write_json(os.path.join(self.abf[1], "events.json"), {"events": [{"date": day(n), "name": t} for t, n in days.items()] + [{"date": "kaputt"}, None]})
+
+    def test_picture_and_wrong(self):
+        d, c = self.service()
+        d.journal(c, CARS[0], "arrived", {})
+        d.journal(c, CARS[0], "left", {"present": 1, "since": 5})
+        c.presence[1] = {"present": 0, "pos": [.1, .1]}
+        d.take_shots(c)
+        rows = kz.read_json(kz.JOURNAL_FILE)
+        self.assertEqual([r["what"] for r in self.asked], [1, 1])
+        self.assertEqual(sorted(os.listdir(kz.PICTURE_DIR)), sorted(e["pic"] for e in rows))
+        old, new = rows[1], rows[0]
+        kz.write_json(kz.WRONG_FILE, {new["k"]: {"ts": 1, "note": ""}})            # it did not leave
+        d.read_wrong()
+        self.assertEqual((c.vals["present_1"], c.presence[1]["pos"]), (1, None))
+        os.remove(kz.WRONG_FILE)
+        d.read_wrong()
+        self.assertEqual(c.vals["present_1"], 0)
+        kz.write_json(kz.WRONG_FILE, {old["k"]: {"ts": 1, "note": ""}})            # an older entry changes nothing
+        d.read_wrong()
+        self.assertEqual(c.vals["present_1"], 0)
+        for n, days in (("%d_00000001.jpg", 8), ("%d_00000002.jpg", 6), ("%d_" + old["k"] + ".jpg", 20)):
+            open(os.path.join(kz.PICTURE_DIR, n % (time.time() - days * 86400)), "w").close()
+        d.tidy_pictures()
+        left = [n.split("_")[1][:8] for n in os.listdir(kz.PICTURE_DIR)]
+        self.assertEqual(sorted(left), sorted([old["k"], old["k"], new["k"], "00000002"]))
+        d.cfg["pictures"]["days"] = 0
+        d.tidy_pictures()
+        self.assertEqual(os.listdir(kz.PICTURE_DIR), [])
+        d.journal(c, CARS[0], "arrived", {})
+        self.assertEqual(d.shots, [])
+
+    def test_no_picture_no_harm(self):
+        d, c = self.service()
+
+        def broken(*a):
+            raise kz.WorkerError("weg")
+        d.worker.call = broken
+        d.journal(c, CARS[0], "arrived", {})
+        d.take_shots(c)
+        self.assertEqual([("pic" in e, e["event"]) for e in kz.read_json(kz.JOURNAL_FILE)], [(False, "arrived")])
+
+    def truck(self, d, c, event="gone"):
+        d.entry(c, {"id": 0, "service": 21, "category": "Müllabfuhr", "vehicle": "Huber", "event": event}, 30)
+        self.assertEqual(d.waste_ts, 0)                                         # the main loop looks at once
+        d.waste_update()
+        return c.vals["waste_done"]
+
+    def test_garbage(self):
+        self.calendar(Altpapier=0, Restabfall=1)
+        d, c = self.service(waste={"hour": 0})
+        self.assertEqual([p["name"] for p in d.waste["places"]], ["Daheim"])    # "Arbeit" has no dates
+        self.assertEqual([c.vals["waste_" + k] for k in ("today", "tomorrow", "done")], [1, 1, 0])
+        self.assertEqual(c.texts["waste_text"], "Heute: Altpapier; Morgen: Restabfall")
+        d.waste_update()
+        self.assertEqual(self.told, ["Morgen wird abgeholt: Restabfall. Bitte hinausstellen."])      # only once
+        self.assertEqual(self.truck(d, c, "by"), 0)
+        self.assertEqual(self.truck(d, c), 1)
+        self.assertEqual(self.truck(d, c), 1)
+        self.assertEqual(len(self.told), 2)
+        self.assertIn("Tonne kann herein", self.told[1])
+        self.assertIn("waste_done", [k for k, _l in kz.output_list(d.cfg)])
+        kz.write_json(kz.WRONG_FILE, {e["k"]: {} for e in kz.read_json(kz.JOURNAL_FILE)})
+        d.read_wrong()
+        self.assertEqual((c.vals["waste_done"], c.vals["courier_day_21"]), (0, 0))
+        kz.Daemon().apply_config()                                              # a restart does not repeat the messages
+        self.assertEqual(len(self.told), 2)
+
+    def test_garbage_other_day_or_off(self):
+        self.calendar(Altpapier=3)
+        d, c = self.service()
+        self.assertEqual(self.truck(d, c), 0)
+        self.assertEqual((self.told, d.waste["next_names"], c.texts["waste_text"]), ([], ["Altpapier"], "-"))
+        d.cfg["waste"]["enabled"] = False
+        d.waste_update()
+        self.assertNotIn("waste_done", c.vals)
+        import shutil
+        shutil.rmtree(self.abf[1])
+        d, c = self.service()                                                   # plugin missing
+        self.assertNotIn("waste_done", c.vals)
+        self.assertNotIn("waste_done", [k for k, _l in kz.output_list(d.cfg)])
+
+
 class Unknown(unittest.TestCase):
     def setUp(self):
         for d in (kz.CFGDIR, kz.DATADIR, kz.LOGDIR, kz.RAMDIR):
@@ -544,7 +665,7 @@ class Unknown(unittest.TestCase):
         for p in (kz.JOURNAL_FILE, kz.PRESENCE_FILE, kz.UNKNOWN_FILE, kz.EVENTS_FILE):
             if os.path.exists(p):
                 os.remove(p)
-        kz.write_json(kz.CFG_FILE, {"cameras": [{"id": "einfahrt", "url": "http://x/"}], "vehicles": CARS, "mqtt": {"enabled": False}})
+        kz.write_json(kz.CFG_FILE, {"cameras": [{"id": "einfahrt", "url": "http://x/"}], "vehicles": CARS, "mqtt": {"enabled": False}, "pictures": {"days": 0}, "waste": {"enabled": False}})
         self.d = kz.Daemon()
         self.d.apply_config()
         self.c, ready = self.d.cams["einfahrt"], kz.ocr_ready

@@ -4,6 +4,7 @@ import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+WRONG = {}
 EMPTY = "--empty" in sys.argv
 if EMPTY:
     sys.argv.remove("--empty")
@@ -12,7 +13,7 @@ PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8766
 PIC = sys.argv[3] if len(sys.argv) > 3 else ""
 CFG = {"enabled": True, "mqtt": {"enabled": True, "prefix": "kennzeichen"}, "udp": {"enabled": True, "ms": "1", "port": 7072}, "trigger_key": "abc123",
        "recognition": {"seconds": 12, "interval": 1.0, "threads": 2, "min_hits": 2, "min_conf": 0.85, "tolerant": True}, "hold_seconds": 10, "repeat_minutes": 2,
-       "keep_unknown": False, "courier": {"enabled": True, "lettering": True, "off": [8], "own": [{"no": 21, "name": "Gurkerl", "words": ["gurkerl"], "category": "Zusteller"}, {"no": 24, "name": "Huber", "words": ["Müllabfuhr Huber"], "category": "Müllabfuhr"}]}, "notify": {"enabled": True, "camera": True, "worker": True},
+       "keep_unknown": False, "courier": {"enabled": True, "lettering": True, "off": [8], "own": [{"no": 21, "name": "Gurkerl", "words": ["gurkerl"], "category": "Zusteller"}, {"no": 24, "name": "Huber", "words": ["Müllabfuhr Huber"], "category": "Müllabfuhr"}]}, "notify": {"enabled": True, "camera": True, "worker": True, "waste": True}, "pictures": {"days": 7}, "waste": {"enabled": True, "place": "", "hour": 18},
        "cameras": [{"id": "einfahrt", "name": "Einfahrt", "url": "http://192.168.1.20/snap.cgi", "user": "x", "password": "********", "roi": None}],
        "vehicles": [{"id": 1, "name": "Enyaq", "plate": "RI-123AB", "enabled": True}, {"id": 2, "name": "Combo", "plate": "RI-456CD", "enabled": True}]}
 
@@ -48,7 +49,7 @@ class H(BaseHTTPRequestHandler):
             return self.send("<!doctype html><meta charset=utf-8><body><link rel=stylesheet href=ui.css><div id=kz-app><div id=kz-status></div><div id=kz-root></div></div><div id=kz-toast></div>"
                              "<script>window.onerror=function(m,s,l){document.title='JSERR '+m+' @'+l};const TAB=%s;const TRIGGER_BASE='http://lb/plugins/kennzeichen/trigger.php';"
                              "const MINISERVERS={'1':{name:'MS Haus',ip:'192.168.1.5'}};const PLUGIN_VERSION='0.4.0';</script><script src=ui.js></script>" % json.dumps(tab), "text/html; charset=utf-8")
-        if p.path == "/ajax.php" and PIC:
+        if p.path == "/ajax.php" and PIC and "ffffffff" not in p.query:
             return self.send(open(PIC, "rb").read(), "image/jpeg")
         f = os.path.join(WEB, os.path.basename(p.path))
         if os.path.isfile(f):
@@ -61,7 +62,7 @@ class H(BaseHTTPRequestHandler):
         a, now, r = q.get("action"), int(time.time()), {"ok": True, "message": "ok"}
         if a == "get":
             r = {"ok": True, "config": CFG, "running": True, "stopped_by_user": False, "setup_running": False, "now": now,
-                 "state": {"ts": now, "installed": True, "worker_error": "", "mqtt": {"connected": True}, "udp": {}, "cameras": {"einfahrt": {
+                 "state": {"ts": now, "installed": True, "worker_error": "", "mqtt": {"connected": True}, "udp": {}, "waste": {"places": [{"id": "", "name": "Zuhause"}, {"id": "arbeit", "name": "<b>Arbeit</b>"}], "today": ["Altpapier"], "tomorrow": ["Restabfall"], "next": "2027-01-21", "next_names": ["Restabfall"], "done": now - 3600}, "cameras": {"einfahrt": {
                      "values": {"known": 1, "busy": 0, "courier": 1, "courier_day_1": 2, "courier_day_3": 1, "courier_day_24": 2}, "texts": {"vehicle": "Enyaq", "courier_name": "GLS"}, "error": "", "presence": {"1": {"present": 1, "since": now - 700}, "2": {"present": 0, "since": now - 90000}}, "picture_ts": 0 if EMPTY else 1798458000, "last_scan": {"ts": now - 8, "frames": 2, "seconds": 2.9, "ms": 410, "result": "erkannt"}}}},
                  "events": [{"ts": now - 8, "camera": "einfahrt", "vehicle": "Enyaq", "conf": 99}, {"ts": now - 900, "camera": "einfahrt", "vehicle": "unbekannt", "conf": 93}]}
             if EMPTY:
@@ -92,6 +93,14 @@ class H(BaseHTTPRequestHandler):
         elif a == "save_roi":
             CFG["cameras"][0]["zone" if q.get("what") == "zone" else "roi"] = q["roi"]
             r = {"ok": True, "config": CFG}
+        elif a == "journal_wrong":
+            WRONG.pop(q["k"], None)
+            if q["on"]:
+                WRONG[q["k"]] = {"ts": now, "note": q["note"]}
+            r = {"ok": True, "wrong": WRONG}
+        elif a == "save_settings":
+            print(json.dumps(q["settings"], ensure_ascii=False), flush=True)
+            r = {"ok": True, "config": CFG}
         elif a == "save_courier":
             k = q["courier"]
             print(json.dumps(k, ensure_ascii=False), flush=True)
@@ -104,7 +113,7 @@ class H(BaseHTTPRequestHandler):
         elif a.startswith(("save", "delete")):
             r = {"ok": True, "config": CFG}
         elif a == "journal":
-            r = {"ok": True, "journal": [{"ts": now - 30, "camera": "einfahrt", "id": 0, "service": 24, "vehicle": "Huber", "category": "Müllabfuhr", "event": "gone", "seconds": 120, "text": "Müllabfuhr, Huber"}, {"ts": now - 60, "camera": "einfahrt", "id": 0, "service": 1, "vehicle": "Post", "event": "delivered", "seconds": 240, "text": "Post, post.at"}, {"ts": now - 400, "camera": "einfahrt", "id": 0, "service": 3, "vehicle": "DPD", "event": "passed", "text": "dpd"}, {"ts": now - 500, "camera": "einfahrt", "id": 0, "vehicle": "fremdes Fahrzeug", "event": "lettering", "text": "<img src=x onerror=alert(1)>"}, {"ts": now - 700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "arrived", "seconds": 30000}, {"ts": now - 30700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "left", "seconds": 200000},
+            r = {"ok": True, "now": now, "wrong": WRONG, "journal": [{"k": "0000000a", "pic": "1_0000000a.jpg", "ts": now - 30, "camera": "einfahrt", "id": 0, "service": 24, "vehicle": "Huber", "category": "Müllabfuhr", "event": "gone", "seconds": 120, "text": "Müllabfuhr, Huber"}, {"k": "0000000b", "pic": "1_ffffffff.jpg", "ts": now - 60, "camera": "einfahrt", "id": 0, "service": 1, "vehicle": "Post", "event": "delivered", "seconds": 240, "text": "Post, post.at"}, {"ts": now - 400, "camera": "einfahrt", "id": 0, "service": 3, "vehicle": "DPD", "event": "passed", "text": "dpd"}, {"ts": now - 500, "camera": "einfahrt", "id": 0, "vehicle": "fremdes Fahrzeug", "event": "lettering", "text": "<img src=x onerror=alert(1)>"}, {"ts": now - 700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "arrived", "seconds": 30000}, {"ts": now - 30700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "left", "seconds": 200000},
                                        {"ts": now - 90000, "camera": "einfahrt", "id": 2, "vehicle": "<b>Combo</b>", "event": "left"}]}
         elif a == "udp_ports":
             r = {"ok": True, "known": [{"port": 7072, "side": "miniserver", "source": "Plugin x", "what": "udp_port"}], "suggest": 7073}

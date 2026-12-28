@@ -64,3 +64,10 @@ a.kz-btn { text-decoration: none; }
 .kz-ground { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .kz-ground polygon, .kz-ground polyline { fill: rgba(240, 190, 30, .14); stroke: #f0be1e; stroke-width: 2px; vector-effect: non-scaling-stroke; }
 .kz-ground path { stroke: #f0be1e; stroke-width: 9px; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.kz-thumb { padding: 0; border: 0; background: none; cursor: zoom-in; }
+.kz-thumb img { display: block; width: 128px; height: 72px; object-fit: cover; border-radius: 4px; }
+.kz-journal tr.kz-wrong td { background: #fdf3f2; }
+.kz-journal tr.kz-wrong td:nth-child(3), .kz-journal tr.kz-wrong td:nth-child(4) { text-decoration: line-through; }
+.kz-big { max-width: 96vw; border: 0; border-radius: 8px; padding: 10px; text-align: center; }
+.kz-big::backdrop { background: rgba(0, 0, 0, .7); }
+.kz-big img { display: block; max-width: 100%; max-height: 82vh; margin: 0 auto 8px; }

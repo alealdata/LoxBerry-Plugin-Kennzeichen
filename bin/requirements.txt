@@ -3,4 +3,5 @@ fast-plate-ocr==1.1.0
 open-image-models==0.6.0
 onnxruntime==1.32.0
 opencv-python-headless==5.1.0.95
-numpy==2.5.5
+numpy==2.5.5; python_version >= "3.12"
+numpy==2.3.5; python_version < "3.12"

@@ -2,7 +2,7 @@
 
 Erkennt eigene Fahrzeuge am Kennzeichen aus dem Bild einer Kamera (z. B. INSTAR 2K+) und meldet sie per UDP und MQTT an den Loxone Miniserver. Alles läuft lokal.
 
-**Voraussetzungen:** LoxBerry 3+, 64 Bit, Python 3.10+, rund 450 MB Platz und 300 MB freier Arbeitsspeicher. AVX ist nicht nötig.
+**Voraussetzungen:** LoxBerry 3 oder 4 mit Debian 12 oder 13 (Python 3.11+), 64 Bit (PC oder Raspberry Pi 4/5 mit 64-Bit-Image), rund 450 MB Platz und 300 MB freier Arbeitsspeicher. AVX ist nicht nötig.
 
 ## Installation und Updates
 ZIP aus dem [neuesten Release](https://github.com/alealdata/LoxBerry-Plugin-Kennzeichen/releases/latest) in der LoxBerry-Plugin-Verwaltung installieren. Ab 0.3.0 findet der LoxBerry neue Versionen selbst (Onlineupdate).
@@ -42,6 +42,10 @@ Fährt ein fremdes Fahrzeug durch das Bild, liest das Plugin danach dessen Aufsc
 Die Liste ist erweiterbar: Eingebaute Dienste bekommen weitere Texte oder ein Kennzeichen, fehlende Paketdienste fügst du hinzu (Nummern ab 21).
 
 **Eigene Einträge** (Einstellungen, getrennt von den Paketdiensten): Name, Text auf dem Fahrzeug und/oder Kennzeichen, freie Kategorie (Müllabfuhr, Rauchfangkehrer …). Jeder Eintrag N hat `seen_N` (0/1, 1 solange er da steht) und `courier_day_N` (1 = vorbeigefahren, 2 = war da), dazu `last_visit` als Text. `delivered` und `passed` lösen nur Paketdienste aus.
+
+**Müllabfuhr:** Ist auf demselben LoxBerry das Plugin „Abfallkalender“ eingerichtet, liest das Plugin dessen Termine mit: `waste_tomorrow`, `waste_today`, `waste_done` (0/1) und `waste_text` (MQTT). Hält am Abholtag ein eigener Eintrag der Kategorie Müllabfuhr an und fährt wieder weg, heißt es „Tonne kann herein“. Kommen mehrere Müllautos, gilt das schon nach dem ersten.
+
+**Protokoll:** Zu jedem Eintrag gehört ein kleines Bild (Standard 7 Tage, einstellbar, 0 = aus). Gefundene fremde Kennzeichen sind darauf unkenntlich, Personen nicht. „Falsch erkannt“ nimmt den Eintrag aus dem Tagesstand und berichtigt die Anwesenheit.
 
 **Unbekannte Fahrzeuge** (Reiter Fahrzeuge): Beschriftung und, nur wenn eingeschaltet, Kennzeichen der letzten 7 Tage, zum Übernehmen als eigener Eintrag.
 
