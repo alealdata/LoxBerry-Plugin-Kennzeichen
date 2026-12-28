@@ -76,6 +76,9 @@ function lastPicture(cam, s, box) {
   }
   box.replaceWith(p.el);
 }
+const bindSame = el => {
+  el.querySelectorAll("[data-same]").forEach(b => { b.onclick = async () => { if (!confirm("Passt die Grenze wirklich noch? Vergleiche zuerst das Bild unter „Kameras“ → „Bild holen“.\n\nWurde die Kamera geschwenkt, zeigen neue Bilder sonst Straße oder Nachbargrund, und sie werden gespeichert.")) return; const id = b.dataset.same, r = await api("save_hide", { id, same: true, view: stateOf(id).turned.view }); if (r.ok) { toast("Gemerkt, gilt ab der nächsten Erkennung"); b.closest(".kz-alert").remove(); api("trigger", { id }); } }; });
+};
 function overview() {
   const c = D.config, st = (D.state || {}).cameras || {};
   if (!c.cameras.length || !c.vehicles.length) {
@@ -100,7 +103,7 @@ function overview() {
   }).join("") + `<div class="kz-card"><h3>Verlauf</h3>${c.keep_unknown ? plateNote() : ""}${D.events.length ? `<table class="kz-table"><tr><th>Zeit</th><th>Kamera</th><th>Fahrzeug</th><th>Sicherheit</th></tr>
     ${D.events.map(e => `<tr><td>${new Date(e.ts * 1000).toLocaleString("de-AT")}</td><td>${esc(e.camera)}</td><td>${esc(e.vehicle)}${e.plate ? ` <code>${esc(e.plate)}</code>` : ""}</td><td>${e.conf} %</td></tr>`).join("")}</table>` : "<p>Noch nichts erkannt.</p>"}</div>`;
   root.querySelectorAll("[data-last]").forEach(b => { const cam = c.cameras.find(x => x.id === b.dataset.last); lastPicture(cam, st[cam.id] || {}, b); });
-  root.querySelectorAll("[data-same]").forEach(b => { b.onclick = async () => { if (!confirm("Passt die Grenze wirklich noch? Vergleiche zuerst das Bild unter „Kameras“ → „Bild holen“.\n\nWurde die Kamera geschwenkt, zeigen neue Bilder sonst Straße oder Nachbargrund, und sie werden gespeichert.")) return; const id = b.dataset.same, r = await api("save_hide", { id, same: true, view: st[id].turned.view }); if (r.ok) { toast("Gemerkt, gilt ab der nächsten Erkennung"); api("trigger", { id }); } }; });
+  bindSame(root);
   root.querySelectorAll("[data-scan]").forEach(b => { b.onclick = async () => { const r = await api("trigger", { id: b.dataset.scan }); if (r.ok) { toast("Erkennung gestartet"); setTimeout(load, 1200); } }; });
 }
 
@@ -111,6 +114,7 @@ function camerasTab() {
       eine eigene Position auf die Einfahrt richten und heranzoomen. Nachts überstrahlt das Infrarotlicht Kennzeichen oft; dann Belichtung verkürzen oder Licht einschalten.</div>
     ${list.map(c => camCard(c)).join("")}<div id="kz-new"></div>
     <div class="kz-row"><button class="kz-btn ghost" id="kz-add">Kamera hinzufügen</button></div><div id="kz-search"></div>`;
+  bindSame(view);
   list.forEach(c => bindCam(c.id));
   const add = draft => { $("kz-new").innerHTML = camCard(draft); bindCam(""); $("kz-add").disabled = true; };
   $("kz-add").onclick = () => add(newCam());
@@ -165,7 +169,7 @@ function camCard(c) {
     <label>Benutzer<input data-f="user" value="${esc(c.user)}" autocomplete="off"></label>
     <label>Passwort<input data-f="password" type="password" value="${esc(c.password)}" autocomplete="new-password"></label></div>
     <div class="kz-row"><button class="kz-btn" data-a="save">Speichern</button>${c.id ? `<button class="kz-btn ghost" data-a="pic">Bild holen</button><button class="kz-btn ghost" data-a="test">Bild holen und erkennen</button><button class="kz-btn ghost" data-a="hide">Öffentliche Grenze festlegen</button><button class="kz-btn danger" data-a="del">Löschen</button>` : ""}</div>
-    ${!c.id ? "" : undecided(c) ? hideNote(c) : (c.hide || []).length ? `<p><span class="kz-badge ok">Öffentlicher Bereich ausgesperrt</span></p>` : `<p><span class="kz-badge warn">Keine öffentliche Grenze, von dir bestätigt</span></p>`}
+    ${!c.id ? "" : undecided(c) ? hideNote(c) : (c.hide || []).length ? `<p><span class="kz-badge ok">Öffentlicher Bereich ausgesperrt</span></p>` + turnedNote(c, stateOf(c.id)) : `<p><span class="kz-badge warn">Keine öffentliche Grenze, von dir bestätigt</span></p>`}
     ${!c.id || c.zone && c.ground ? "" : `<div class="kz-card kz-hint"><b>Für Autos in der Garage:</b> ${!c.ground && !c.zone ? "Grundstück und Garage sind" : c.ground ? "Die Garage ist" : "Das Grundstück ist"} noch nicht eingezeichnet. Damit erkennt das Plugin, ob ein Auto hineinfährt oder wegfährt. „Bild holen“ anklicken und einzeichnen.</div>`}
     <div data-motion></div><div data-onvif></div><div data-watch></div><div data-focus></div><div data-tune></div><div data-out></div></div>`;
 }

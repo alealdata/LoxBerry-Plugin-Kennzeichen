@@ -1379,6 +1379,10 @@ class Focus(unittest.TestCase):
         d.do_tune("e", "Kameratest zurück")
         self.assertEqual((cam.v, c.tune["testing"]), (old, False))
         self.assertTrue(d.trigger("e", "ONVIF (Bewegung)"))
+        self.jobs(d)
+        d.cfg["cameras"][0]["focus"]["auto"] = True
+        d.on_turned(c)                                                      # it was the test, not the camera
+        self.assertEqual(self.jobs(d), [])
 
     def test_tune_instar(self):
         url, log = self.serve()
@@ -1473,6 +1477,42 @@ class Movement(unittest.TestCase):
         self.assertFalse(presence.same_place(ref, worker.place(noisy(base), pos, width)))
         self.assertFalse(presence.same_place(ref, worker.place(np.zeros_like(car), pos, width)))
         self.assertEqual(worker.place(car, (2, 2), width), [])
+
+    def test_light(self):
+        """floodlight: other picture, but the parked car is at its place, so the camera has not turned"""
+        import queue
+        img, _r = self.scene()
+        dark, light, other = [list(v) for v in ([i % 32 for i in range(576)], [(i * 7) % 31 for i in range(576)], [(i * i) % 29 for i in range(576)])]
+
+        def run(views, x=320, fix=(.5, .5, .0625), ask=False):
+            class Src:
+                n, view = 0, None
+                def grab(self):
+                    self.view = views[min(self.n, len(views) - 1)]
+                    self.n += 1
+                    return img.copy()
+                def close(self): pass
+
+            class A:
+                def analyze(self, *a, **k):
+                    return [{"text": "RI123AB", "conf": .97, "weakest": .9, "box": [x - 20, 170, x + 20, 190], "region": ""}]
+            real = worker.open_camera, worker.analyzer
+            worker.open_camera, worker.analyzer = lambda cam: Src(), lambda *a: A()
+            try:
+                r = worker.scan({"camera": {"id": "e", "hide": [[[0, 0], [.1, 0], [0, .1]]], "hide_views": [dark], "hide_ask": ask}, "vehicles": [{"id": 1, "plate": "RI-123 AB", "enabled": True}],
+                                 "seconds": 1, "wait": 0, "expect": [{"id": 1, "pos": [x / 640.0, .5], "width": .0625, "fix": list(fix) if fix else None}]}, queue.Queue())
+            finally:
+                worker.open_camera, worker.analyzer = real
+            return r["turned"], r["light"] == light
+        out, worker.OUT = worker.OUT, open(os.devnull, "w")
+        self.addCleanup(setattr, worker, "OUT", out)
+        self.assertEqual(run([dark]), (False, False))
+        self.assertEqual(run([light]), (False, True))
+        self.assertEqual(run([dark, light]), (False, True))                                  # goes on during the scan
+        self.assertEqual(run([other, light]), (True, False))                                 # something else in between
+        self.assertEqual(run([light], x=360), (True, False))                                 # car at another place: camera turned
+        self.assertEqual(run([light], fix=None), (True, False))
+        self.assertEqual(run([light], ask=True), (True, False))
 
     def test_motion(self):
         import numpy as np
@@ -1838,6 +1878,37 @@ class Watch(unittest.TestCase):
         self.assertEqual(out([("RI128AB", .95), ("RI128AB", .95), ("RI123AB", .6)], y0=700), None)
         self.assertEqual(out([("RI128AB", .95)] * 3, source="HTTP"), None)
         self.assertEqual(out([("W99999X", .7)] * 3), None)
+
+    def test_views(self):
+        """the place of a parked car is remembered only while the camera looks the right way; learned views belong to one border"""
+        d, c = self.make()
+        d.report = lambda *a: None
+        cam = d.cfg["cameras"][0]
+        cam.update(hide=[[[0, 0], [.1, 0], [0, .1]]], hide_views=[[1] * 576])
+        if os.path.exists(kz.VIEWS_FILE):
+            os.remove(kz.VIEWS_FILE)
+
+        def scan(x, **res):
+            def call(req, timeout, on_frame=lambda f: None):
+                if req["cmd"] != "scan":
+                    return {"ok": True}
+                self.asked = req
+                for final in (False, True, True):
+                    on_frame({"plates": [{"text": "RI123AB", "conf": .97, "weakest": .9, "box": [x - 50, 705, x + 50, 735]}], "size": [2560, 1440], "ms": 1, "final": final, "view": list(range(576))})
+                return dict({"ok": True}, **res)
+            d.worker.call = call
+            d.scan("einfahrt", "HTTP")
+            return c.presence[1].get("fix")
+        self.assertIsNone(scan(1280, turned=True))
+        self.assertEqual(scan(1280)[0], .5)
+        self.assertEqual(scan(1500, turned=True)[0], .5)                                     # never from a camera that looks elsewhere
+        self.assertEqual(len(self.asked["camera"]["hide_views"]), 1)
+        scan(1280, light=[2] * 576)
+        scan(1280)
+        self.assertEqual([v[0] for v in self.asked["camera"]["hide_views"]], [1, 2])
+        cam["hide"] = [[[0, 0], [.2, 0], [0, .2]]]                                           # drawn anew
+        scan(1280)
+        self.assertEqual(len(self.asked["camera"]["hide_views"]), 1)
 
     def test_alarm(self):
         """a camera that reports motion all the time is slowed down, but no alarm gets lost"""

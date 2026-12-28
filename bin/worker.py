@@ -163,6 +163,17 @@ def turned(cam, view):
     return bool(cam.get("hide") and views) and view is not None and not any(presence.same_view(v, view) for v in views)
 
 
+def at_place(expect, boxes, w, h):
+    """a parked own car is read exactly where it was seen when the camera looked the right way ("fix": x, y, width of its plate)"""
+    for e in expect or []:
+        b, f = boxes.get(e["id"]), e.get("fix")
+        if b and f:
+            x, y, width = (b[0] + b[2]) / 2.0 / w, (b[1] + b[3]) / 2.0 / h, (b[2] - b[0]) / float(w)
+            if abs(x - f[0]) <= 0.25 * f[2] and abs(y - f[1]) * h / w <= 0.25 * f[2] and abs(width - f[2]) <= 0.12 * f[2]:
+                return True
+    return False
+
+
 class HttpCamera:
     view = None
 
@@ -544,7 +555,7 @@ def scan(req, requests):
     src = open_camera(cam)
     if isinstance(src, HttpCamera):
         src = Ahead(src)
-    st = {"n": 0, "best": None, "errors": 0, "stop": False, "turned": False}
+    st = {"n": 0, "best": None, "errors": 0, "stop": False, "turned": False, "odd": [], "light": None}
     own = lambda p: plate_rules.find_vehicle(p["text"], vehicles, tolerant)  # noqa: E731
     places, seen, begin = {}, set(), time.time()
     end, wait = begin + base, float(req.get("wait", base))
@@ -556,7 +567,10 @@ def scan(req, requests):
         while True:
             try:
                 img = src.grab()
-                st["errors"], st["turned"] = 0, st["turned"] or turned(cam, src.view)
+                st["errors"] = 0
+                if turned(cam, src.view):
+                    st["turned"] = True
+                    st["odd"] = (st["odd"] + [src.view])[-200:]
                 return img
             except CameraError:
                 st["errors"] += 1
@@ -590,6 +604,8 @@ def scan(req, requests):
         extra = {} if parts and not final else {"view": src.view}
         if final:                                              # the plate may be overexposed: does the car itself still stand there?
             h, w = img.shape[:2]
+            if not cam.get("hide_ask") and turned(cam, src.view) and at_place(req.get("expect"), {v["id"]: p["box"] for p in res for v in [own(p)] if v and p["conf"] >= 0.85}, w, h):
+                st["light"] = src.view                         # the picture looks different, but the camera has not turned: floodlight, dawn
             looks = {i: place(img, ((b[0] + b[2]) / 2.0 / w, (b[1] + b[3]) / 2.0 / h), (b[2] - b[0]) / float(w)) for i, b in ids.items()}
             stay = {}
             for e in req.get("expect") or []:
@@ -677,6 +693,10 @@ def scan(req, requests):
             SHOTS["end"] = shrink(img)
     finally:
         src.close()
+    if st["light"] and all(presence.same_view(v, st["light"]) for v in st["odd"]):
+        st["turned"] = False
+    else:                                                      # also when it was dark, light and something else during this scan
+        st["light"] = None
     if st["turned"]:                                          # the public area would be on the pictures
         SHOTS.clear()
     elif req.get("out") and st["best"]:
@@ -684,7 +704,7 @@ def scan(req, requests):
             save_picture(st["best"][1], st["best"][2], req["out"], vehicles, tolerant, bool(req.get("show_unknown")), req.get("expect"))
         except (OSError, CameraError):
             pass                                              # the result counts, not the picture
-    return {"frames": st["n"], "foreign": len(LAST["views"]), "turned": st["turned"]}
+    return {"frames": st["n"], "foreign": len(LAST["views"]), "turned": st["turned"], "light": st["light"]}
 
 
 def place(img, pos, width):

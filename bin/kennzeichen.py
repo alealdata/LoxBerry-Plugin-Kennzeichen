@@ -43,7 +43,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.10"
+VERSION = "0.9.11"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -63,6 +63,7 @@ PICTURES_MAX, WRONG_DAYS = 400, 30
 SPOKEN_FILE = os.path.join(DATADIR, "spoken.json")            # last sentence of each text input, also after a restart
 WASTE_FILE = os.path.join(DATADIR, "waste.json")              # which messages have been sent
 UNKNOWN_MAX, UNKNOWN_S = 50, 7 * 86400
+VIEWS_FILE = os.path.join(DATADIR, "views.json")              # what the camera shows in other light, learned from the parked cars
 TUNE_FILE = os.path.join(DATADIR, "tune.json")                # picture settings of the camera: old values, proposal
 FOCUS_FILE = os.path.join(DATADIR, "focus.json")              # usual sharpness of each camera by day and by night
 SOFT_CONF = 0.5                                                # readings of an own plate below that are worthless
@@ -314,6 +315,26 @@ class WorkerError(Exception):
     pass
 
 
+def view_key(cam):
+    return json.dumps([cam.get("hide"), cam.get("hide_views")])
+
+
+def with_views(cam):
+    """the camera with the learned views; they count only as long as the border is the same one"""
+    d = (read_json(VIEWS_FILE, {}) or {}).get(cam["id"]) or {}
+    return dict(cam, hide_views=(cam.get("hide_views") or []) + d["views"]) if cam.get("hide") and d.get("key") == view_key(cam) else cam
+
+
+def learn_view(cam, view):
+    d = read_json(VIEWS_FILE, {}) or {}
+    old = d.get(cam["id"]) or {}
+    d[cam["id"]] = {"key": view_key(cam), "views": ((old["views"] if old.get("key") == view_key(cam) else []) + [list(view)])[-8:]}
+    try:
+        write_json(VIEWS_FILE, d, 0o600)
+    except OSError as e:
+        log("WARNING", "Ansicht der Kamera nicht speicherbar: %s" % e)
+
+
 class Watcher:
     """bin/flash.py for one camera: looks for a headlight flash while a vehicle arrives"""
 
@@ -498,6 +519,7 @@ class Camera:
         self.watcher, self.flash = None, {}                    # headlight flash: process and what the page shows
         self.opened = {}
         self.idle, self.late, self.done = 0, 0, 0              # alarms of the camera without any result in a row, one put off, end of the last scan
+        self.tuned_at = 0
         self.tune = {}                                         # test of the picture settings, for the page
         self.look, self.focus, self.blur = {}, {}, 0           # movement in the picture, sharpness for the page, blurred readings in a row
         self.gate = 0                                          # last movement of the garage door
@@ -699,6 +721,8 @@ class Daemon:
 
     def on_sharp(self, c, m):
         cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), {})
+        if c.tune.get("busy"):                                 # not the usual picture
+            return
         d, ref = self.usual(c.id, m)
         bad = bool(ref and m["value"] < SHARP_BAD * ref)
         c.blur = c.blur + 1 if bad else 0
@@ -733,6 +757,8 @@ class Daemon:
     def on_turned(self, c):
         """the camera has turned or zoomed: what was sharp before need not be sharp now"""
         cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), {})
+        if c.tune.get("busy") or time.time() - c.tuned_at < 60:    # the test of the picture settings has changed the picture
+            return
         c.blur = 0
         go = focus.settings(cam).get("auto") and self.auto_focus(c, "turned", TURN_GAP_S, TURN_DAY)
         log("INFO", "%s: Kamera hat sich bewegt%s" % (c.id, ", Schärfe wird nachgestellt" if go else ""))
@@ -833,6 +859,7 @@ class Daemon:
             log("WARNING", "%s: Kamerawerte: %s" % (cid, text))
         finally:
             self.tune_state(c, ok=ok, text=text)
+            c.tuned_at = time.time()
             c.recheck = sorted(c.recheck + [time.time() + 5])       # alarms were ignored meanwhile
 
     def tune_test(self, c, cam, ctl):
@@ -994,7 +1021,7 @@ class Daemon:
         vote = plates.Vote(self.cfg["vehicles"], r["min_hits"], r["min_conf"], r["tolerant"])
         res = {}
         reported, times, repeat = set(), [], self.cfg["repeat_minutes"] * 60
-        tracks, view, r_min, final, spots, held, looks = {}, [], r["min_conf"], set(), {}, set(), {}
+        tracks, view, r_min, final, spots, held, looks, fixes = {}, [], r["min_conf"], set(), {}, set(), {}, {}
         soft = {}                                              # own vehicles that were read, but not clearly: headlights dazzle the camera
         c.vals["busy"], c.late = 1, 0
         before = self.situation(c)
@@ -1048,11 +1075,11 @@ class Daemon:
                     self.report(c, vid, h)
             return False                                  # look on: does the car stay or leave?
         try:
-            res = self.worker.call({"cmd": "scan", "camera": cam, "seconds": seconds, "interval": r["interval"],
+            res = self.worker.call({"cmd": "scan", "camera": with_views(cam), "seconds": seconds, "interval": r["interval"],
                                     "threads": r["threads"], "out": picture_file(cid), "vehicles": self.cfg["vehicles"],
                                     "tolerant": r["tolerant"], "whole": r["whole"], "show_unknown": self.cfg["keep_unknown"],
                                     # behind the garage door nothing can be seen: do not search there
-                                    "expect": [{"id": i, "pos": p["pos"], "width": p.get("width"), "look": p.get("look")} for i, p in c.presence.items()
+                                    "expect": [{"id": i, "pos": p["pos"], "width": p.get("width"), "look": p.get("look"), "fix": p.get("fix")} for i, p in c.presence.items()
                                                if p.get("present") and p.get("pos") and not p.get("hidden") and not presence.inside(p["pos"], cam.get("zone"))],
                                     # after a trigger the car may still be on its way, otherwise do not wait
                                     "wait": seconds if by_hand else 0}, seconds + 150, on_frame)
@@ -1069,10 +1096,15 @@ class Daemon:
                 if res.get("turned") and not c.turned:
                     log("WARNING", "%s: %s, keine Bilder gespeichert" % (cid, "Öffentliche Grenze noch nicht festgelegt" if cam.get("hide_ask") else "Blick der Kamera passt nicht zur öffentlichen Grenze"))
                 c.turned = {"why": "ask" if cam.get("hide_ask") else "view", "view": list(view)} if res.get("turned") else None
+                if res.get("light"):
+                    learn_view(cam, res["light"])
+                    log("INFO", "%s: Anderes Licht, aber die geparkten Autos stehen an derselben Stelle im Bild: Die öffentliche Grenze passt" % cid)
                 ok = vote.confirmed_known()
+                if cam.get("hide") and not c.turned:
+                    fixes = {i: [t.last[0], t.last[1], t.width] for i, t in tracks.items() if i in ok and i not in held and t.visible}
                 likely = self.likely(c, cam, soft, set(ok) | held, door or c.gate > t0 - GATE_S, vote)
                 tracks.update({i: soft[i]["track"] for i in likely})
-                self.update_presence(c, cam, {i: t for i, t in tracks.items() if i in ok or i in held or i in likely}, view, source, t0, looks)
+                self.update_presence(c, cam, {i: t for i, t in tracks.items() if i in ok or i in held or i in likely}, view, source, t0, looks, fixes)
                 if door:
                     c.recheck = sorted(c.recheck + [time.time() + s for s in DOOR_RECHECK_S])
         except WorkerError as e:
@@ -1223,7 +1255,7 @@ class Daemon:
             pass
         me = c.flash                                           # a late answer of an earlier process must not change this one
         try:
-            c.watcher = Watcher(dict(cam, url=url), seconds, os.path.join(RAMDIR, "flash_%s.jpg" % c.id), lambda m: self.flash_event(c, me, m))
+            c.watcher = Watcher(dict(with_views(cam), url=url), seconds, os.path.join(RAMDIR, "flash_%s.jpg" % c.id), lambda m: self.flash_event(c, me, m))
         except OSError as e:
             c.flash.update(running=False, error=str(e))
             self.start_mail(c, me)
@@ -1463,7 +1495,7 @@ class Daemon:
         c.said = {k: t for k, t in c.said.items() if now - t < 3600}
         self.publish(c)
 
-    def update_presence(self, c, cam, tracks, view, source, t0=0, looks=None):
+    def update_presence(self, c, cam, tracks, view, source, t0=0, looks=None, fixes=None):
         """decides for every own vehicle: arrived, left or no change"""
         changed, again = False, False
         for v in self.cfg["vehicles"]:
@@ -1473,6 +1505,9 @@ class Daemon:
             event, new = presence.decide(old, t, cam.get("zone"), presence.same_view(old.get("view"), view), cam.get("ground"), c.gate > (t0 or time.time()) - GATE_S, time.time())
             if t and view:
                 new["view"] = list(view)
+            if (fixes or {}).get(v["id"]) and new.get("present"):   # only while the camera certainly looks the right way
+                changed = changed or not old.get("fix")
+                new["fix"] = fixes[v["id"]]
             look = (looks or {}).get(v["id"])
             if t and look and new.get("present"):
                 changed = changed or not old.get("look")
@@ -1976,6 +2011,7 @@ def main():
             raw = a.raw == "1"                                 # uncovered, only to draw the border; the page deletes it at once
             if raw:
                 cam = dict(cam, hide=None)
+            cam = with_views(cam)
             w = Worker()
             os.makedirs(RAMDIR, mode=0o700, exist_ok=True)
             try:
