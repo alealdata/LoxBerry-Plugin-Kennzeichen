@@ -132,6 +132,34 @@ def suggest(messages, times=None, now=None):
     return sorted(out, key=lambda p: (p["group"], p["name"].lower()))[:200]
 
 
+CONTACT = re.compile(r"([^/]+)/(window|contact|door|opening|garage_door|gate|input/\d+/state)$")
+
+ALARM = re.compile(r"(?:^|/)([^/]+)/status/alarm/triggered/triggers$")       # INSTAR cameras: 0 = nothing, otherwise the sum of what has raised the alarm
+
+
+def trigger_list(messages, times=None):
+    """what may start a recognition: contacts of gates and doors, inputs, buttons, fobs"""
+    out = []
+    for t in sorted(messages):
+        m = CONTACT.search(t)
+        if m and len(t) <= 200 and str(messages[t]).strip().lower() in YES | {"0", "false", "off", "no", "open", "closed", "opening", "closing"}:
+            name, inp = m.group(1).replace("ble_", "").replace("_", " "), m.group(2).startswith("input")
+            out.append({"group": "Schalteingang" if inp else "Tor, Tür oder Fenster", "name": ("%s Eingang %d" % (name, int(m.group(2).split("/")[1]) + 1) if inp else name)[:60],
+                        "topic": t, "field": "", "value": "1", "kind": "state"})
+        m = ALARM.search(t)
+        if m and len(t) <= 200:
+            out.append({"group": "Alarm einer INSTAR-Kamera", "name": ("Alarm der Kamera " + m.group(1))[:60], "topic": t, "field": "val", "value": "1", "kind": "alarm"})
+    order = {"Alarm einer INSTAR-Kamera": -1, "Tor, Tür oder Fenster": 0, "Taste gedrückt": 1}
+    out += [{k: p[k] for k in ("group", "name", "topic", "field", "value", "kind")} for p in suggest(messages, times)]
+    return sorted(out, key=lambda p: (order.get(p["group"], 2), p["group"], p["name"].lower()))[:200]
+
+
+def watches(cam):
+    """additional triggers of a camera, complete ones only"""
+    return [{"name": str(w["name"]), "topic": str(w["topic"]), "field": str(w.get("field") or ""), "value": str(w.get("value") or "1"), "kind": w["kind"] if w.get("kind") in ("event", "alarm") else "state"}
+            for w in cam.get("watch") or [] if isinstance(w, dict) and w.get("topic") and w.get("name")]
+
+
 def known(path=FINDER):
     """what the MQTT finder has seen -> ({topic: payload}, {topic: received})"""
     out, times = {}, {}

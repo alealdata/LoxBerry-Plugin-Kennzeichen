@@ -32,7 +32,7 @@ $action = str_in($in, 'action');
 if (!$post && !in_array($action, array('image', 'event_image', 'template', 'journal_csv'), true)) fail('Nur per POST');
 $cfg = kz_config();
 
-if (!empty($cfg['consent']['ask']) && in_array($action, array('picture', 'try', 'flash_test', 'trigger', 'discover'), true)) fail('Zuerst die Datenschutzerklärung bestätigen');
+if (!empty($cfg['consent']['ask']) && in_array($action, array('picture', 'try', 'flash_test', 'trigger', 'discover', 'speech_test', 'onvif_test'), true)) fail('Zuerst die Datenschutzerklärung bestätigen');
 
 switch ($action) {
 case 'get':
@@ -58,6 +58,7 @@ case 'save_camera':
     if ($pw === '********') $pw = $old && isset($old['password']) ? $old['password'] : '';
     $n = array('id' => $id, 'name' => str_in($c, 'name', 60) ?: $id, 'url' => $url, 'user' => str_in($c, 'user', 100), 'password' => substr($pw, 0, 200),
                'roi' => $old && isset($old['roi']) ? $old['roi'] : null, 'zone' => $old && isset($old['zone']) ? $old['zone'] : null, 'ground' => $old && isset($old['ground']) ? $old['ground'] : null, 'video' => $old && isset($old['video']) ? $old['video'] : '',
+               'watch' => $old && isset($old['watch']) ? $old['watch'] : array(), 'onvif' => $old && !empty($old['onvif']),
                'hide' => $old && isset($old['hide']) ? $old['hide'] : array(), 'hide_views' => $old && isset($old['hide_views']) ? $old['hide_views'] : array(),
                'hide_skip' => !empty($old['hide_skip']) ? $old['hide_skip'] : 0, 'hide_ask' => $old ? !empty($old['hide_ask']) : true);          // no pictures are kept until the user has answered
     $list = array();
@@ -171,6 +172,82 @@ case 'save_video':
     unset($o);
     save($cfg);
 
+case 'triggers':
+    out(kz_cli('triggers', array(), 20));
+
+case 'save_watch':                                         // additional triggers of a camera: gate contact, button
+    $list = array();
+    foreach (isset($in['list']) && is_array($in['list']) ? $in['list'] : array() as $p) {
+        if (!is_array($p)) fail('Keine Daten');
+        $topic = str_in($p, 'topic', 200);
+        $name = str_in($p, 'name', 60);
+        if ($name === '' || $topic === '' || preg_match('/[+#\x00-\x1f]/', $topic)) fail('Auslöser: Name und MQTT-Thema ohne + und # angeben');
+        if (strpos($topic, $cfg['mqtt']['prefix'] . '/') === 0) fail('Auslöser: Eigene Werte des Plugins sind nicht möglich');
+        $value = str_in($p, 'value', 60);
+        $list[] = array('name' => $name, 'topic' => $topic, 'field' => str_in($p, 'field', 60), 'value' => $value === '' ? '1' : $value, 'kind' => in_array(str_in($p, 'kind'), array('event', 'alarm'), true) ? str_in($p, 'kind') : 'state');
+    }
+    if (count($list) > 6) fail('Höchstens 6 Auslöser je Kamera');
+    if ($list && empty($cfg['mqtt']['enabled'])) fail('Dafür muss MQTT eingeschaltet sein (Reiter Loxone)');
+    $found = false;
+    foreach ($cfg['cameras'] as &$o) if ($o['id'] === str_in($in, 'id', 20)) { $o['watch'] = $list; $found = true; }
+    unset($o);
+    if (!$found) fail('Kamera nicht gefunden');
+    save($cfg);
+
+case 'save_tts':                                           // spoken messages
+    $s = isset($in['tts']) && is_array($in['tts']) ? $in['tts'] : fail('Keine Daten');
+    $rows = function ($k) use ($s) { return isset($s[$k]) && is_array($s[$k]) ? array_filter($s[$k], 'is_array') : array(); };
+    $ints = function ($a, $max) { return array_values(array_unique(array_filter(array_map('intval', array_filter(is_array($a) ? $a : array(), 'is_numeric')), function ($n) use ($max) { return $n >= 0 && $n <= $max; }))); };
+    $zones = $ids = array();
+    foreach ($rows('zones') as $z) {
+        $id = isset($z['id']) ? (int)$z['id'] : 0;
+        $input = str_in($z, 'input', 80);
+        $name = str_in($z, 'name', 40);
+        if ($input === '' && $name === '') continue;
+        if ($input === '') fail(($name ?: 'Audiozone') . ': Name des virtuellen Texteingangs fehlt');
+        if (preg_match('#[/\\\\\x00-\x1f]#', $input)) fail('Texteingang „' . $input . '“: ohne / und \\');
+        if ($id < 1 || $id > 999 || isset($ids[$id])) fail('Audiozone ungültig');
+        $ids[$id] = true;
+        $zones[] = array('id' => $id, 'name' => $name !== '' ? $name : $input, 'input' => $input);
+    }
+    if (count($zones) > 10) fail('Höchstens 10 Audiozonen');
+    $events = array();
+    foreach ($rows('events') as $e) {
+        $ev = str_in($e, 'event', 20);
+        if (!in_array($ev, array('arrived', 'left', 'stopped', 'delivered', 'passed', 'here', 'gone', 'unknown', 'waste', 'waste_done'), true)) fail('Unbekannte Meldung');
+        $events[] = array('event' => $ev, 'zones' => array_values(array_filter($ints(isset($e['zones']) ? $e['zones'] : array(), 999), function ($n) use ($ids) { return isset($ids[$n]); })), 'text' => str_in($e, 'text', 160));
+    }
+    $q = isset($s['quiet']) && is_array($s['quiet']) ? $s['quiet'] : array();
+    $times = array();
+    foreach (isset($q['times']) && is_array($q['times']) ? $q['times'] : array() as $t) if (is_array($t)) {
+        $from = str_in($t, 'from', 5);
+        $to = str_in($t, 'to', 5);
+        $days = $ints(isset($t['days']) ? $t['days'] : array(), 6);
+        foreach (array($from, $to) as $x) if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $x)) fail('Sperrzeit: Uhrzeit von und bis angeben');
+        if (!$days) fail('Sperrzeit ' . $from . '–' . $to . ': mindestens einen Tag wählen');
+        $times[] = array('days' => $days, 'from' => $from, 'to' => $to);
+    }
+    if (count($times) > 10) fail('Höchstens 10 Sperrzeiten');
+    if (!empty($s['enabled']) && empty($cfg['consent']['tts'])) fail('Zuerst den Datenschutzhinweis zur Sprachausgabe bestätigen');
+    if (!empty($s['enabled']) && !$zones) fail('Zuerst mindestens eine Audiozone eintragen');
+    $cfg['tts'] = array('enabled' => !empty($s['enabled']), 'ms' => str_in($s, 'ms', 10) ?: '1', 'zones' => $zones, 'events' => $events, 'skip' => $ints(isset($s['skip']) ? $s['skip'] : array(), 99999),
+                        'quiet' => array('enabled' => !empty($q['enabled']), 'times' => $times));
+    save($cfg);
+
+case 'save_onvif':                                         // alarms of the camera itself
+    $found = false;
+    foreach ($cfg['cameras'] as &$o) if ($o['id'] === str_in($in, 'id', 20)) { $o['onvif'] = !empty($in['on']); $found = true; }
+    unset($o);
+    if (!$found) fail('Kamera nicht gefunden');
+    save($cfg);
+
+case 'onvif_test':
+    out(kz_cli('onvif-test', array('camera' => str_in($in, 'id', 20)), 40));
+
+case 'speech_test':
+    if (empty($cfg['consent']['tts'])) fail('Zuerst den Datenschutzhinweis zur Sprachausgabe bestätigen');
+    out(kz_cli('speech-test', array('camera' => (int)(isset($in['zone']) ? $in['zone'] : 0)), 20));
+
 case 'proofs':
     out(kz_cli('proofs', array(), 20));
 
@@ -261,7 +338,7 @@ case 'unknown_clear':
 
 case 'save_consent':                                       // a privacy warning was read and confirmed
     $what = str_in($in, 'what', 20);
-    if (!in_array($what, array('info', 'plates', 'unknown'), true)) fail('Unbekannter Hinweis');
+    if (!in_array($what, array('info', 'plates', 'unknown', 'tts'), true)) fail('Unbekannter Hinweis');
     $off = !empty($in['off']);                             // taken back
     if ($what === 'info') {
         $user = isset($_SERVER['PHP_AUTH_USER']) ? $_SERVER['PHP_AUTH_USER'] : (isset($_SERVER['REMOTE_USER']) ? $_SERVER['REMOTE_USER'] : '');
@@ -279,6 +356,7 @@ case 'save_consent':                                       // a privacy warning 
         $cfg['consent']['info'] = $off ? array('ts' => 0) : array('ts' => time(), 'info_text' => KZ_INFO, 'user' => mb_substr((string)$user, 0, 60), 'version' => $version, 'mail' => true);
     } else $cfg['consent'][$what] = $off ? 0 : time();
     if ($what === 'unknown' && $off) $cfg['keep_unknown'] = false;
+    if ($what === 'tts' && $off) $cfg['tts']['enabled'] = false;
     save($cfg);
 
 case 'save_unknown':                                       // the page has asked before switching on

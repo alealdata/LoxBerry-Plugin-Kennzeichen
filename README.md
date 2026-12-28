@@ -57,6 +57,14 @@ Die Liste ist erweiterbar: Eingebaute Dienste bekommen weitere Texte oder ein Ke
 
 Dass etwas abgegeben wurde, sieht das Plugin nicht; es schließt aus dem Anhalten darauf. Andere Aufschriften (Firmennamen) kommen ohne Telefonnummern und Kennzeichen ins Protokoll, abschaltbar.
 
+**Alarm über ONVIF** (Reiter Kameras, ab 0.9.6): Das Plugin holt Bewegungs-, Personen- und Fahrzeugalarme selbst bei der Kamera ab (ONVIF PullPoint, `bin/onvif.py`). Es spricht nur mit der eingetragenen Adresse und schickt das Passwort nie im Klartext. Geprüft gegen eine nachgebaute Kamera.
+
+**Garage** (ab 0.9.6): Ein Auto, das von der Straße hereinfährt und verschwindet, gilt als da, bis es beim Wegfahren gesehen wird. Entschieden wird nach der Fahrtrichtung (Grundstück und Garage einzeichnen) und nach dem Kontakt am Garagentor.
+
+**Zusätzliche Auslöser** (Reiter Kameras, ab 0.9.6): Startet die Erkennung auch, wenn sich ein MQTT-Wert ändert, zum Beispiel der Kontakt am Garagentor, eine INSTAR-Kamera über MQTT Alarm meldet oder ein Taster gedrückt wird. Sie läuft dann mindestens 40 s, Nachkontrollen folgen nach 60 und 150 s.
+
+**Sprachmitteilungen** (Reiter Sprache, ab 0.9.6, ab Werk aus): Schreibt den Text in virtuelle Texteingänge des Miniservers, die mit dem Eingang TTS der Audio Player verbunden sind. Wählbar je Meldung und Audiozone, mit eigenem Text und Sperrzeiten je Wochentag. Loxone wandelt den Text im Internet in Sprache um; Kennzeichen werden nie angesagt.
+
 ## Sicherheit und Datenschutz
 - Ein Kennzeichen lässt sich fälschen: Tor oder Garage nie allein damit öffnen.
 - Nur das eigene Grundstück erfassen. Öffentliche Bereiche (höchstens 6 Flächen je Kamera) lassen sich selbst einzeichnen; sie werden gleich nach dem Holen des Bildes geschwärzt, vor Erkennung, Anzeige und Speichern. Passt der Blick der Kamera nicht mehr dazu, oder ist bei einer neuen Kamera die Grenze noch nicht festgelegt, werden keine Bilder gespeichert oder verschickt. Bilder werden nicht aufgezeichnet (nur das letzte Vorschaubild und das Bild der letzten Erkennung bleiben bis zum Neustart im Arbeitsspeicher, gelesene fremde Kennzeichen darin unkenntlich), fremde Kennzeichen nur auf Wunsch und nach einem Datenschutzhinweis, den man bestätigen muss.

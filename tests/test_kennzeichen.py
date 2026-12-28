@@ -372,6 +372,53 @@ class Presence(unittest.TestCase):
         self.assertEqual(go(1, track(IN, OUT, road)), "left")                                    # stops on the road, still visible
         self.assertEqual(go(1, track(IN)), "")
 
+    def test_garage(self):
+        """gone into the garage: stays present without being seen, until it is seen leaving"""
+        g, T = [[0, .77], [.3, .5], [.64, .25], [.68, 0], [1, 0], [1, 1], [0, 1]], 10000    # road at the upper left
+        road, road2, yard, near = (.1, .5), (.4, .2), (.4, .7), (.68, .3)
+
+        def go(st, t, now=T, gate=False, zone=GARAGE, ground=g):
+            e, new = presence.decide(st, t, zone, True, ground, gate, now)
+            return e, new.get("present"), bool(new.get("hidden")), new
+        away, seen = {"present": 0, "since": 1}, lambda *p: track(*p, visible=False)  # noqa: E731
+        for zone in (GARAGE, None):                                                          # the property alone is enough, too
+            e, p, h, st = go(away, seen(road, yard), zone=zone)                              # vanishes before it is in the garage area
+            self.assertEqual((e, p, h), ("arrived", 1, True))
+            for n in range(5):                                                               # never seen again: still there
+                e, p, h, st = go(st, None, T + 100 * n, zone=zone)
+                self.assertEqual((e, p, h), ("", 1, True))
+            self.assertEqual(go(st, seen(yard, road), T + 9000, zone=zone)[:3], ("left", 0, False))
+            self.assertEqual(go(st, seen(road, road2), T + 9000, zone=zone)[:3], ("left", 0, False))      # read only when it was on the road already
+        self.assertEqual(go(away, seen(yard, near))[:3], ("arrived", 1, True))               # towards the garage
+        self.assertEqual(go({"present": 1, "pos": [.8, .2]}, seen(near, yard))[:2], ("left", 0))
+        self.assertEqual(go(away, seen(road, road2))[:2], ("", 0))                           # only drove past
+
+    def test_gate(self):
+        """nothing drawn: the contact of the garage door decides"""
+        T, seen = 10000, lambda *p: track(*p, visible=False)  # noqa: E731
+        go = lambda st, t, now=T, gate=True: presence.decide(st, t, None, True, None, gate, now)  # noqa: E731
+        away = {"present": 0, "since": 1}
+        e, st = go(away, seen(EDGE, OUT))
+        self.assertEqual((e, st["present"], st["hidden"]), ("arrived", 1, True))
+        self.assertEqual(go(st, None, T + 60, False)[1]["present"], 1)
+        e, out = go(st, seen(OUT, EDGE), T + 9000)
+        self.assertEqual((e, out["present"]), ("left", 0))
+        out["since"] = T + 9000                                                              # the door closes behind it
+        self.assertEqual(go(out, None, T + 9030)[1]["present"], 0)
+        self.assertEqual(go(out, seen(OUT, EDGE), T + 9030)[0], "")
+        e, st = go(away, seen(EDGE, OUT), gate=False)                                        # the door closes later
+        self.assertEqual((e, st["present"]), ("", 0))
+        self.assertEqual(go(st, None, T + 60)[0], "arrived")
+        self.assertEqual(go(st, None, T + 600)[0], "")
+        e, st = go({"present": 1, "since": T - 30, "pos": list(OUT)}, seen(OUT, IN))         # waited in front of the door, then drove in
+        self.assertEqual((e, st["hidden"]), ("", True))
+        e, st = go({"present": 1, "since": 1, "pos": list(OUT)}, None)                       # the same, but it was not seen moving
+        self.assertEqual((e, st["missing"]), ("", 1))
+        self.assertEqual(go(st, None, T + 150, False)[1]["hidden"], True)
+        e, st = go({"present": 1, "since": 1, "hidden": True, "pos": list(IN)}, track(IN, OUT))   # comes out, stands in front of it, then leaves
+        self.assertEqual((e, "hidden" in st), ("", False))
+        self.assertEqual(go(st, seen(OUT, EDGE), T + 60)[0], "left")
+
     def test_view(self):
         import random
         rnd = random.Random(1)
@@ -1046,6 +1093,273 @@ class Real(unittest.TestCase):
         finally:
             w.stop()
             s.shutdown()
+
+
+class Speech(unittest.TestCase):
+    """spoken messages: quiet times, wording, sending"""
+    def at(self, day, clock):                                  # 2026-12-28 is a Monday
+        return time.mktime(time.strptime("2026-12-%d %s" % (28 + day, clock), "%Y-%m-%d %H:%M")) if day < 4 else time.mktime(time.strptime("2027-01-0%d %s" % (day - 3, clock), "%Y-%m-%d %H:%M"))
+
+    def test_quiet(self):
+        q = lambda d, a, b, on=True: {"enabled": on, "times": [{"days": d, "from": a, "to": b}]}  # noqa: E731
+        every, sp = list(range(7)), kz.speech.is_quiet
+        for clock, want in (("20:59", False), ("21:00", True), ("23:59", True), ("00:00", True), ("06:59", True), ("07:00", False)):
+            self.assertEqual(sp(q(every, "21:00", "07:00"), self.at(1, clock)), want, clock)
+        fri = q([4], "22:00", "08:00")
+        self.assertEqual([sp(fri, self.at(d, c)) for d, c in ((4, "07:00"), (4, "22:00"), (5, "07:59"), (5, "08:00"), (5, "22:30"))], [False, True, True, False, False])
+        self.assertTrue(sp(q([6], "22:00", "06:00"), self.at(0, "05:00")))                 # Sunday night reaches into Monday
+        self.assertEqual([sp(q([2], "00:00", "00:00"), self.at(d, "12:00")) for d in (1, 2, 3)], [False, True, False])
+        self.assertEqual([sp(q([1], "12:00", "14:00"), self.at(1, c)) for c in ("11:59", "12:00", "14:00")], [False, True, False])
+        self.assertFalse(sp(q(every, "00:00", "23:59", False), self.at(1, "12:00")) or sp(q(every, "x", "07:00")) or sp({}) or sp(None))
+
+    def test_text(self):
+        c = kz.speech.compose
+        self.assertEqual(c("", "arrived", "Enyaq"), "Enyaq ist eingetroffen")
+        self.assertEqual(c("", "gone", "Huber", "Müllabfuhr"), "Müllabfuhr: Huber war da")
+        self.assertNotIn("RI", c("", "here", "RI-123 AB", "Besuch", ["ri123ab"]))
+        self.assertEqual(c("en|a/b {name}", "arrived", "x"), "en a b x")
+        self.assertLessEqual(len(c("y" * 900, "arrived")), 200)
+        a = kz.speech.differ("Hallo", None)
+        b = kz.speech.differ("Hallo", a)
+        self.assertEqual((a, b, kz.speech.differ("Hallo", b)), ("Hallo.", "Hallo!", "Hallo."))
+
+    def test_send(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from urllib.parse import unquote
+        got = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+
+            def do_GET(self):
+                got.append((unquote(self.path), self.headers.get("Authorization")))
+                code = 401 if "Gesperrt" in unquote(self.path) else 404 if "Fehlt" in self.path else 200
+                b = b'<LL control="x" value="1" Code="200"/>'
+                self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        s = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close); self.addCleanup(s.shutdown)
+        ms = kz.speech.miniserver({"Miniserver": {"1": {"Ipaddress": "127.0.0.1", "Port": str(s.server_port), "Admin": "a%40b", "Pass": "p"}}}, "1")
+        kz.speech.send(ms, "TTS Büro", "Müll ist da.")
+        self.assertEqual(got[0], ("/dev/sps/io/TTS Büro/Müll ist da.", "Basic YUBiOnA="))
+        self.assertRaises(kz.speech.Denied, kz.speech.send, ms, "Gesperrt", "x")
+        with self.assertRaisesRegex(kz.speech.SpeechError, "kennt den Texteingang"):
+            kz.speech.send(ms, "Fehlt", "x")
+        self.assertRaises(kz.speech.SpeechError, kz.speech.miniserver, {}, "1")
+
+    def test_events(self):
+        """only chosen messages, only outside of the quiet time, skipped vehicles stay silent"""
+        t = {"enabled": True, "zones": [{"id": 1, "name": "Büro", "input": "TTS"}], "events": [{"event": "arrived", "zones": [1, 9]}, {"event": "left", "zones": []}], "skip": [2], "quiet": {"enabled": False, "times": []}}
+        P = Pictures()
+        P.setUp()
+        self.addCleanup(P.doCleanups)
+        cars = CARS[:1] + [dict(CARS[0], id=2, name="Combo", plate="RI456CD")]
+        d, c = P.service(tts=t, vehicles=cars)
+        d.journal(c, cars[0], "arrived", {}); d.journal(c, cars[0], "left", {}); d.journal(c, cars[1], "arrived", {})
+        self.assertEqual([x[1:] for x in list(d.speak_q.queue)], [("arrived", "Enyaq ist eingetroffen")])
+        for tts in (dict(t, quiet={"enabled": True, "times": [{"days": list(range(7)), "from": "00:00", "to": "00:00"}]}), dict(t, enabled=False), {}):
+            d, c = P.service(tts=tts, vehicles=cars)
+            d.journal(c, cars[0], "arrived", {})
+            self.assertTrue(d.speak_q.empty())
+
+
+class Onvif(unittest.TestCase):
+    """alarms over ONVIF against a camera that checks the login like a real one"""
+    TOPIC = "tns1:RuleEngine/CellMotionDetector/Motion"
+
+    @staticmethod
+    def note(topic, op, name=None, value=None):
+        return ('<wsnt:NotificationMessage><wsnt:Topic Dialect="x">%s</wsnt:Topic><wsnt:Message><tt:Message UtcTime="2026-12-28T17:00:00Z" PropertyOperation="%s"><tt:Source><tt:SimpleItem Name="Src" Value="0"/></tt:Source>'
+                '<tt:Data>%s</tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage>' % (topic, op, '<tt:SimpleItem Name="%s" Value="%s"/>' % (name, value) if name else ""))
+
+    def camera(self, pulls, other="203.0.113.9", shift=7200):
+        import base64, hashlib, re, threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+
+            def do_POST(self):
+                x = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                what = re.search(r"<s:Body><(\w+)", x).group(1)
+                seen.append((what, self.path, x))
+                code, now = 200, time.gmtime(time.time() + shift)
+                if what != "GetSystemDateAndTime":
+                    g = lambda k: re.search(r"<\w+:%s(?: [^>]*)?>([^<]*)<" % k, x).group(1)  # noqa: E731
+                    try:
+                        ok = g("Username") == "u&amp;" and g("Password") == base64.b64encode(hashlib.sha1(base64.b64decode(g("Nonce")) + g("Created").encode() + b"geheim").digest()).decode()
+                        ok = ok and abs(kz.onvif.calendar.timegm(time.strptime(g("Created"), "%Y-%m-%dT%H:%M:%SZ")) - time.time() - shift) < 5
+                    except AttributeError:
+                        ok = False
+                    if not ok:
+                        what, code = "Fault", 400
+                port = self.server.server_port
+                b = {"GetSystemDateAndTime": "<GetSystemDateAndTimeResponse><UTCDateTime><Time><Hour>%d</Hour><Minute>%d</Minute><Second>%d</Second></Time><Date><Year>%d</Year><Month>%d</Month><Day>%d</Day></Date></UTCDateTime></GetSystemDateAndTimeResponse>" % (now[3:6] + now[:3]),
+                     "GetCapabilities": "<Capabilities><Events><XAddr>http://%s:%d/onvif/ev</XAddr></Events></Capabilities>" % (other, port),
+                     "CreatePullPointSubscription": '<R><SubscriptionReference><Address>http://%s:%d/onvif/sub?n=1&amp;m=2</Address><ReferenceParameters><z:Id xmlns:z="urn:z">77</z:Id></ReferenceParameters></SubscriptionReference></R>' % (other, port),
+                     "PullMessages": "<PullMessagesResponse>%s</PullMessagesResponse>" % (pulls.pop(0) if pulls and what == "PullMessages" else ""),
+                     "Fault": "<s:Fault><s:Code><s:Subcode><s:Value>ter:NotAuthorized</s:Value></s:Subcode></s:Code></s:Fault>"}.get(what, "<x/>")
+                b = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema"><s:Body>%s</s:Body></s:Envelope>' % b).encode()
+                self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close); self.addCleanup(s.shutdown)
+        old = kz.onvif.PORTS
+        kz.onvif.PORTS = (s.server_port,)
+        self.addCleanup(setattr, kz.onvif, "PORTS", old)
+        return {"id": "einfahrt", "url": "http://127.0.0.1/snap", "user": "u&", "password": "geheim", "onvif": True}, seen
+
+    def test_edges(self):
+        e, T = kz.onvif.Edges(), self.TOPIC
+        m = lambda op, v, topic=T, src="0": {"topic": topic, "op": op, "source": {"s": src}, "data": {"IsMotion": v} if v else {}}  # noqa: E731
+        got = [e.alarm(m(*x), now) for x, now in ((("Initialized", "true"), 0), (("Changed", "true"), 1), (("Changed", "false"), 2), (("Changed", "true"), 3), (("Changed", "true"), 4),
+                                                 (("Changed", "1", T, "1"), 5), (("Changed", "true"), 40), (("Changed", None), 41), (("Deleted", "true"), 99))]
+        self.assertEqual(got, ["", "", "", "Bewegung", "", "Bewegung", "Bewegung", "", ""])
+        self.assertEqual(e.alarm(m("Changed", None, "tns1:RuleEngine/LineDetector/Crossed")), "Linie überschritten")
+        k = kz.onvif.kind
+        self.assertEqual([k("tns1:" + t) for t in ("VideoSource/MotionAlarm", "RuleEngine/MyRuleDetector/VehicleDetect", "RuleEngine/MyRuleDetector/PeopleDetect", "RuleEngine/FieldDetector/ObjectsInside", "Device/Trigger/DigitalInput")],
+                         ["Bewegung", "Fahrzeug", "Person", "Bereich betreten", "Alarmeingang"])
+        self.assertEqual([k("tns1:" + t) for t in ("AudioAnalytics/Audio/DetectedSound", "RuleEngine/MyRuleDetector/DogCatDetect", "RuleEngine/TamperDetector/Tamper", "VideoSource/GlobalSceneChange/ImagingService", "RuleEngine/MyRuleDetector/Visitor", "Monitoring/ProcessorUsage")], [""] * 6)
+
+    def test_camera(self):
+        """whole way: port, clock two hours off, subscription, alarm starts the recognition; foreign addresses in answers are not used"""
+        n = self.note
+        cam, seen = self.camera([n(self.TOPIC, "Initialized", "IsMotion", "false"), n(self.TOPIC, "Changed", "IsMotion", "true"), n(self.TOPIC, "Changed", "IsMotion", "false")])
+        P = Pictures()
+        P.setUp()
+        self.addCleanup(P.doCleanups)
+        d, c = P.service(cameras=[cam])
+        for _ in range(250):
+            if d.jobs.qsize() and any(s[0] == "PullMessages" for s in seen):
+                break
+            time.sleep(.1)
+        x = d.onvif["einfahrt"]
+        self.assertEqual((d.jobs.get(timeout=1), x.state["ok"], x.state["kind"]), (("einfahrt", "ONVIF (Bewegung)"), True, "Bewegung"))
+        pull = next(s for s in seen if s[0] == "PullMessages")
+        self.assertEqual(pull[1], "/onvif/sub?n=1&m=2")
+        self.assertIn(">77<", pull[2])
+        self.assertFalse(any("geheim" in s[2] for s in seen))
+        d.write_state()
+        self.assertTrue(kz.read_json(kz.STATE_FILE)["cameras"]["einfahrt"]["onvif"]["ok"])
+        d.cfg["consent"]["ask"] = True                                                      # nothing before the privacy information is confirmed
+        d.listen()
+        self.assertEqual((d.onvif, x.halt.is_set()), ({}, True))
+
+    def test_errors(self):
+        cam, seen = self.camera([])
+        self.assertEqual(kz.onvif.test(cam)["ok"], True)
+        self.assertEqual(seen[-1][0], "Unsubscribe")
+        self.assertRaises(kz.onvif.Denied, kz.onvif.test, dict(cam, password="falsch"))
+        x = kz.onvif.Listener(dict(cam, password="falsch"), None, lambda *a: None)
+        waits = []
+        x.halt.wait = lambda s: (waits.append(s), x.halt.set())
+        x.run()
+        self.assertEqual((waits, x.state["ok"]), ([kz.onvif.DENIED_S], False))
+        kz.onvif.PORTS = (1,)
+        with self.assertRaisesRegex(kz.onvif.OnvifError, "Kein ONVIF"):
+            kz.onvif.test(cam)
+        for bad in (b"<html", b'<!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>', b""):
+            self.assertRaises(kz.onvif.OnvifError, kz.onvif.parse, bad)
+        c = kz.onvif.Client(cam)
+        for bad in ("file:///etc/passwd", "https://x/y", "http://x", "http://x/a b", ""):
+            self.assertRaises(kz.onvif.OnvifError, c.own, bad)
+        self.assertEqual(c.own("http://203.0.113.9:81/a"), "http://127.0.0.1:81/a")
+
+
+class Watch(unittest.TestCase):
+    """the garage door as trigger, parked cars at night"""
+    def make(self):
+        P = Pictures()
+        P.setUp()
+        self.addCleanup(P.doCleanups)
+        return P.service(cameras=[{"id": "einfahrt", "url": "http://x/", "watch": [{"name": "Tor", "topic": "shelly/tor/window"}, {"name": "Taste", "topic": "t/button/0/event", "value": "single_push", "kind": "event"}]}])
+
+    def test_door(self):
+        d, c = self.make()
+        go = lambda *m: (d.on_value(*m), d.pending.clear(), [d.jobs.get()[1] for _ in range(d.jobs.qsize())])[2]  # noqa: E731
+        self.assertEqual(go("shelly/tor/window", "0", True), [])                            # kept by the broker
+        self.assertEqual(go("shelly/tor/window", "0", False), [])                           # the same again
+        self.assertEqual(go("shelly/tor/window", "1", False), ["Auslöser Tor"])
+        self.assertEqual(go("shelly/tor/window", "0", False), ["Auslöser Tor"])
+        self.assertEqual(go("t/button/0/event", "single_push", True), [])
+        self.assertEqual([go("t/button/0/event", x, False) for x in ("single_push", "single_push", "long_push")], [["Auslöser Taste"], ["Auslöser Taste"], []])
+        d.worker.call = lambda req, *a: self.asked.append(req) or {"ok": True}
+        self.asked = []
+        d.scan("einfahrt", "Auslöser Tor")
+        self.assertEqual((self.asked[0]["seconds"], self.asked[0]["wait"], len(c.recheck)), (40, 40, 2))
+
+    def test_alarm(self):
+        """alarm of an INSTAR camera over MQTT: every value but 0, also the same one twice"""
+        T = "instar/AB12/status/alarm/triggered/triggers"
+        r = kz.proofs.trigger_list({T: '{"val":"0"}', "instar/AB12/status/alarm/triggered/object": '{"val":"0"}'})
+        self.assertEqual([(x["name"], x["field"], x["kind"]) for x in r], [("Alarm der Kamera AB12", "val", "alarm")])
+        d, c = self.make()
+        d.cfg["cameras"][0]["watch"] = r
+        n = []
+        for v, kept in (("1", True), ("0", False), ("1", False), ("1", False), ("17", False), ("0", False)):
+            d.on_value(T, '{"val":"%s"}' % v, kept)
+            d.pending.clear()
+            n.append(d.jobs.qsize())
+        self.assertEqual(n, [0, 0, 1, 2, 3, 3])
+
+    def test_garage(self):
+        """whole way with the contact of the garage door: drive in, stay unseen, drive out"""
+        d, c = self.make()
+        d.report = lambda *a: None
+        c.presence[1] = {"present": 0, "since": 1}
+
+        def drive(*way):
+            def call(req, timeout, on_frame=lambda f: None):
+                box = lambda x: [{"text": "RI123AB", "conf": .97, "weakest": .9, "box": [x - 50, 705, x + 50, 735]}]  # noqa: E731
+                for x in way:
+                    for _ in range(2):
+                        on_frame({"plates": box(x), "size": [2560, 1440], "ms": 1, "final": False, "view": list(range(576))})
+                for _ in range(2):
+                    on_frame({"plates": [], "size": [2560, 1440], "ms": 1, "final": True, "view": list(range(576))})
+                self.req = req
+                return {"ok": True}
+            d.worker.call = call
+            d.scan("einfahrt", "Auslöser Tor")
+            return c.presence[1]["present"], bool(c.presence[1].get("hidden")), c.vals["present_1"]
+        d.on_value("shelly/tor/window", "0", True)
+        self.assertEqual(c.gate, 0)
+        d.on_value("shelly/tor/window", "1", False)
+        self.assertEqual(drive(300, 1500), (1, True, 1))
+        self.assertEqual(drive(), (1, True, 1))
+        self.assertEqual((self.req["expect"], kz.read_json(kz.PRESENCE_FILE)["einfahrt"]["1"]["hidden"]), ([], True))
+        c.presence[1]["since"], c.gate = 1, time.time()
+        self.assertEqual(drive(1500, 300), (0, False, 0))
+        self.assertEqual(drive(), (0, False, 0))
+
+    def test_list(self):
+        r = kz.proofs.trigger_list({"shelly/ble_garagentor/window": "0", "a/window": "kaputt", "shelly/i4/input/1/state": "1", "shelly/t/button/0/event": "single_push"})
+        self.assertEqual([(x["name"], x["kind"]) for x in r], [("garagentor", "state"), ("t (Shelly)", "event"), ("i4 Eingang 2", "state")])
+
+    def test_night(self):
+        """an overexposed plate exactly where the car is parked: no departure, no foreign vehicle, but also no recognition"""
+        d, c = self.make()
+        c.presence[1] = {"present": 1, "pos": [.5, .5], "width": 100 / 2560.0, "missing": 1}
+        told = []
+        d.report = lambda c, vid, *a: told.append(vid)
+
+        def night(text, conf, x=1280):
+            def call(req, timeout, on_frame=lambda f: None):
+                for final in (False, True, True):
+                    on_frame({"plates": [{"text": text, "conf": conf, "weakest": .8, "box": [x - 50, 705, x + 50, 735]}], "size": [2560, 1440], "ms": 1, "final": final, "view": list(range(576))})
+                return {"ok": True}
+            d.worker.call = call
+            d.scan("einfahrt", "HTTP")
+        night("RI128AB", .95)
+        self.assertEqual((c.presence[1]["present"], c.presence[1]["missing"], told, c.near), (1, 0, [], {}))
+        night("X", .3)
+        self.assertEqual((c.presence[1]["present"], told), (1, []))
+        night("W99999X", .97)                                                               # really another car
+        self.assertEqual(told, [0])
+        c.presence[1]["missing"] = 1
+        night("RI128AB", .95, x=400)                                                        # somewhere else
+        self.assertEqual(c.presence[1]["present"], 0)
 
 
 if __name__ == "__main__":

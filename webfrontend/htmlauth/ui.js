@@ -94,7 +94,7 @@ function overview() {
       ${s.error ? `<div class="kz-alert">${esc(s.error)}</div>` : ""}${turnedNote(cam, s)}
       <p>Letzte Erkennung ${ago(l.ts)}: <span class="kz-badge ${r[1]}">${esc(r[0])}</span>${l.frames ? ` <small>${l.frames} Bilder, ${l.seconds} s, ${l.ms} ms Rechenzeit je Bild</small>` : ""}</p>
       <p>${c.vehicles.filter(x => x.enabled).map(x => { const p = (s.presence || {})[x.id] || {}, on = p.present === 1;
-        return `<span class="kz-badge ${on ? "ok" : "grey"}">${esc(x.name)}: ${on ? "da" : p.present === 0 ? "weg" : "noch nicht gesehen"}${p.since && p.present !== null ? ` seit ${since(p.since)}` : ""}</span>`; }).join(" ")}</p>
+        return `<span class="kz-badge ${on ? "ok" : "grey"}">${esc(x.name)}: ${on ? (p.hidden ? "in der Garage" : "da") : p.present === 0 ? "weg" : "noch nicht gesehen"}${p.since && p.present !== null ? ` seit ${since(p.since)}` : ""}</span>`; }).join(" ")}</p>
       ${c.courier.enabled ? `<p>Heute: ${v.courier ? `<span class="kz-badge warn">${esc((s.texts || {}).courier_name)} ist gerade da</span> ` : ""}${services(c.courier).filter(x => v["courier_day_" + x[0]]).map(x => { const d = v["courier_day_" + x[0]] === 2; return `<span class="kz-badge ${d ? "ok" : "grey"}">${x[2] === "visit" && x[3] !== x[1] ? esc(x[3]) + " " : ""}${esc(x[1])}: ${x[2] === "visit" ? (d ? "war da" : "vorbeigefahren") : d ? "zugestellt" : "vorbeigefahren, nichts dabei"}</span>`; }).concat(services(c.courier).filter(x => x[2] === "visit" && v["seen_" + x[0]]).map(x => `<span class="kz-badge warn">${esc(x[1])} erkannt</span>`)).join(" ") || (v.courier ? "" : "noch keine")}</p>` : ""}
       <button class="kz-btn" data-scan="${esc(cam.id)}" ${v.busy ? "disabled" : ""}>Jetzt erkennen</button><div data-last="${esc(cam.id)}"></div></div>`;
   }).join("") + `<div class="kz-card"><h3>Verlauf</h3>${c.keep_unknown ? plateNote() : ""}${D.events.length ? `<table class="kz-table"><tr><th>Zeit</th><th>Kamera</th><th>Fahrzeug</th><th>Sicherheit</th></tr>
@@ -166,7 +166,47 @@ function camCard(c) {
     <label>Passwort<input data-f="password" type="password" value="${esc(c.password)}" autocomplete="new-password"></label></div>
     <div class="kz-row"><button class="kz-btn" data-a="save">Speichern</button>${c.id ? `<button class="kz-btn ghost" data-a="pic">Bild holen</button><button class="kz-btn ghost" data-a="test">Bild holen und erkennen</button><button class="kz-btn ghost" data-a="hide">Öffentliche Grenze festlegen</button><button class="kz-btn danger" data-a="del">Löschen</button>` : ""}</div>
     ${!c.id ? "" : undecided(c) ? hideNote(c) : (c.hide || []).length ? `<p><span class="kz-badge ok">Öffentlicher Bereich ausgesperrt</span></p>` : `<p><span class="kz-badge warn">Keine öffentliche Grenze, von dir bestätigt</span></p>`}
-    <div data-out></div></div>`;
+    ${!c.id || c.zone && c.ground ? "" : `<div class="kz-card kz-hint"><b>Für Autos in der Garage:</b> ${!c.ground && !c.zone ? "Grundstück und Garage sind" : c.ground ? "Die Garage ist" : "Das Grundstück ist"} noch nicht eingezeichnet. Damit erkennt das Plugin, ob ein Auto hineinfährt oder wegfährt. „Bild holen“ anklicken und einzeichnen.</div>`}
+    <div data-onvif></div><div data-watch></div><div data-out></div></div>`;
+}
+// alarms of the camera itself: the plugin fetches them, nothing has to be entered in the camera except switching ONVIF on
+function onvifBox(id, el) {
+  const on = (D.config.cameras.find(c => c.id === id) || {}).onvif, s = on ? (((D.state || {}).cameras || {})[id] || {}).onvif : null;
+  el.innerHTML = `<h4>Alarm der Kamera über ONVIF <a class="kz-helplink" href="index.php?tab=help#h-onvif">Hilfe</a></h4><p>Meldet die Kamera Bewegung, eine Person oder ein Fahrzeug, startet die Erkennung. Dafür muss in der Kamera ONVIF eingeschaltet sein.</p>
+    <div class="kz-form"><label class="kz-check"><input type="checkbox" data-oon ${on ? "checked" : ""}> Alarm über ONVIF verwenden</label></div>
+    ${s ? `<p><span class="kz-badge ${s.ok ? "ok" : "warn"}">${esc(s.text)}</span>${s.last ? ` Letzter Alarm: ${esc(since(s.last))}, ${esc(s.kind)}` : s.ok ? " Noch kein Alarm" : ""}</p>` : ""}
+    <div class="kz-row"><button class="kz-btn small ghost" type="button" data-otest>Verbindung testen</button></div><div data-ores></div>`;
+  const box = el.querySelector("[data-oon]"), b = el.querySelector("[data-otest]"), res = el.querySelector("[data-ores]");
+  box.onchange = async () => { const r = await api("save_onvif", { id, on: box.checked }); if (r.ok) { D.config = r.config; toast("Gespeichert"); } onvifBox(id, el); };
+  b.onclick = () => busy(b, async () => {
+    res.innerHTML = "<p>Verbinde …</p>";
+    const r = await api("onvif_test", { id });
+    if (!r.ok) { res.innerHTML = `<div class="kz-alert">${esc(r.error || "Keine Verbindung")}</div>`; return; }
+    const use = r.topics.filter(t => t.kind);
+    res.innerHTML = `<p><span class="kz-badge ok">Verbindung klappt</span> Port ${esc(r.port)}</p>` + (use.length ? `<p>Diese Meldungen starten die Erkennung: ${[...new Set(use.map(t => t.kind))].map(esc).join(", ")}</p>`
+      : `<p>Die Kamera hat gerade keine passende Meldung geschickt. Manche melden sich erst beim nächsten Alarm: einschalten und durch das Bild gehen.</p>`)
+      + (r.topics.length ? `<details><summary>Alle Meldungen (${r.topics.length})</summary><ul>${r.topics.map(t => `<li><code>${esc(t.topic)}</code>${t.kind ? " – " + esc(t.kind) : ""}</li>`).join("")}</ul></details>` : "");
+  });
+}
+// what else may start a recognition: contact of the garage door, a button; everything that arrives by MQTT
+let TRIGGERS = null;
+async function watchBox(id, el) {
+  const cam = () => D.config.cameras.find(c => c.id === id) || {}, put = async list => { const r = await api("save_watch", { id, list }); if (r.ok) { D.config = r.config; toast("Gespeichert"); watchBox(id, el); } };
+  const list = cam().watch || [];
+  el.innerHTML = `<h4>Zusätzliche Auslöser</h4><p>Startet die Erkennung auch, wenn sich das Garagentor bewegt oder ein Taster gedrückt wird. Sie läuft dann mindestens 40 s und schaut später noch zweimal nach. So geht kein Auto verloren, wenn die Kamera selbst nicht auslöst.</p>
+    ${list.length ? `<table class="kz-table"><tr><th>Auslöser</th><th>Wann</th><th></th></tr>${list.map((w, i) => `<tr><td>${esc(w.name)}</td><td>${w.kind === "alarm" ? "bei jedem Alarm der Kamera" : w.kind === "event" ? "bei Tastendruck" : "bei jeder Änderung, also auf und zu"}</td><td><button class="kz-btn small ghost" type="button" data-wdel="${i}">Entfernen</button></td></tr>`).join("")}</table>` : ""}
+    <div class="kz-form"><label>Auslöser hinzufügen<select data-wadd><option value="">${D.config.mqtt.enabled ? "wird geladen …" : "Dafür MQTT einschalten (Reiter Loxone)"}</option></select></label></div>`;
+  el.querySelectorAll("[data-wdel]").forEach(b => { b.onclick = () => busy(b, () => put(list.filter((w, i) => i !== Number(b.dataset.wdel)))); });
+  if (!D.config.mqtt.enabled) return;
+  if (!TRIGGERS) { const r = await api("triggers"); TRIGGERS = r.ok ? r.list : []; }
+  const sel = el.querySelector("[data-wadd]");
+  if (!sel) return;
+  sel.innerHTML = `<option value="">${TRIGGERS.length ? "Bitte wählen" : "Nichts Passendes in MQTT gefunden"}</option>` + [...new Set(TRIGGERS.map(t => t.group))].map(g => `<optgroup label="${esc(g)}">${TRIGGERS.map((t, i) => t.group === g ? `<option value="${i}">${esc(t.name)}</option>` : "").join("")}</optgroup>`).join("");
+  sel.onchange = () => {
+    const t = TRIGGERS[sel.value];
+    sel.value = "";
+    if (t) list.some(w => w.topic === t.topic && w.field === t.field) ? toast("Ist schon in der Liste", true) : put(list.concat([t]));
+  };
 }
 function bindCam(id, saved) {
   const box = $("cam-" + (id || "_neu")), out = box.querySelector("[data-out]"), on = (a, f) => { const b = box.querySelector(`[data-a=${a}]`); if (b) b.onclick = () => busy(b, f); };
@@ -177,6 +217,7 @@ function bindCam(id, saved) {
     if (r.ok) { D.config = r.config; toast("Gespeichert"); saved ? saved(camera.id.trim().toLowerCase()) : camerasTab(); }
   });
   on("del", async () => { if (!confirm("Kamera " + id + " löschen?")) return; const r = await api("delete_camera", { id }); if (r.ok) { D.config = r.config; saved ? saved("") : camerasTab(); } });
+  if (id) { onvifBox(id, box.querySelector("[data-onvif]")); watchBox(id, box.querySelector("[data-watch]")); }
   on("pic", () => fetchPic(id, out, false));
   on("test", () => fetchPic(id, out, true));
   on("hide", () => hideTool(id, out));
@@ -200,7 +241,7 @@ function showPic(id, r, out, recognize) {
     <div class="kz-row"><button class="kz-btn small" data-what="roi">Suchbereich</button><button class="kz-btn small ghost" data-what="zone">Garage</button><button class="kz-btn small ghost" data-full>Suchbereich: ganzes Bild</button><button class="kz-btn small ghost" data-nozone>Garage löschen</button></div>
     <div class="kz-row"><button class="kz-btn small ghost" data-what="ground">Grundstück</button><span data-gtools hidden><button class="kz-btn small" data-gdone>Fertig</button> <button class="kz-btn small ghost" data-gback>Letzte Ecke zurück</button></span><button class="kz-btn small ghost" data-nog>Grundstück löschen</button></div>
     <p><b>Grundstück</b> (gelb): Ecken anklicken, dann „Fertig“. Klicke entlang der Grenze und dann um den Teil herum, der dir gehört, ruhig bis an den Bildrand. Alles außerhalb gilt als Straße: Ein eigenes Auto ist dort nicht zu Hause, und fremde Kennzeichen werden dort nie gespeichert.</p>
-    <p><b>Garage</b> (blau): Stelle, an der ein Auto hinter einem Tor oder im Dunkeln verschwinden kann, samt der Einfahrt davor. Verschwindet ein Kennzeichen dort, gilt das Fahrzeug weiter als da.<br><b>Suchbereich</b> (grün): Stelle, an der Kennzeichen zu sehen sind. Je kleiner, desto schneller. Fremder Grund und die Straße gehören nicht hinein. Steht dort kein eigenes Fahrzeug, etwa nach einem Kameraschwenk, sucht das Plugin deine Fahrzeuge im ganzen Bild. Name und Uhrzeit, die die Kamera am Rand einblendet, werden übergangen.</p>
+    <p><b>Garage</b> (blau): Stelle, an der ein Auto hinter einem Tor oder im Dunkeln verschwinden kann, samt der Einfahrt davor. Verschwindet ein Kennzeichen dort, gilt das Fahrzeug weiter als da, bis das Plugin es wegfahren sieht.<br><b>Suchbereich</b> (grün): Stelle, an der Kennzeichen zu sehen sind. Je kleiner, desto schneller. Fremder Grund und die Straße gehören nicht hinein. Steht dort kein eigenes Fahrzeug, etwa nach einem Kameraschwenk, sucht das Plugin deine Fahrzeuge im ganzen Bild. Name und Uhrzeit, die die Kamera am Rand einblendet, werden übergangen.</p>
     <div class="kz-pic draw"><div class="kz-clip" style="position:relative"><img src="${picUrl(id)}" alt="Kamerabild" draggable="false"><div class="kz-roi" hidden></div><div class="kz-zone" hidden></div><svg class="kz-ground" viewBox="0 0 100 100" preserveAspectRatio="none"></svg></div></div>`;
   const pic = out.querySelector(".kz-pic"), roiEl = out.querySelector(".kz-roi");
   const zoneEl = out.querySelector(".kz-zone"), draw = (q, w) => { const rect = (w || what) === "zone" ? zoneEl : roiEl; rect.hidden = !q; if (q) Object.assign(rect.style, { left: q.x * 100 + "%", top: q.y * 100 + "%", width: q.w * 100 + "%", height: q.h * 100 + "%" }); };
@@ -601,6 +642,75 @@ function loxoneTab() {
   };
 }
 
+// ------------------------------------------------------------------ spoken messages
+const SAY = [["arrived", "Eigenes Fahrzeug eingetroffen", "{name} ist eingetroffen"], ["left", "Eigenes Fahrzeug weggefahren", "{name} ist weggefahren"],
+  ["stopped", "Zusteller ist gerade da", "{name} ist da"], ["delivered", "Zustellung erfolgt", "{name} hat etwas zugestellt"], ["passed", "Zusteller vorbeigefahren", "{name} ist vorbeigefahren, heute ist nichts dabei"],
+  ["here", "Eigener Eintrag ist da", "{kategorie}: {name} ist da"], ["gone", "Eigener Eintrag war da", "{kategorie}: {name} war da"], ["unknown", "Unbekanntes Fahrzeug", "Ein unbekanntes Fahrzeug ist in der Einfahrt"],
+  ["waste", "Morgen Müllabfuhr", "Morgen wird abgeholt: {name}. Bitte hinausstellen"], ["waste_done", "Müllabfuhr war da", "Die Müllabfuhr war da. Die Tonne kann herein"]];
+const DAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+const askSpeech = () => askDialog("Sprachausgabe einschalten?", `<p>Loxone wandelt den Text im Internet in Sprache um. <b>Jeder angesagte Text verlässt dabei dein Haus</b>, zum Beispiel „Enyaq ist weggefahren“.</p>
+    <ul><li>Daraus lässt sich ablesen, wer wann kommt und geht. Verwende bei Fahrzeugen keine vollen Personennamen.</li>
+    <li>Kennzeichen sagt das Plugin nie an.</li>
+    <li>Wer im Raum ist, hört mit, auch Besuch.</li></ul>`, "Ich habe das gelesen und möchte die Sprachausgabe verwenden", "Einschalten");
+function speechTab() {
+  const t = JSON.parse(JSON.stringify(D.config.tts)), st = (D.state || {}).speech || {};           // draft: saved with the button
+  const ev = k => t.events.find(e => e.event === k) || (t.events.push({ event: k, zones: [], text: "" }), t.events[t.events.length - 1]);
+  const collect = () => {
+    if (!$("t-on")) return;
+    t.enabled = $("t-on").checked; t.ms = $("t-ms").value; t.quiet.enabled = $("t-quiet").checked;
+    view.querySelectorAll("[data-z]").forEach(r => Object.assign(t.zones[r.dataset.z], { name: r.querySelector("[data-n]").value.trim(), input: r.querySelector("[data-i]").value.trim() }));
+    view.querySelectorAll("[data-e]").forEach(r => Object.assign(ev(r.dataset.e), { text: r.querySelector("[data-t]").value.trim(), zones: [...r.querySelectorAll("[data-ez]:checked")].map(b => Number(b.dataset.ez)) }));
+    view.querySelectorAll("[data-q]").forEach(r => Object.assign(t.quiet.times[r.dataset.q], { from: r.querySelector("[data-from]").value, to: r.querySelector("[data-to]").value, days: [...r.querySelectorAll("[data-d]:checked")].map(b => Number(b.dataset.d)) }));
+    t.skip = [...view.querySelectorAll("[data-car]")].filter(b => !b.checked).map(b => Number(b.dataset.car));
+  };
+  const store = async () => {
+    collect();
+    if (t.enabled && !agreed("tts") && (!(await askSpeech()) || !(await agree("tts")))) return false;
+    const r = await api("save_tts", { tts: t });
+    if (r.ok) { D.config = r.config; toast("Gespeichert"); speechTab(); }
+    return r.ok;
+  };
+  const save = `<div class="kz-row"><button class="kz-btn" data-tsave>Speichern</button></div>`;
+  const draw = () => {
+    view.innerHTML = `<div class="kz-card"><h3>Sprachmitteilungen über den Audioserver</h3>
+      ${st.error ? `<div class="kz-alert">Letzte Mitteilung nicht möglich: ${esc(st.error)}</div>` : ""}
+      ${t.enabled && st.quiet ? `<p><span class="kz-badge warn">Gerade Sperrzeit, es wird nichts angesagt</span></p>` : ""}
+      ${st.ts && !st.error ? `<p>Zuletzt gesendet ${ago(st.ts)}: „${esc(st.text)}“</p>` : ""}
+      <div class="kz-form">${check("t-on", t.enabled, "Sprachmitteilungen einschalten")}
+      <label>Miniserver<select id="t-ms">${Object.entries(MINISERVERS).map(([n, m]) => `<option value="${esc(n)}" ${n === String(t.ms) ? "selected" : ""}>${esc(m.name || "Miniserver " + n)}</option>`).join("") || '<option value="1">Miniserver 1</option>'}</select></label></div>
+      <h4>Audiozonen</h4>
+      ${t.zones.length ? `<table class="kz-table"><tr><th>Raum</th><th>Virtueller Texteingang in Loxone</th><th></th></tr>${t.zones.map((z, i) => `<tr data-z="${i}"><td><input data-n maxlength="40" value="${esc(z.name)}" placeholder="Büro" aria-label="Raum"></td><td><input data-i maxlength="80" value="${esc(z.input)}" placeholder="TTS Büro" aria-label="Virtueller Texteingang"></td><td><button class="kz-btn small ghost" type="button" data-ztest="${z.id}">Testansage</button> <button class="kz-btn small danger" type="button" data-zdel="${i}">Entfernen</button></td></tr>`).join("")}</table>` : "<p>Noch keine Audiozone eingetragen.</p>"}
+      <div class="kz-row"><button class="kz-btn small ghost" id="t-zadd" type="button">Audiozone hinzufügen</button></div>
+      <p><b>In Loxone Config:</b> Je Audiozone einen <i>Virtuellen Texteingang</i> anlegen und mit dem Eingang <b>TTS</b> des Audio Players verbinden. Hier dessen genauen Namen eintragen. Die Lautstärke stellst du dort mit dem Parameter <b>Vtts</b> ein. <a href="index.php?tab=help#h-speech">Hilfe</a></p>${save}</div>
+    <div class="kz-card"><h3>Was wird wo angesagt?</h3>
+      ${t.zones.length ? `<div style="overflow-x:auto"><table class="kz-table"><tr><th>Meldung</th>${t.zones.map(z => `<th>${esc(z.name || z.input || "neu")}</th>`).join("")}<th>Text (leer = Vorschlag)</th></tr>
+      ${SAY.map(([k, label, text]) => `<tr data-e="${k}"><td>${label}</td>${t.zones.map(z => `<td><input type="checkbox" data-ez="${z.id}" ${ev(k).zones.includes(z.id) ? "checked" : ""} aria-label="${esc(label + ": " + (z.name || z.input || "neu"))}"></td>`).join("")}<td><input data-t maxlength="160" style="width:100%;min-width:16em" value="${esc(ev(k).text)}" placeholder="${esc(text)}" aria-label="Text: ${esc(label)}"></td></tr>`).join("")}</table></div>
+      <p><small>Platzhalter: <code>{name}</code> Fahrzeug, Zusteller oder Müllart, <code>{kategorie}</code> Kategorie des eigenen Eintrags, <code>{zeit}</code> Uhrzeit. Ein Name, der selbst ein Kennzeichen ist, wird durch „Ein eingetragenes Fahrzeug“ ersetzt.</small></p>
+      ${D.config.vehicles.length ? `<h4>Diese Fahrzeuge ansagen</h4><div class="kz-row">${D.config.vehicles.map(v => `<label class="kz-check"><input type="checkbox" data-car="${v.id}" ${t.skip.includes(v.id) ? "" : "checked"}> ${esc(v.name)}</label>`).join("")}</div>` : ""}${save}` : "<p>Trage zuerst oben eine Audiozone ein.</p>"}</div>
+    <div class="kz-card"><h3>Sperrzeiten</h3><div class="kz-form">${check("t-quiet", t.quiet.enabled, "In diesen Zeiten nichts ansagen")}</div>
+      ${t.quiet.times.length ? `<table class="kz-table"><tr><th>Tage</th><th>Von</th><th>Bis</th><th></th></tr>${t.quiet.times.map((q, i) => `<tr data-q="${i}"><td>${DAYS.map((d, n) => `<label class="kz-check" style="display:inline-block;margin-right:8px"><input type="checkbox" data-d="${n}" ${q.days.includes(n) ? "checked" : ""}> ${d}</label>`).join("")}</td><td><input type="time" data-from value="${esc(q.from)}" aria-label="Von"></td><td><input type="time" data-to value="${esc(q.to)}" aria-label="Bis"></td><td><button class="kz-btn small danger" type="button" data-qdel="${i}">Entfernen</button></td></tr>`).join("")}</table>` : "<p>Keine Sperrzeit eingetragen.</p>"}
+      <div class="kz-row"><button class="kz-btn small ghost" id="t-qadd" type="button">Sperrzeit hinzufügen</button></div>
+      <p><small>Geht eine Zeit über Mitternacht, zählt der Tag, an dem sie beginnt: „Fr 22:00 bis 08:00“ endet am Samstag um 8 Uhr. Gleiche Zeit bei „von“ und „bis“ sperrt den ganzen Tag. Mitteilungen aus der Sperrzeit werden nicht nachgeholt, sie stehen im Protokoll. Die Testansage kommt immer.</small></p>${save}</div>`;
+    const change = f => () => { collect(); f(); dirty = true; draw(); };
+    $("t-zadd").onclick = change(() => {
+      const id = Math.max(0, ...t.zones.map(z => z.id)) + 1;
+      t.zones.push({ id, name: "", input: "" });
+      if (id === 1) ["arrived", "left", "delivered", "waste"].forEach(k => { if (!ev(k).zones.length) ev(k).zones = [1]; });
+    });
+    $("t-qadd").onclick = change(() => t.quiet.times.push({ days: [5, 6], from: "21:00", to: "09:00" }));
+    view.querySelectorAll("[data-zdel]").forEach(b => { b.onclick = change(() => t.zones.splice(Number(b.dataset.zdel), 1)); });
+    view.querySelectorAll("[data-qdel]").forEach(b => { b.onclick = change(() => t.quiet.times.splice(Number(b.dataset.qdel), 1)); });
+    view.querySelectorAll("[data-tsave]").forEach(b => { b.onclick = () => busy(b, store); });
+    view.querySelectorAll("[data-ztest]").forEach(b => { b.onclick = () => busy(b, async () => {
+      if (dirty) return toast("Zuerst speichern", true);
+      if (!agreed("tts") && (!(await askSpeech()) || !(await agree("tts")))) return;
+      const r = await api("speech_test", { zone: Number(b.dataset.ztest) });
+      if (r.ok) toast(r.message + ". Hörst du nichts, prüfe in Loxone die Verbindung zum Eingang TTS.");
+    }); });
+  };
+  draw();
+}
+
 // ------------------------------------------------------------------ settings
 const isTruck = o => /m(ü|ue)ll|abfall|entsorg|altpapier|gelber sack|biotonne/i.test(o.category || "");
 const wastePlaces = () => { const p = ((D.state || {}).waste || {}).places || []; return p.length ? p : [{ id: D.config.waste.place, name: D.config.waste.place || "Zuhause" }]; };
@@ -627,13 +737,14 @@ function unlockPlates() {
 function consentTable() {
   const c = D.config, k = c.consent, when = t => t > 1 ? new Date(t * 1000).toLocaleString("de-AT") : "ja";
   const rows = [["Datenschutzerklärung", k.info.ts, `${k.info.user ? `Benutzer ${esc(k.info.user)}` : ""}${k.info.version ? `${k.info.user ? ", " : ""}Version ${esc(k.info.version)}` : ""}${k.info.mail ? ", per E-Mail gesendet" : ""}`, "info"],
-    ["Fremde Kennzeichen speichern", k.unknown, "", "unknown"], ["Kennzeichen bei Paketdiensten und eigenen Einträgen", k.plates, "", "plates"]]
+    ["Fremde Kennzeichen speichern", k.unknown, "", "unknown"], ["Kennzeichen bei Paketdiensten und eigenen Einträgen", k.plates, "", "plates"], ["Sprachausgabe über das Internet", k.tts, "", "tts"]]
     .concat(c.cameras.filter(x => x.hide_skip).map(x => [`Ohne öffentliche Grenze: ${esc(x.name)}`, Number(x.hide_skip), "", "hide", x.id]));
   return `<p>Gespeichert auf diesem LoxBerry, bleibt bei Updates erhalten.</p><table class="kz-table"><tr><th>Hinweis</th><th>Bestätigt</th><th></th><th></th></tr>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1] ? when(r[1]) : "nein"}</td><td>${r[2]}</td><td>${r[1] ? `<button class="kz-btn small ghost" type="button" data-undo="${r[3]}" data-cam="${esc(r[4] || "")}">Zurücknehmen</button>` : ""}</td></tr>`).join("")}</table>`;
 }
 const UNDO = { info: "Datenschutzerklärung zurücknehmen? Das Plugin holt dann keine Kamerabilder mehr und erkennt nichts, bis du sie wieder bestätigst.",
   unknown: "Zurücknehmen? Das Speichern fremder Kennzeichen wird ausgeschaltet, gespeicherte werden aus Liste und Verlauf gelöscht.",
   plates: "Zurücknehmen? Neue Kennzeichen lassen sich dann nicht mehr eintragen. Schon eingetragene bleiben, bis du sie löschst.",
+  tts: "Zurücknehmen? Die Sprachmitteilungen werden ausgeschaltet. Audiozonen und Texte bleiben eingetragen.",
   hide: "Zurücknehmen? Die Übersicht erinnert dich dann wieder an die fehlende öffentliche Grenze." };
 document.addEventListener("click", async e => {
   const b = e.target.closest("[data-undo]");
@@ -893,7 +1004,7 @@ function wFinish() {
 
 // ------------------------------------------------------------------ main
 // ---------------------------------------------------------------- help: one file, chapters with an id
-const CHAPTER = { overview: "overview", wizard: "start", cameras: "cameras", vehicles: "vehicles", journal: "journal", loxone: "loxone", settings: "settings" };
+const CHAPTER = { overview: "overview", wizard: "start", cameras: "cameras", vehicles: "vehicles", journal: "journal", loxone: "loxone", speech: "speech", settings: "settings" };
 async function helpTab() {
   let html = "";
   try { const r = await fetch("hilfe.html?v=" + encodeURIComponent(PLUGIN_VERSION)); if (r.ok) html = await r.text(); } catch (e) { /* message below */ }
@@ -912,7 +1023,7 @@ async function helpTab() {
   $("h-toc").onclick = e => { if (e.target.hash) { e.preventDefault(); history.replaceState(null, "", e.target.hash); jump(); } };
   jump();
 }
-function render() { ({ overview, wizard, cameras: camerasTab, vehicles: vehiclesTab, journal: () => journalTab(), loxone: loxoneTab, settings: settingsTab, help: helpTab }[TAB] || overview)(); }
+function render() { ({ overview, wizard, cameras: camerasTab, vehicles: vehiclesTab, journal: () => journalTab(), loxone: loxoneTab, speech: speechTab, settings: settingsTab, help: helpTab }[TAB] || overview)(); }
 // the privacy information comes before everything else; what was confirmed is kept in the plugin's configuration on the LoxBerry
 function infoGate() {
   if ($("g-sure")) return;                                    // the overview is drawn again every few seconds

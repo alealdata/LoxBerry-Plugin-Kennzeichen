@@ -14,7 +14,7 @@ PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8766
 PIC = sys.argv[3] if len(sys.argv) > 3 else ""
 CFG = {"enabled": True, "mqtt": {"enabled": True, "prefix": "kennzeichen"}, "udp": {"enabled": True, "ms": "1", "port": 7072}, "trigger_key": "abc123",
        "recognition": {"seconds": 12, "interval": 1.0, "threads": 2, "min_hits": 2, "min_conf": 0.85, "tolerant": True}, "hold_seconds": 10, "repeat_minutes": 2,
-       "keep_unknown": False, "courier": {"enabled": True, "lettering": True, "off": [8], "own": [{"no": 21, "name": "Gurkerl", "words": ["gurkerl"], "category": "Zusteller"}, {"no": 24, "name": "Huber", "words": ["Müllabfuhr Huber"], "category": "Müllabfuhr"}]}, "notify": {"enabled": True, "camera": True, "worker": True, "waste": True}, "pictures": {"days": 7}, "journal": {"days": 0}, "consent": {"ask": EMPTY, "info": {"ts": 0 if EMPTY else 1798460000, "info_text": 1, "user": "<b>admin</b>", "version": "0.9.5"}, "plates": 0, "unknown": 0}, "waste": {"enabled": True, "place": "", "hour": 18},
+       "keep_unknown": False, "courier": {"enabled": True, "lettering": True, "off": [8], "own": [{"no": 21, "name": "Gurkerl", "words": ["gurkerl"], "category": "Zusteller"}, {"no": 24, "name": "Huber", "words": ["Müllabfuhr Huber"], "category": "Müllabfuhr"}]}, "notify": {"enabled": True, "camera": True, "worker": True, "waste": True}, "pictures": {"days": 7}, "journal": {"days": 0}, "consent": {"ask": EMPTY, "info": {"ts": 0 if EMPTY else 1798460000, "info_text": 1, "user": "<b>admin</b>", "version": "0.9.5"}, "plates": 0, "unknown": 0, "tts": 0}, "tts": {"enabled": False, "ms": "1", "zones": [], "events": [], "skip": [], "quiet": {"enabled": True, "times": [{"days": [0, 1, 2, 3, 4, 5, 6], "from": "21:00", "to": "07:00"}]}}, "waste": {"enabled": True, "place": "", "hour": 18},
        "cameras": [{"id": "einfahrt", "name": "Einfahrt", "url": "http://192.168.1.20/snap.cgi", "user": "x", "password": "********", "roi": None}],
        "vehicles": [{"id": 1, "name": "Enyaq", "plate": "RI-123AB", "enabled": True}, {"id": 2, "name": "Combo", "plate": "RI-456CD", "enabled": True}]}
 
@@ -114,6 +114,20 @@ class H(BaseHTTPRequestHandler):
             if q["on"]:
                 WRONG[q["k"]] = {"ts": now, "note": q["note"]}
             r = {"ok": True, "wrong": WRONG}
+        elif a == "triggers":
+            r = {"ok": True, "list": [{"group": "Tor, Tür oder Fenster", "name": "garagentor", "topic": "shelly/ble_garagentor/window", "field": "", "value": "1", "kind": "state"}, {"group": "Taste gedrückt", "name": "<b>Enyaq</b>", "topic": "t/button/0/event", "field": "", "value": "single_push", "kind": "event"}]}
+        elif a == "save_onvif":
+            CFG["cameras"][0]["onvif"] = q["on"]
+            r = {"ok": True, "config": CFG}
+        elif a == "onvif_test":
+            r = {"ok": True, "port": 8080, "topics": [{"topic": "tns1:RuleEngine/CellMotionDetector/Motion", "kind": "Bewegung"}, {"topic": "<b>x</b>", "kind": ""}]}
+        elif a == "save_watch":
+            CFG["cameras"][0]["watch"] = q["list"]
+            r = {"ok": True, "config": CFG}
+        elif a == "save_tts":
+            print(json.dumps(q["tts"], ensure_ascii=False), flush=True)
+            CFG["tts"] = q["tts"]
+            r = {"ok": True, "config": CFG}
         elif a == "save_settings":
             print(json.dumps(q["settings"], ensure_ascii=False), flush=True)
             r = {"ok": True, "config": CFG}

@@ -30,12 +30,13 @@ function kz_config() {
         'hold_seconds' => 10, 'repeat_minutes' => 2, 'keep_unknown' => false,
         'courier' => array('enabled' => true, 'lettering' => true, 'off' => array(), 'own' => array(), 'more' => array()),
         'notify' => array('enabled' => true, 'camera' => true, 'worker' => true, 'waste' => true),
-        'pictures' => array('days' => 7), 'journal' => array('days' => 0), 'consent' => array('ask' => false, 'info' => array('ts' => 0), 'plates' => 0, 'unknown' => 0), 'waste' => array('enabled' => true, 'place' => '', 'hour' => 18),
+        'pictures' => array('days' => 7), 'journal' => array('days' => 0), 'consent' => array('ask' => false, 'info' => array('ts' => 0), 'plates' => 0, 'unknown' => 0, 'tts' => 0), 'waste' => array('enabled' => true, 'place' => '', 'hour' => 18),
+        'tts' => array('enabled' => false, 'ms' => '1', 'zones' => array(), 'events' => array(), 'skip' => array(), 'quiet' => array('enabled' => true, 'times' => array(array('days' => array(0, 1, 2, 3, 4, 5, 6), 'from' => '21:00', 'to' => '07:00')))),
         'cameras' => array(), 'vehicles' => array(),
     );
     foreach ($d as $k => $v) {
         if (!isset($cfg[$k])) $cfg[$k] = $v;
-        elseif (in_array($k, array('mqtt', 'udp', 'recognition', 'notify', 'courier', 'pictures', 'journal', 'consent', 'waste'), true)) $cfg[$k] = is_array($cfg[$k]) ? array_merge($v, $cfg[$k]) : $v;
+        elseif (in_array($k, array('mqtt', 'udp', 'recognition', 'notify', 'courier', 'pictures', 'journal', 'consent', 'waste', 'tts'), true)) $cfg[$k] = is_array($cfg[$k]) ? array_merge($v, $cfg[$k]) : $v;
         elseif (is_array($v) && !is_array($cfg[$k])) $cfg[$k] = $v;
     }
     if ($cfg['trigger_key'] === '') {

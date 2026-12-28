@@ -33,13 +33,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import discover  # noqa: E402
 import lettering
 import mailer
+import onvif
 import plates
 import presence
 import proofs
+import speech
 import udp
 import waste
 
-VERSION = "0.9.5"
+VERSION = "0.9.6"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -56,12 +58,15 @@ UNKNOWN_FILE = os.path.join(DATADIR, "unknown.json")
 WRONG_FILE = os.path.join(DATADIR, "wrong.json")              # {entry key: {"ts", "note"}}, written only by the web page
 PICTURE_DIR = os.path.join(DATADIR, "pictures")
 PICTURES_MAX, WRONG_DAYS = 400, 30
+SPOKEN_FILE = os.path.join(DATADIR, "spoken.json")            # last sentence of each text input, also after a restart
 WASTE_FILE = os.path.join(DATADIR, "waste.json")              # which messages have been sent
 UNKNOWN_MAX, UNKNOWN_S = 50, 7 * 86400
 PRESENCE_FILE = os.path.join(DATADIR, "presence.json")
 JOURNAL_MAX = 5000
 COURIER_S = 45                 # how often to look whether the delivery vehicle is still there
 COURIER_MAX_S, VISIT_MAX_S = 1800, 4 * 3600
+DOOR_S, DOOR_RECHECK_S = 40, (60, 150)                     # a garage door moves long before or after the car is in the picture
+GATE_S = 120              # a car that vanishes so soon after the garage door has moved has gone through it
 RECHECK_S = (30, 90, 240)      # look again after somebody moved: did the car stay or leave?
 LOG_FILE = os.path.join(LOGDIR, "kennzeichen.log")
 SETUP_LOG = os.path.join(LOGDIR, "setup.log")
@@ -94,6 +99,7 @@ DEFAULTS = {
     "pictures": {"days": 7},
     "journal": {"days": 0},                                    # 0 = no limit; new installations start with 90 (config/kennzeichen.json)
     "waste": {"enabled": True, "place": "", "hour": 18},
+    "tts": {"enabled": False, "ms": "1", "zones": [], "events": [], "skip": [], "quiet": {"enabled": True, "times": [{"days": [0, 1, 2, 3, 4, 5, 6], "from": "21:00", "to": "07:00"}]}},
     "consent": {"ask": False, "info": {"ts": 0}},              # ask: new installation, no picture is taken before the privacy information is confirmed in the plugin
     "cameras": [],
     "vehicles": [],
@@ -449,12 +455,14 @@ class Camera:
         self.sent, self.full = {}, 0
         self.watcher, self.flash = None, {}                    # headlight flash: process and what the page shows
         self.opened = {}
+        self.gate = 0                                          # last movement of the garage door
         self.near, self.lit = {}, []                           # plates just confirmed {id: ts}, flashes not used yet
 
 
 EVENT_TEXT = {"arrived": "eingetroffen", "left": "weggefahren", "stopped": "ist da (Zusteller)", "delivered": "Zustellung erfolgt",
               "passed": "vorbeigefahren",
               "here": "ist da", "gone": "war da", "by": "vorbeigefahren", "lettering": "Aufschrift gelesen", "flash": "Lichthupe erkannt"}
+EVENT_NAME = dict(EVENT_TEXT, unknown="unbekanntes Fahrzeug", waste="morgen Abholung", waste_done="Müllabfuhr war da")
 
 
 def ocr_ready():
@@ -473,6 +481,9 @@ class Daemon:
         self.wrong, self.wrong_mtime = read_json(WRONG_FILE, {}) or {}, self._mtime(WRONG_FILE)
         self.worker_error, self.warned = "", {}
         self.proofs = proofs.Proofs()
+        self.onvif = {}                                       # camera id: subscription to the alarms of this camera
+        self.watched = {}                                     # last value of the additional triggers
+        self.speak_q, self.spoken, self.speech = queue.Queue(maxsize=20), read_json(SPOKEN_FILE, {}) or {}, {}
 
     def _mtime(self, path=None):
         try:
@@ -513,13 +524,16 @@ class Daemon:
         if want and not self.mqtt:
             self.mqtt = Mqtt(want, self.on_command)
             self.mqtt.on_connect_cb = self.resend
-            self.mqtt.on_value = self.proofs.message
+            self.mqtt.on_value = self.on_value
             self.mqtt.start()
         topics = {p["topic"] for v in self.cfg["vehicles"] for p in v["access"]["proofs"]}
+        watch = {w["topic"] for cam in self.cfg["cameras"] for w in proofs.watches(cam)}
+        self.watched = {k: v for k, v in self.watched.items() if k[0] in watch}
         for t in [t for t in list(self.proofs.last) if t not in topics]:
             self.proofs.last.pop(t, None)
         if self.mqtt:
-            self.mqtt.watch(topics)
+            self.mqtt.watch(topics | watch)
+        self.listen()
         return fresh
 
     def services(self):
@@ -567,6 +581,40 @@ class Daemon:
             c.full = 0
 
     # ---- triggers
+    def listen(self):
+        """alarms of the cameras over ONVIF; a changed address or login starts anew"""
+        go = self.cfg["enabled"] and not self.cfg["consent"]["ask"]
+        want = {c["id"]: c for c in self.cfg["cameras"] if go and c.get("onvif") is True}
+        for i in [i for i, x in self.onvif.items() if i not in want or x.key != onvif.key(want[i])]:
+            self.onvif.pop(i).stop()
+        for i, c in want.items():
+            if i not in self.onvif:
+                self.onvif[i] = onvif.Listener(c, lambda cid, name: self.trigger(cid, "ONVIF (%s)" % name), log)
+                self.onvif[i].start()
+
+    def on_value(self, topic, payload, retained):
+        self.proofs.message(topic, payload, retained)
+        for cam in self.cfg["cameras"]:
+            for w in proofs.watches(cam):
+                if w["topic"] != topic:
+                    continue
+                key = (topic, w["field"], cam["id"])
+                value, old = proofs.value_of(payload, w["field"])[0], self.watched.get(key)
+                if value is None:
+                    continue
+                self.watched[key] = value
+                if retained:
+                    continue                                   # what the broker has kept is the state from before
+                if w["kind"] == "alarm":
+                    hit = str(value).strip() not in ("", "0")
+                else:
+                    hit = proofs.equal(value, w["value"]) if w["kind"] == "event" else old is not None and old != value
+                if hit:
+                    m = proofs.CONTACT.search(topic)
+                    if m and w["kind"] == "state" and not m.group(2).startswith("input") and cam["id"] in self.cams:
+                        self.cams[cam["id"]].gate = time.time()
+                    self.trigger(cam["id"], "Auslöser " + w["name"])
+
     def on_command(self, cid, cmd):
         if cmd == "scan":
             self.trigger(cid, "MQTT")
@@ -632,14 +680,17 @@ class Daemon:
         vote = plates.Vote(self.cfg["vehicles"], r["min_hits"], r["min_conf"], r["tolerant"])
         res = {}
         reported, times, repeat = set(), [], self.cfg["repeat_minutes"] * 60
-        tracks, view, r_min, final, spots = {}, [], r["min_conf"], set(), {}
+        tracks, view, r_min, final, spots, held = {}, [], r["min_conf"], set(), {}, set()
         c.vals["busy"] = 1
         self.publish(c)
-        if source in ("HTTP", "MQTT") and any(v.get("enabled", True) and v["access"]["flash"] for v in self.cfg["vehicles"]):
-            self.watch_flash(c, cam, r["seconds"] + FLASH_S)
+        door = source.startswith("Auslöser ")
+        by_hand, seconds = door or source in ("HTTP", "MQTT"), max(r["seconds"], DOOR_S) if door else r["seconds"]
+        if by_hand and any(v.get("enabled", True) and v["access"]["flash"] for v in self.cfg["vehicles"]):
+            self.watch_flash(c, cam, seconds + FLASH_S)
 
         def on_frame(f):
             times.append(f["ms"])
+            still = self.parked(c, f)                          # before the vote: a misread plate of a parked car is no foreign vehicle
             vote.add(f["plates"])
             if f.get("final"):
                 final.update(plates.normalize(p["text"]) for p in f["plates"])
@@ -656,6 +707,10 @@ class Daemon:
                 t = tracks.setdefault(v["id"], presence.Track(pos, width))
                 t.add(pos, width)
                 t.visible = t.visible or bool(f.get("final"))
+            for vid, (pos, width) in still.items():
+                held.add(vid)
+                t = tracks.setdefault(vid, presence.Track(pos, width))
+                t.visible = t.visible or bool(f.get("final"))
             for vid, h in vote.confirmed_known().items():
                 if vid in reported:
                     continue
@@ -670,14 +725,14 @@ class Daemon:
                     self.report(c, vid, h)
             return False                                  # look on: does the car stay or leave?
         try:
-            res = self.worker.call({"cmd": "scan", "camera": cam, "seconds": r["seconds"], "interval": r["interval"],
+            res = self.worker.call({"cmd": "scan", "camera": cam, "seconds": seconds, "interval": r["interval"],
                                     "threads": r["threads"], "out": picture_file(cid), "vehicles": self.cfg["vehicles"],
                                     "tolerant": r["tolerant"], "whole": r["whole"], "show_unknown": self.cfg["keep_unknown"],
                                     # behind the garage door nothing can be seen: do not search there
                                     "expect": [{"id": i, "pos": p["pos"]} for i, p in c.presence.items()
-                                               if p.get("present") and p.get("pos") and not presence.inside(p["pos"], cam.get("zone"))],
+                                               if p.get("present") and p.get("pos") and not p.get("hidden") and not presence.inside(p["pos"], cam.get("zone"))],
                                     # after a trigger the car may still be on its way, otherwise do not wait
-                                    "wait": r["seconds"] if source in ("HTTP", "MQTT") else 0}, r["seconds"] + 150, on_frame)
+                                    "wait": seconds if by_hand else 0}, seconds + 150, on_frame)
             self.worker_error = ""
             if not res["ok"]:
                 if res.get("kind") == "camera":
@@ -692,7 +747,9 @@ class Daemon:
                     log("WARNING", "%s: %s, keine Bilder gespeichert" % (cid, "Öffentliche Grenze noch nicht festgelegt" if cam.get("hide_ask") else "Blick der Kamera passt nicht zur öffentlichen Grenze"))
                 c.turned = {"why": "ask" if cam.get("hide_ask") else "view", "view": list(view)} if res.get("turned") else None
                 ok = vote.confirmed_known()
-                self.update_presence(c, cam, {i: t for i, t in tracks.items() if i in ok}, view, source)
+                self.update_presence(c, cam, {i: t for i, t in tracks.items() if i in ok or i in held}, view, source, t0)
+                if door:
+                    c.recheck = sorted(c.recheck + [time.time() + s for s in DOOR_RECHECK_S])
         except WorkerError as e:
             self.worker_failed(str(e))
         finally:
@@ -703,6 +760,9 @@ class Daemon:
             text, h = max(unknown.items(), key=lambda kv: (kv[1]["hits"], kv[1]["conf"]))
             road = cam.get("ground") and not any(presence.inside(p, cam["ground"]) for p in spots.get(text, [])[-1:])
             self.report(c, 0, h, "" if road else text)            # no plates from the public road
+            if not road and time.time() - c.said.get("unknown", 0) > 900:
+                c.said["unknown"] = time.time()
+                self.speak("unknown")
         result = "erkannt" if vote.confirmed_known() else "unbekannt" if foreign else "unsicher" if vote.unsure() else "nichts"
         c.last_scan = {"ts": int(t0), "frames": vote.frames, "seconds": round(time.time() - t0, 1), "result": result,
                        "ms": int(sum(times) / len(times)) if times else 0}
@@ -712,6 +772,75 @@ class Daemon:
         if not c.error and not self.worker_error:
             self.look_for_courier(c, res.get("foreign", 0), foreign, final, source, spots)
         self.take_shots(c)                                     # last, so that no message has to wait for it
+
+    def parked(self, c, f):
+        """At night a plate may be overexposed: unreadable, or one or two characters wrong. If it is exactly where an own car is parked,
+        that car is still there. Such a plate is taken out of the picture's list; it never counts as recognised"""
+        (w, h), r, out = f.get("size") or (0, 0), self.cfg["recognition"], {}
+        for p in list(f["plates"]) if w else []:
+            if not p.get("box") or plates.find_vehicle(p["text"], self.cfg["vehicles"], r["tolerant"]) and p["conf"] >= r["min_conf"]:
+                continue
+            x1, y1, x2, y2 = p["box"]
+            pos, width = ((x1 + x2) / 2.0 / w, (y1 + y2) / 2.0 / h), (x2 - x1) / float(w)
+            for v in self.cfg["vehicles"]:
+                s = c.presence.get(v["id"]) or {}
+                if not s.get("present") or s.get("hidden") or not s.get("pos") or presence.moved(s["pos"], pos, min(width, s.get("width") or width)):
+                    continue
+                if p["conf"] < r["min_conf"] or p.get("weakest", 1) < 0.5 or plates.nearly(p["text"], v["plate"]):
+                    out[v["id"]] = (tuple(s["pos"]), s.get("width") or width)
+                    f["plates"].remove(p)
+                    break
+        return out
+
+    # ---- spoken messages
+    def speak(self, event, name="", category="", vid=0, vehicle=False):
+        """only puts it into the queue, nobody has to wait for the Miniserver"""
+        t = self.cfg["tts"]
+        e = speech.clean(t)[1].get(event) if t["enabled"] else None
+        if not e or not e["zones"] or vehicle and vid in t["skip"]:
+            return
+        if speech.is_quiet(t["quiet"]):
+            log("INFO", "Sprachmitteilung unterdrückt (Sperrzeit): %s" % EVENT_NAME[event])
+            return
+        known = [v["plate"] for v in self.cfg["vehicles"]] + [o.get("plate") for k in ("own", "more") for o in self.cfg["courier"][k] if isinstance(o, dict)]
+        try:
+            self.speak_q.put_nowait((time.time(), event, speech.compose(e["text"], event, name, category, known)))
+        except queue.Full:
+            log("WARNING", "Sprachmitteilung verworfen: zu viele auf einmal")
+
+    def speak_loop(self):
+        denied = 0
+        while self.running:
+            try:
+                ts, event, text = self.speak_q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            t, now = self.cfg["tts"], time.time()
+            zones, events = speech.clean(t)
+            if now - ts > speech.OLD_S or not t["enabled"] or now < denied or speech.is_quiet(t["quiet"]):
+                continue                                       # late news is no news
+            error, n = "", 0
+            for z in [z for z in zones if z["id"] in events.get(event, {}).get("zones", [])]:
+                try:
+                    say = speech.differ(text, self.spoken.get(z["input"]))
+                    speech.send(speech.miniserver(read_json(GENERAL_JSON, {}), t["ms"]), z["input"], say)
+                    self.spoken[z["input"]] = say
+                    n += 1
+                except speech.Denied as e:
+                    error, denied = str(e), now + speech.DENIED_S
+                    break
+                except speech.SpeechError as e:
+                    error = str(e)
+            try:
+                write_json(SPOKEN_FILE, self.spoken, 0o600)
+            except OSError as e:
+                log("WARNING", "Sprachmitteilung: Merker nicht speicherbar: %s" % e)
+            self.speech = {"ts": int(now), "text": text, "zones": n, "error": error}
+            log("WARNING" if error else "INFO", "Sprachmitteilung: %s" % (error or "„%s“ an %d Zone(n)" % (text, n)))
+            for _ in range(int(2 * (4 + len(text) / 12.0))):   # let it finish, the next one would cut it off
+                if not self.running:
+                    return
+                time.sleep(0.5)
 
     # ---- headlight flash: the trigger for a gate, if plate or proofs of the vehicle allow it. The test sends nothing
     def watch_flash(self, c, cam, seconds, test=False, mail=False):
@@ -966,16 +1095,19 @@ class Daemon:
         c.said = {k: t for k, t in c.said.items() if now - t < 3600}
         self.publish(c)
 
-    def update_presence(self, c, cam, tracks, view, source):
+    def update_presence(self, c, cam, tracks, view, source, t0=0):
         """decides for every own vehicle: arrived, left or no change"""
         changed, again = False, False
         for v in self.cfg["vehicles"]:
             if not v.get("enabled", True):
                 continue
             old, t = c.presence.get(v["id"]) or {"present": None}, tracks.get(v["id"])
-            event, new = presence.decide(old, t, cam.get("zone"), presence.same_view(old.get("view"), view), cam.get("ground"))
+            event, new = presence.decide(old, t, cam.get("zone"), presence.same_view(old.get("view"), view), cam.get("ground"), c.gate > (t0 or time.time()) - GATE_S, time.time())
             if t and view:
                 new["view"] = list(view)
+            if new.get("hidden") and not old.get("hidden"):
+                changed = True
+                log("INFO", "%s: %s ist in der Garage" % (c.id, v["name"]))
             if event or new.get("present") != old.get("present"):
                 new["since"], changed = int(time.time()), True
             elif t and presence.moved(old.get("pos"), t.last, t.width):
@@ -1023,6 +1155,7 @@ class Daemon:
                 write_json(JOURNAL_FILE, ([ev] + (read_json(JOURNAL_FILE, []) or []))[:JOURNAL_MAX], 0o600)
         except OSError as e:
             log("ERROR", "Protokoll nicht speicherbar: %s" % e)
+        self.speak(ev["event"], ev["vehicle"], ev.get("category", ""), ev["id"], not ev.get("service"))
         if waste.TRUCK.search(str(ev.get("category") or "")):
             self.waste_ts = 0                                  # the main loop does it at once
 
@@ -1105,7 +1238,7 @@ class Daemon:
             if e.get("k") in changed and c and e["id"] in c.presence:
                 here = int((e["event"] == "arrived") != (e["k"] in self.wrong))
                 # without a place: only a new sighting can say that it left
-                c.presence[e["id"]] = dict(c.presence[e["id"]], present=here, pos=None, missing=0, since=e["ts"])
+                c.presence[e["id"]] = dict(c.presence[e["id"]], present=here, pos=None, missing=0, hidden=False, since=e["ts"])
                 c.vals["present_%d" % e["id"]] = here
                 self.save_presence()
         for c in list(self.cams.values()):
@@ -1144,13 +1277,15 @@ class Daemon:
             c.vals.update(waste_today=int(bool(o["today"])), waste_tomorrow=int(bool(o["tomorrow"])), waste_done=int(bool(done)))
             c.texts["waste_text"] = "; ".join(parts) or "-"
         sent = read_json(WASTE_FILE, {}) or {}
-        day, tell = now.date().isoformat(), []
+        day, tell, say = now.date().isoformat(), [], []
         if o["tomorrow"] and now.hour >= w["hour"] and sent.get("reminded") != day:
             sent["reminded"] = day
             tell.append("Morgen wird abgeholt: %s. Bitte hinausstellen." % ", ".join(o["tomorrow"]))
+            say.append(("waste", ", ".join(o["tomorrow"])))
         if done and sent.get("done") != day:
             sent["done"] = day
             tell.append("Müllabfuhr war um %s da (%s). Die Tonne kann herein." % (time.strftime("%H:%M", time.localtime(done)), ", ".join(o["today"])))
+            say.append(("waste_done", ""))
         if tell:
             try:
                 write_json(WASTE_FILE, sent)                   # first, otherwise a full disk would send it every minute
@@ -1160,6 +1295,8 @@ class Daemon:
             for t in tell:
                 log("INFO", t)
                 self.warn("waste", t)
+            for event, name in say:
+                self.speak(event, name)
 
     def report(self, c, vid, hit, text=""):
         v = next((x for x in self.cfg["vehicles"] if x["id"] == vid), None)
@@ -1246,12 +1383,12 @@ class Daemon:
         st = {"ts": int(time.time()), "version": VERSION, "pid": os.getpid(), "started": int(self.started),
               "installed": self.worker.installed(), "lettering": ocr_ready(), "worker_running": self.worker.alive(), "worker_error": self.worker_error,
               "mqtt": {"connected": bool(self.mqtt and self.mqtt.connected), "error": self.mqtt.error if self.mqtt else ""},
-              "udp": {"error": self.udp_error}, "waste": self.waste, "cameras": {},
+              "udp": {"error": self.udp_error}, "speech": dict(self.speech, quiet=speech.is_quiet(self.cfg["tts"]["quiet"])), "waste": self.waste, "cameras": {},
               "proofs": {str(v["id"]): self.proof_state(v) for v in self.cfg["vehicles"] if v["access"]["proofs"]}}
         for c in list(self.cams.values()):
             st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan, "flash": c.flash,
-                                   "picture_ts": picture_time(c.id), "turned": c.turned,
-                                   "presence": {str(i): {"present": p.get("present"), "since": p.get("since", 0)} for i, p in c.presence.items()}}
+                                   "onvif": dict(self.onvif[c.id].state) if c.id in self.onvif else None, "picture_ts": picture_time(c.id), "turned": c.turned,
+                                   "presence": {str(i): {"present": p.get("present"), "since": p.get("since", 0), "hidden": bool(p.get("hidden"))} for i, p in c.presence.items()}}
         write_json(STATE_FILE, st)
 
     def run(self):
@@ -1264,6 +1401,7 @@ class Daemon:
         self.ask_consent()
         self.first_look(self.apply_config())
         threading.Thread(target=self.scan_loop, daemon=True).start()
+        threading.Thread(target=self.speak_loop, daemon=True).start()
         last = 0
         while self.running:
             m = self._mtime()
@@ -1301,6 +1439,8 @@ class Daemon:
                     log("ERROR", "Zustand nicht schreibbar: %s" % e)
             time.sleep(0.2)
         self.worker.stop()
+        for x in self.onvif.values():
+            x.stop()
         for c in self.cams.values():
             if c.watcher:
                 c.watcher.stop()
@@ -1492,6 +1632,23 @@ def main():
             own = {urlsplit(c["url"]).hostname: c["id"] for c in cfg["cameras"]}
             for c in out.get("cameras", []):
                 c["known"] = own.get(c["ip"], "")
+        elif a.action == "onvif-test":
+            cam = next((c for c in cfg["cameras"] if c["id"] == a.camera), None)
+            if not cam:
+                raise ValueError("Kamera nicht gefunden")
+            try:
+                out = onvif.test(cam)
+            except onvif.OnvifError as e:
+                out = {"ok": False, "error": str(e)}
+        elif a.action == "triggers":
+            out = {"ok": True, "list": proofs.trigger_list(*proofs.known())}
+        elif a.action == "speech-test":
+            t = cfg["tts"]
+            z = next((z for z in speech.clean(t)[0] if str(z["id"]) == a.camera), None)
+            if not z:
+                raise ValueError("Audiozone nicht gefunden, zuerst speichern")
+            speech.send(speech.miniserver(read_json(GENERAL_JSON, {}), t["ms"]), z["input"], "Testmeldung der Kennzeichenerkennung um %s." % time.strftime("%H Uhr %M und %S Sekunden"))
+            out = {"ok": True, "message": "An %s gesendet" % z["name"]}
         elif a.action == "proofs":
             out = {"ok": True, "list": proofs.suggest(*proofs.known())}
         elif a.action in ("trigger", "flash-test", "flash-mail"):
@@ -1516,7 +1673,7 @@ def main():
             out = {"ok": True, "known": known, "suggest": udp.suggest(known), "conflicts": udp.conflicts(known, cfg["udp"]["port"], ms_ip)}
         else:
             out = {"ok": False, "error": "Unbekannte Aktion"}
-    except (WorkerError, ValueError, OSError, KeyError) as e:
+    except (WorkerError, speech.SpeechError, ValueError, OSError, KeyError) as e:
         out = {"ok": False, "error": str(e)}
     print(json.dumps(out, ensure_ascii=False))
     return 0

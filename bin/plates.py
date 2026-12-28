@@ -19,6 +19,12 @@ def same(a, b, tolerant=True):
     return a == b or (tolerant and a.translate(LOOKALIKE) == b.translate(LOOKALIKE))
 
 
+def nearly(a, b):
+    """same length and at most two characters read differently"""
+    a, b = normalize(a).translate(LOOKALIKE), normalize(b).translate(LOOKALIKE)
+    return bool(a) and len(a) == len(b) and sum(x != y for x, y in zip(a, b)) <= 2
+
+
 def find_vehicle(text, vehicles, tolerant=True):
     """exact match first; a tolerant match only if it is unambiguous"""
     active = [v for v in vehicles if v.get("enabled", True)]

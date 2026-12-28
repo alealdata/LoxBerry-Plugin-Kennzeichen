@@ -64,6 +64,22 @@
 <p>Schwenkst du die Kamera, passen Garage und Grundstück nicht mehr. Das Plugin sucht dann im ganzen Bild nach deinen Fahrzeugen, ändert die Anwesenheit aber nur mit Beleg. Zeichne die Bereiche nach einer dauerhaften Änderung neu.</p>
 </section>
 
+<section id="h-onvif"><h3>Alarm der Kamera über ONVIF</h3>
+<p>ONVIF ist ein gemeinsamer Standard vieler Kamerahersteller. Das Plugin holt sich darüber die Alarme selbst ab. In der Kamera musst du keine Adresse eintragen.</p>
+<ol><li>In der Kamera ONVIF einschalten.</li><li>Bei <a href="index.php?tab=cameras">Kameras</a> auf „Verbindung testen“ klicken.</li><li>„Alarm über ONVIF verwenden“ einschalten und einmal durch das Bild gehen. Danach steht dort der letzte Alarm.</li></ol>
+<ul><li><b>Was zählt:</b> Bewegung, Person, Fahrzeug, überschrittene Linie, betretener Bereich und der Alarmeingang der Kamera. Geräusche, Tiere, Gesichter und die Türklingel zählen nicht.</li>
+<li><b>Anmeldung abgelehnt?</b> Das Plugin nimmt Benutzer und Passwort der Kamera. Manche Hersteller verlangen einen eigenen ONVIF-Benutzer. Lege ihn dann in der Kamera mit demselben Namen und Passwort an. Nach einer Ablehnung wartet das Plugin 30 Minuten, damit die Kamera den Benutzer nicht sperrt.</li>
+<li><b>Uhrzeit:</b> Den Unterschied zwischen den Uhren von Kamera und LoxBerry gleicht das Plugin aus.</li>
+<li><b>Nicht möglich</b> ist es bei Kameras ohne ONVIF-Ereignisse, das sind oft Akkukameras. Nimm dann einen anderen Auslöser.</li></ul>
+</section>
+
+<section id="h-watch"><h3>Zusätzliche Auslöser</h3>
+<p>Löst die Kamera nicht aus, sieht das Plugin ein Auto nicht. Bei <a href="index.php?tab=cameras">Kameras</a> kannst du deshalb weitere Auslöser wählen, zum Beispiel den Kontakt am Garagentor oder den Taster im Auto. Zur Auswahl steht, was über MQTT ankommt.</p>
+<p>Nach so einem Auslöser läuft die Erkennung mindestens 40 Sekunden und schaut nach 1 und 2,5 Minuten noch einmal nach.</p>
+<p><b>INSTAR-Kameras:</b> Trage in der Kamera unter „Smarthome“ → „MQTT“ den Broker deines LoxBerry ein. Danach steht hier „Alarm der Kamera“ zur Auswahl. So bleiben die drei Plätze im Alarmserver der Kamera frei. Ist dort die Objekterkennung an, muss unter „Alarm“ → „Aktionen“ auch „Fahrzeuge voraussetzen“ an sein, sonst unterdrückt die Kamera Alarme durch Autos.</p>
+<p><b>Nachts</b> überstrahlt das Infrarotlicht mancher Kameras das Kennzeichen. Verringere dann in der Kamera die Stärke des Infrarotlichts oder die Belichtung. Steht ein eigenes Auto unverändert auf seinem Platz, gilt es auch mit unlesbarem Kennzeichen als da.</p>
+</section>
+
 <section id="h-vehicles"><h3>Fahrzeuge</h3>
 <p>Trage jedes eigene Fahrzeug mit Name und Kennzeichen ein. Bindestrich, Leerzeichen und Wappen spielen keine Rolle. Die <b>Nummer</b> links bleibt gleich, sie steht in den Loxone-Werten: <code>present_1</code> gehört zum Fahrzeug Nummer 1.</p>
 <ul><li><b>Aktiv</b> ausschalten statt löschen, wenn ein Fahrzeug nur vorübergehend nicht zählen soll, etwa ein Winterauto.</li>
@@ -116,8 +132,10 @@
 <section id="h-journal"><h3>Kommen &amp; Gehen</h3>
 <p>Das Protokoll zeigt, wer wann gekommen und gefahren ist, mit kleinem Bild. Oben filterst du nach Fahrzeug oder Kategorie und lädst alles als CSV für Excel herunter.</p>
 <ul><li><b>Eingetroffen:</b> Das Kennzeichen taucht auf und bleibt.</li>
-<li><b>Weggefahren:</b> Das Fahrzeug bewegt sich und verschwindet, aber nicht im Garagenbereich.</li>
+<li><b>In der Garage:</b> Fährt ein Auto von der Straße herein und verschwindet, merkt sich das Plugin: Es ist da. Das bleibt so, auch wenn die Kamera es nicht mehr sieht.</li>
+<li><b>Weggefahren:</b> Das Auto fährt aus der Garage oder vom Grundstück zur Straße und verschwindet dort.</li>
 <li><b>Lichthupe erkannt:</b> Die Zeile zeigt, ob Kennzeichen und Nachweise da waren und ob der Auslöser gesendet wurde.</li></ul>
+<p>Die Richtung erkennt das Plugin am besten, wenn du bei der <a href="index.php?tab=cameras">Kamera</a> <b>Grundstück</b> und <b>Garage</b> einzeichnest. Ist der Kontakt am Garagentor als zusätzlicher Auslöser gewählt, hilft auch er: Bewegt sich das Tor und das Auto verschwindet, ist es hinein- oder weggefahren, je nachdem, wo es vorher war.</p>
 <p>Stimmt etwas nicht, klicke auf <b>„Falsch erkannt“</b>. Der Eintrag zählt dann nicht mehr, und die Anwesenheit wird berichtigt. Normale Bilder werden nach der eingestellten Zeit gelöscht (bei Neuinstallation 3 Tage), als falsch markierte nach 30 Tagen.</p>
 </section>
 
@@ -161,6 +179,22 @@
 <tr><td><code>open</code></td><td>Lichthupe mit Freigabe, 3 s</td><td>Garagentor „Auf“</td></tr>
 <tr><td><code>camera_ok</code></td><td>Kamera liefert Bilder</td><td>Störmeldung</td></tr></table>
 <p>Impulse und Erkennungen stehen standardmäßig 10 Sekunden auf 1 (<code>open</code> 3 Sekunden) und gehen dann auf 0.</p>
+</section>
+
+<section id="h-speech"><h3>Sprachmitteilungen</h3>
+<p>Der Audioserver sagt an, wer kommt, wer geht und was zugestellt wurde. Du wählst je Meldung, in welchen Räumen sie zu hören ist.</p>
+<ol><li>In Loxone Config unter „Virtuelle Eingänge“ je Audiozone einen <b>Virtuellen Texteingang</b> anlegen, zum Beispiel „TTS Büro“.</li>
+<li>Ihn mit dem Eingang <b>TTS</b> des Audio Players verbinden und in den Miniserver speichern. Der im LoxBerry eingetragene Miniserver-Benutzer muss ihn bedienen dürfen.</li>
+<li>Im Reiter <a href="index.php?tab=speech">Sprache</a> die Audiozone mit genau diesem Namen eintragen und speichern.</li>
+<li>„Testansage“ anklicken. Danach die Meldungen auswählen und einschalten.</li></ol>
+<table class="kz-table"><tr><th>Wenn …</th><th>dann …</th></tr>
+<tr><td>„kennt den Texteingang nicht“</td><td>Schreibweise vergleichen, Rechte des Benutzers prüfen, Projekt in den Miniserver speichern</td></tr>
+<tr><td>„lehnt die Anmeldung ab“</td><td>Zugang im LoxBerry unter „Miniserver“ prüfen. Das Plugin wartet dann 15 Minuten bis zum nächsten Versuch.</td></tr>
+<tr><td>gesendet, aber nichts zu hören</td><td>Verbindung zum Eingang TTS, Lautstärke (Vtts) und Internet am Audioserver prüfen</td></tr></table>
+<h4>Sperrzeiten</h4>
+<p>Voreingestellt ist täglich 21:00 bis 07:00. Du kannst mehrere Zeiten anlegen, jede mit eigenen Wochentagen. Was in die Sperrzeit fällt, wird nicht nachgeholt.</p>
+<h4>Datenschutz</h4>
+<p>Loxone wandelt den Text im Internet in Sprache um. Deshalb fragt das Plugin vor dem Einschalten nach. Kennzeichen werden nie angesagt.</p>
 </section>
 
 <section id="h-settings"><h3>Einstellungen</h3>

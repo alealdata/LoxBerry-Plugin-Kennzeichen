@@ -5,6 +5,7 @@ A plate that disappears is no proof of a departure: a garage door may hide it. T
 a car last seen inside it stays present. No evidence (camera turned, too dark) never changes anything.
 Positions are fractions of the picture (centre of the plate), so they do not depend on the resolution.
 """
+TURN_S, OUT_S = 180, 300 # one drive in or out; standing in front of the garage after coming out
 VIEW_SAME = 0.6          # correlation of two small pictures above which the camera looks at the same place
 
 
@@ -46,16 +47,52 @@ class Track:
         self.moved = self.moved or moved(self.first, pos, width)
 
 
-def decide(state, track, zone, view_ok, ground=None):
-    """state: {"present": None|0|1, "pos": [x, y], "missing": n} -> ("arrived"|"left"|"", new state)
-    ground: the own property as polygon. A car that stands outside, on the road, is not at home"""
-    new = dict(state)
+def distance(pos, zone):
+    """from a position to the middle of a rectangle"""
+    return ((pos[0] - zone["x"] - zone["w"] / 2.0) ** 2 + ((pos[1] - zone["y"] - zone["h"] / 2.0) * 0.5625) ** 2) ** 0.5
+
+
+def direction(track, zone, ground):
+    """"in" = from the road onto the property or towards the garage, "out" = the other way, "" = cannot be told"""
+    if not track or not track.moved or not ground:
+        return ""
+    a, b = inside(track.first, ground), inside(track.last, ground)
+    if a != b:
+        return "in" if b else "out"
+    if a and isinstance(zone, dict):
+        d = distance(track.first, zone) - distance(track.last, zone)
+        return "in" if d > track.width else "out" if d < -track.width else ""
+    return ""
+
+
+def decide(state, track, zone, view_ok, ground=None, gate=False, now=0):
+    """state: {"present": None|0|1, "pos": [x, y], "missing": n, "hidden": in the garage} -> ("arrived"|"left"|"", new state)
+    ground: the own property as polygon. A car that stands outside, on the road, is not at home.
+    gate: the contact of the garage door has changed during this scan or shortly before.
+    A car that has gone into the garage stays present without being seen until it is seen leaving"""
+    new = {k: v for k, v in state.items() if k not in ("went", "gate")}
     present, zone = state.get("present"), zone or None
+    hidden = bool(present and (state.get("hidden") or inside(state.get("pos"), zone)))
+    fresh = now - state.get("since", 0) < TURN_S              # has only just arrived or left: still the same drive
+
+    def garage(event=""):
+        new.update(present=1, hidden=True, missing=0)
+        return event, new
+
+    def gone(event="left"):
+        new.update(present=0, missing=0)
+        new.pop("hidden", None)
+        new.pop("out", None)
+        return event, new
+
     if track:
         new.update(pos=list(track.last), width=track.width, missing=0)
         started, ended = inside(track.first, zone), inside(track.last, zone)
         if track.visible and (not ground or inside(track.last, ground)) or ended:
             new["present"] = 1
+            new.pop("hidden", None)
+            if state.get("hidden") and not ended:
+                new["out"] = now                               # came out of the garage and stands in front of it
             if present == 0 or present is None and track.moved:
                 return "arrived", new
             # drove in although it counted as present: the departure before was missed
@@ -63,14 +100,29 @@ def decide(state, track, zone, view_ok, ground=None):
                 return "arrived", new
             return "", new
         if track.moved:
-            new["present"] = 0
-            if present == 1 or present is None and (started or not zone) or present == 0 and started:
-                return "left", new
-            return "", new
+            way = direction(track, zone, ground)
+            if way == "in" and not (present == 0 and fresh):
+                return garage("" if present else "arrived")
+            if not way and not started and gate:
+                if present == 0 and not fresh:
+                    return garage("arrived")
+                if present == 1 and not hidden and now - state.get("out", 0) >= OUT_S:
+                    return garage()
+            if present == 0 and not started and not way and not fresh:
+                new["went"] = now                              # the garage door may still close behind it
+            if present == 1 or present is None and (started or not zone or way == "out") or present == 0 and started:
+                return gone()
+            return gone("")
         view_ok, new["missing"] = True, state.get("missing", 0)       # stood still and vanished: somebody may be in front of it
-    if present == 1 and view_ok and new.get("pos") and not inside(new["pos"], zone):
+    elif present == 0 and gate and state.get("went") and now - state["went"] < TURN_S:
+        return garage("arrived")
+    if present == 0 and not track and state.get("went") and now - state["went"] < TURN_S:
+        new["went"] = state["went"]
+    if present == 1 and view_ok and new.get("pos") and not inside(new["pos"], zone) and not new.get("hidden"):
         new["missing"] = state.get("missing", 0) + 1
+        by_gate = (gate or state.get("gate")) and now - state.get("out", 0) >= OUT_S
         if new["missing"] >= 2:                           # two scans in a row: not only hidden behind somebody
-            new.update(present=0, missing=0)
-            return "left", new
+            return garage() if by_gate else gone()
+        if by_gate:
+            new["gate"] = True
     return "", new
