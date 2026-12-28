@@ -22,6 +22,10 @@ Die Erkennung (`bin/worker.py`) läuft als eigener Prozess mit niedriger Priorit
 ## Kommen und Gehen
 Zu jedem eigenen Fahrzeug meldet das Plugin `arrived_N` und `left_N` (Impuls) sowie `present_N` (bleibt stehen) und führt ein Protokoll (Reiter „Kommen & Gehen“, CSV).
 Bei einer Auslösung liest der Dienst zuerst die Stellen, an denen sich etwas bewegt (fahrende Autos), folgt dem Fahrzeug und sieht zum Schluss das ganze Bild an. Die Entscheidung fällt in `bin/presence.py`: aufgetaucht und geblieben = eingetroffen, bewegt und verschwunden = weggefahren. Im markierten Garagenbereich gilt Verschwinden nicht als Wegfahren (Tor). Nach Bewegung folgen Nachkontrollen nach 30, 90 und 240 s.
+**Andere Länder:** Das Lesemodell kennt Kennzeichen aus über 60 Ländern. Mit gezeichneten Schildern aus 23 europäischen Ländern geprüft, nicht mit echten Fahrzeugen.
+
+**Geschwindigkeit:** Mit 3 Prozessorkernen (Einstellungen, ab 4 vorhandenen) werden zwei Bildteile gleichzeitig gelesen, das nächste Kamerabild wird schon währenddessen geholt.
+
 **Motorräder und Mopeds:** Zweizeilige Kennzeichen werden gelesen, auch die roten der Mopeds mit weißer Schrift (als Negativ). Zweiräder haben das Kennzeichen nur hinten, sie werden also nur von hinten erkannt.
 
 **Grundstück:** Je Kamera lässt sich die Grenze als Vieleck einzeichnen. Außerhalb ist Straße: Ein eigenes Auto ist dort nicht zu Hause, fremde Kennzeichen werden von dort nie gespeichert, und das Protokoll nennt den Ort.
@@ -35,7 +39,9 @@ Fährt ein fremdes Fahrzeug durch das Bild, liest das Plugin danach dessen Aufsc
 - Fährt nur vorbei: `passed` (Impuls), `courier_day_N` = 1, also heute schon da, aber nichts dabei. Dafür muss auch das Vorbeifahren eine Erkennung auslösen.
 - `courier` = steht gerade da, `courier_id` = Nummer, `last_delivery` und `courier_today` als Text (MQTT). Der Tagesstand geht um Mitternacht auf 0.
 
-**Eigene Einträge** (Einstellungen): Name, Text auf dem Fahrzeug und/oder Kennzeichen, freie Kategorie (Müllabfuhr, Rauchfangkehrer …). Jeder Eintrag N hat `seen_N` (0/1, 1 solange er da steht) und `courier_day_N` (1 = vorbeigefahren, 2 = war da), dazu `last_visit` als Text. Nur die Kategorie „Zusteller“ löst `delivered` und `passed` aus.
+Die Liste ist erweiterbar: Eingebaute Dienste bekommen weitere Texte oder ein Kennzeichen, fehlende Paketdienste fügst du hinzu (Nummern ab 21).
+
+**Eigene Einträge** (Einstellungen, getrennt von den Paketdiensten): Name, Text auf dem Fahrzeug und/oder Kennzeichen, freie Kategorie (Müllabfuhr, Rauchfangkehrer …). Jeder Eintrag N hat `seen_N` (0/1, 1 solange er da steht) und `courier_day_N` (1 = vorbeigefahren, 2 = war da), dazu `last_visit` als Text. `delivered` und `passed` lösen nur Paketdienste aus.
 
 **Unbekannte Fahrzeuge** (Reiter Fahrzeuge): Beschriftung und, nur wenn eingeschaltet, Kennzeichen der letzten 7 Tage, zum Übernehmen als eigener Eintrag.
 

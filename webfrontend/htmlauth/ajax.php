@@ -134,30 +134,41 @@ case 'save_settings':
 
 case 'save_courier':
     $s = isset($in['courier']) && is_array($in['courier']) ? $in['courier'] : fail('Keine Daten');
-    $own = $used = array();
-    foreach (isset($s['own']) && is_array($s['own']) ? $s['own'] : array() as $o) if (is_array($o)) {
-        $name = str_in($o, 'name', 40);
+    $own = $used = $more = array();
+    $read = function ($o, $name) {                                      // texts and plate of one row
         $words = array_values(array_filter(array_map('trim', explode(',', str_in($o, 'text', 400))), 'strlen'));
         $plate = strtoupper(str_in($o, 'plate', 15));
         $norm = strlen(preg_replace('/[^A-Z0-9]/', '', strtr($plate, array('Ä' => 'A', 'Ö' => 'O', 'Ü' => 'U', 'ä' => 'A', 'ö' => 'O', 'ü' => 'U'))));
+        if ($plate !== '' && ($norm < 4 || $norm > 10)) fail($name . ' – Kennzeichen: 4 bis 10 Buchstaben und Ziffern');
+        if (count($words) > 10) fail($name . ': höchstens 10 Texte');
+        foreach ($words as $w) if (mb_strlen($w) < 3 || mb_strlen($w) > 60 || !preg_match('/[\p{L}\p{N}]{2}/u', $w)) fail('Text „' . $w . '“: 3 bis 60 Zeichen');
+        return array($words, $plate);
+    };
+    foreach (isset($s['more']) && is_array($s['more']) ? $s['more'] : array() as $o) if (is_array($o)) {      // additions to built-in services
+        $no = isset($o['no']) ? (int)$o['no'] : 0;
+        if ($no < 1 || $no > 8) continue;
+        list($words, $plate) = $read($o, 'Paketdienst Nr. ' . $no);
+        if ($words || $plate !== '') $more[] = array('no' => $no, 'words' => $words, 'plate' => $plate);
+    }
+    foreach (isset($s['own']) && is_array($s['own']) ? $s['own'] : array() as $o) if (is_array($o)) {
+        $name = str_in($o, 'name', 40);
+        list($words, $plate) = $read($o, $name);
         if ($name === '' && !$words && $plate === '') continue;
         $cat = str_in($o, 'category', 30);
         if ($cat === '') fail(($name ?: 'Eintrag') . ': Kategorie fehlt, zum Beispiel Müllabfuhr');
-        if ($plate !== '' && ($norm < 4 || $norm > 10)) fail($name . ' – Kennzeichen: 4 bis 10 Buchstaben und Ziffern');
-        if ($name === '') fail('Beschriftung: Name fehlt');
+        if ($name === '') fail('Eintrag ohne Namen');
         if (!$words && $plate === '') $words = array($name);
-        if (count($words) > 10) fail($name . ': höchstens 10 Texte');
-        foreach ($words as $w) if (mb_strlen($w) < 3 || mb_strlen($w) > 60 || !preg_match('/[\p{L}\p{N}]{2}/u', $w)) fail('Text „' . $w . '“: 3 bis 60 Zeichen');
+        if ($cat !== '' && mb_strlen($words ? $words[0] : 'xxx') < 3) fail($name . ': Text auf dem Fahrzeug fehlt');
         $no = isset($o['no']) ? (int)$o['no'] : 0;                       // the number stays the same for Loxone
         if ($no < 21 || $no > 99 || isset($used[$no])) $no = 0;
         if ($no) $used[$no] = true;
         $own[] = array('no' => $no, 'name' => $name, 'words' => $words, 'plate' => $plate, 'category' => $cat);
     }
-    if (count($own) > 30) fail('Höchstens 30 eigene Beschriftungen');
+    if (count($own) > 30) fail('Höchstens 30 eigene Einträge');
     foreach ($own as &$o) if (!$o['no']) { for ($n = 21; isset($used[$n]); $n++); $o['no'] = $n; $used[$n] = true; }
     unset($o);
     $off = array_values(array_filter(array_map('intval', isset($s['off']) && is_array($s['off']) ? $s['off'] : array()), function ($n) { return $n >= 1 && $n <= 8; }));
-    $cfg['courier'] = array('enabled' => !empty($s['enabled']), 'lettering' => !empty($s['lettering']), 'off' => $off, 'own' => $own);
+    $cfg['courier'] = array('enabled' => !empty($s['enabled']), 'lettering' => !empty($s['lettering']), 'off' => $off, 'own' => $own, 'more' => $more);
     save($cfg);
 
 case 'unknown':

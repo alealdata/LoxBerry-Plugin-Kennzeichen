@@ -250,6 +250,74 @@ class BasicLogin(unittest.TestCase):
             s.server_close()
 
 
+class Camera(unittest.TestCase):
+    """the login is asked for only once, and pictures are fetched ahead"""
+
+    def serve(self, scheme, delay=0.0):
+        import hashlib
+        import re
+        log = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+
+            def do_GET(self):
+                a = self.headers.get("Authorization") or ""
+                if scheme == "Basic":
+                    good, ask = a == "Basic Z2FzdDpwdw==", 'Basic realm="ipc"'
+                else:
+                    f = dict(re.findall(r'(\w+)="?([^",]+)"?', a))
+                    md = lambda s: hashlib.md5(s.encode()).hexdigest()  # noqa: E731
+                    nonce = "n%d" % (len(log) // 6)                       # the camera changes it now and then
+                    good = f.get("nonce") == nonce and f.get("response") == md(":".join((md("gast:cam:pw"), nonce, f["nc"], f["cnonce"], "auth", md("GET:" + self.path))))
+                    ask = 'Digest realm="cam", nonce="%s", qop="auth"' % nonce
+                log.append(200 if good else 401)
+                time.sleep(delay if good else 0)
+                self.send_response(log[-1])
+                if not good:
+                    self.send_header("WWW-Authenticate", ask)
+                body = b"%d" % len(log) if good else b""
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close)
+        self.addCleanup(s.shutdown)
+        return {"url": "http://127.0.0.1:%d/snap.cgi?chn=11" % s.server_port, "user": "gast", "password": "pw"}, log
+
+    def test_one_login(self):
+        for scheme, most in (("Basic", 1), ("Digest", 3)):
+            cam, log = self.serve(scheme)
+            c = worker.HttpCamera(cam)
+            for _ in range(8):
+                self.assertTrue(c.fetch())
+            self.assertEqual(log.count(200), 8)
+            self.assertLessEqual(log.count(401), most, scheme)
+            with self.assertRaisesRegex(worker.CameraError, "Passwort"):
+                worker.HttpCamera(dict(cam, password="falsch")).fetch()
+
+    def test_ahead(self):
+        cam, _log = self.serve("Basic", 0.2)
+        c = worker.HttpCamera(cam)
+        c.decode = int
+        a = worker.Ahead(c)
+        try:
+            first = a.grab()
+            time.sleep(0.7)
+            t = time.time()
+            second = a.grab()
+            self.assertLess(time.time() - t, 0.05)                    # was already there
+            self.assertGreater(second, first + 1)                     # the newest, not the next one
+            self.assertGreater(a.grab(), second)                      # never the same twice
+        finally:
+            a.close()
+        bad = worker.Ahead(worker.HttpCamera(dict(cam, password="falsch")))
+        with self.assertRaises(worker.CameraError):
+            bad.grab()
+        bad.close()
+
+
 GARAGE = {"x": .7, "y": 0, "w": .3, "h": .4}
 IN, IN2, OUT, EDGE = (.8, .2), (.9, .3), (.4, .6), (.02, .9)
 
@@ -378,6 +446,12 @@ class Lettering(unittest.TestCase):
         for t, no in ((("Rauchfangkehrer Huber",), 25), (("HUBER", "Rauchfangkehrer"), 25), (("Rauchfangkehrermeister", "Huber GmbH"), 25), (("Rauchfanqkehrar", "Huber"), 25),
                       (("RauchfangkehrerHuber",), 25), (("Kaminkehrer",), 25), (("Rauchfangkehrer", "Maier"), 0), (("Huber",), 0), (("Post", "Huber"), 21), (("Post",), 1)):
             self.assertEqual(f(*t), no, t)
+
+    def test_more_for_built_in(self):
+        s = lettering.service_list({"off": [2], "own": [], "more": [{"no": 1, "words": ["Landzusteller Huber"], "plate": "W-12345X"}, {"no": 2, "words": ["abc"]}]})
+        f = lambda *t: (lettering.find_service(said(*t), s) or (0,))[0]  # noqa: E731
+        self.assertEqual([f("Landzusteller", "Huber"), f("Post"), f("GLS"), f("dhl"), f("abc")], [1, 1, 4, 0, 0])
+        self.assertEqual((s[0][5], s[1][5]), ("W-12345X", ""))
 
     def test_text_for_people(self):
         self.assertEqual(lettering.presentable(said("Elektro Huber", "ELEKTRO HUBER", "RI123AB", "W-12345X", "0664 1234567", "2026-12-28-13:15:24", "N")), ["Elektro Huber"])

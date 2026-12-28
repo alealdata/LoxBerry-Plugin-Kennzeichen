@@ -50,10 +50,12 @@ def near(a, b):
 def service_list(cfg):
     """built-in services that are switched on, then the user's own letterings: [(number, name, words, kind, category, plate)]
     The category is free text (Müllabfuhr, Rauchfangkehrer ...). kind: "courier" for the category Zusteller, otherwise visit"""
-    off = set(cfg.get("off") or [])
-    out = [s + ("courier", COURIER, "") for s in SERVICES if s[0] not in off]
+    def clean(s):
+        return tuple(str(x).lower().strip() for x in s.get("words") or [] if len(str(x).strip()) >= 3)
+    off, more = set(cfg.get("off") or []), {m.get("no"): m for m in cfg.get("more") or []}          # more: the user's additions to built-in ones
+    out = [(no, name, w + clean(more.get(no, {})), "courier", COURIER, str(more.get(no, {}).get("plate") or "")) for no, name, w in SERVICES if no not in off]
     for i, s in enumerate(cfg.get("own") or []):
-        w = tuple(str(x).lower().strip() for x in s.get("words") or [] if len(str(x).strip()) >= 3)
+        w = clean(s)
         if s.get("name") and (w or s.get("plate")):
             cat = str(s.get("category") or COURIER)
             out.append((int(s.get("no") or OWN_FIRST + i), str(s["name"]), w, "courier" if cat.lower() == COURIER.lower() else "visit", cat, str(s.get("plate") or "")))

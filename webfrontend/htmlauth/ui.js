@@ -247,13 +247,13 @@ async function unknownBox(el) {
   if (!r.ok) return;
   const on = D.config.keep_unknown;
   el.innerHTML = `<div class="kz-card"><h3>Unbekannte Fahrzeuge</h3>
-    <p>Kennzeichen und Beschriftung fremder Fahrzeuge der letzten 7 Tage. „Übernehmen“ macht daraus einen eigenen Eintrag mit Kategorie, der in Loxone einen eigenen Wert auslöst.</p>
+    <p>Kennzeichen und Beschriftung fremder Fahrzeuge der letzten 7 Tage. Mit den Knöpfen rechts übernimmst du ein Fahrzeug als eigenen Eintrag mit Kategorie oder als Paketdienst. Beides bekommt in Loxone einen eigenen Wert.</p>
     <label class="kz-check"><input type="checkbox" id="u-on" ${on ? "checked" : ""}> Fremde Kennzeichen speichern</label>
     <p><small>Kennzeichen sind personenbezogene Daten. Ist bei der Kamera dein Grundstück markiert, werden sie nur dort gespeichert, nie auf der Straße. Schalte das nur so lange ein, wie du es zum Übernehmen brauchst. Beim Ausschalten werden sie hier und im Verlauf gelöscht. Beschriftungen stehen auch ohne diesen Schalter hier.</small></p>
-    ${r.rows.length ? `<table class="kz-table"><tr><th>Zuletzt</th><th>Kennzeichen</th><th>Beschriftung</th><th>Gesehen</th><th></th></tr>${r.rows.map((x, i) => `<tr><td>${new Date(x.ts * 1000).toLocaleString("de-AT")}</td><td>${x.plate ? `<code>${esc(x.plate)}</code>` : on ? "nicht gelesen" : "nicht gespeichert"}</td><td>${esc(x.text || "keine")}</td><td>${esc(x.count)}×</td><td><button class="kz-btn small" data-take="${i}">Übernehmen</button></td></tr>`).join("")}</table>
+    ${r.rows.length ? `<table class="kz-table"><tr><th>Zuletzt</th><th>Kennzeichen</th><th>Beschriftung</th><th>Gesehen</th><th></th></tr>${r.rows.map((x, i) => `<tr><td>${new Date(x.ts * 1000).toLocaleString("de-AT")}</td><td>${x.plate ? `<code>${esc(x.plate)}</code>` : on ? "nicht gelesen" : "nicht gespeichert"}</td><td>${esc(x.text || "keine")}</td><td>${esc(x.count)}×</td><td><button class="kz-btn small" data-take="${i}">Eigener Eintrag</button> <button class="kz-btn small ghost" data-take="${i}" data-as="courier">Paketdienst</button></td></tr>`).join("")}</table>
       <div class="kz-row"><button class="kz-btn small danger" id="u-clear">Liste löschen</button></div>` : "<p>Noch kein fremdes Fahrzeug gelesen.</p>"}</div>`;
   $("u-on").onchange = async e => { const a = await api("save_unknown", { on: e.target.checked }); if (a.ok) { D.config = a.config; toast("Gespeichert"); setTimeout(() => unknownBox(el), 1000); } };
-  el.querySelectorAll("[data-take]").forEach(b => { b.onclick = () => { const x = r.rows[b.dataset.take]; sessionStorage.setItem("kz-take", JSON.stringify({ text: x.text, plate: x.plate })); location.href = "index.php?tab=settings"; }; });
+  el.querySelectorAll("[data-take]").forEach(b => { b.onclick = () => { const x = r.rows[b.dataset.take]; sessionStorage.setItem("kz-take", JSON.stringify({ text: x.text, plate: x.plate, courier: b.dataset.as === "courier" })); location.href = "index.php?tab=settings"; }; });
   if ($("u-clear")) $("u-clear").onclick = async () => { if (confirm("Liste der unbekannten Fahrzeuge löschen?") && (await api("unknown_clear")).ok) unknownBox(el); };
 }
 
@@ -261,7 +261,8 @@ async function unknownBox(el) {
 const EVENTS = { arrived: ["eingetroffen", "ok", "war weg"], left: ["weggefahren", "warn", "war da"], stopped: ["Zusteller ist da", "warn", ""], delivered: ["Zustellung erfolgt", "ok", "war da"],
   passed: ["vorbeigefahren, nichts dabei", "grey", ""], here: ["ist da", "warn", ""], gone: ["war da", "ok", "Dauer"], by: ["vorbeigefahren", "grey", ""], lettering: ["Aufschrift gelesen", "grey", ""] };
 const SERVICES = ["Post", "DHL", "DPD", "GLS", "UPS", "Amazon", "FedEx", "Hermes"];
-const services = k => SERVICES.map((n, i) => [i + 1, n, "courier", "Zusteller"]).filter(x => !k.off.includes(x[0])).concat(k.own.map((o, i) => [o.no || 21 + i, o.name, /^zusteller$/i.test(o.category || "Zusteller") ? "courier" : "visit", o.category || "Zusteller"]));
+const isCourier = o => /^zusteller$/i.test(o.category || "Zusteller");
+const services = k => SERVICES.map((n, i) => [i + 1, n, "courier", "Zusteller"]).filter(x => !k.off.includes(x[0])).concat(k.own.map((o, i) => [o.no || 21 + i, o.name, isCourier(o) ? "courier" : "visit", o.category || "Zusteller"]));
 function duration(s) { const m = Math.round(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24); return d ? `${d} T ${h % 24} h` : h ? `${h} h ${m % 60} min` : `${m} min`; }
 async function journalTab(name) {
   const r = await api("journal");
@@ -331,7 +332,7 @@ function settingsTab() {
     ${numf("s-interval", "Abstand der Bilder (s)", r.interval, 0.3, 10, 0.1)}
     ${numf("s-hits", "Nötige Übereinstimmungen", r.min_hits, 1, 10, 1, "So viele Bilder müssen dasselbe Kennzeichen zeigen.")}
     ${numf("s-conf", "Mindestsicherheit (%)", Math.round(r.min_conf * 100), 50, 100, 1)}
-    ${numf("s-threads", "Prozessorkerne", r.threads, 1, 4, 1)}
+    ${numf("s-threads", "Prozessorkerne (ab 3 deutlich schneller)", r.threads, 1, 4, 1)}
     ${numf("s-hold", "Rückmeldung steht an (s)", c.hold_seconds, 1, 600, 1)}
     ${numf("s-repeat", "Dasselbe Fahrzeug erst wieder melden nach (min)", c.repeat_minutes, 0, 1440, 1)}
     ${check("s-tolerant", r.tolerant, "Ähnliche Zeichen gleich behandeln (O/0, I/1, B/8, S/5 …)")}
@@ -339,14 +340,18 @@ function settingsTab() {
     ${check("s-unknown", c.keep_unknown, "Fremde Kennzeichen speichern (Verlauf und Liste der unbekannten Fahrzeuge)")}</div>
     <p><small>Fremde Kennzeichen sind personenbezogene Daten. Ausgeschaltet zeigt der Verlauf nur „unbekannt“. Gelesene fremde Kennzeichen sind dann auch im Bild der letzten Erkennung unkenntlich. Kamerabilder werden nicht aufgezeichnet; nur das letzte Vorschaubild und das Bild der letzten Erkennung bleiben bis zum Neustart im Arbeitsspeicher.</small></p></div>
   <div class="kz-card"><h3>Post und Paketdienste</h3>${(D.state || {}).installed && D.state.lettering === false ? `<div class="kz-alert">Die Texterkennung ist noch nicht geladen. Unten auf „Erkennung installieren“ klicken.</div>` : ""}<div class="kz-form">
-    ${check("k-on", c.courier.enabled, "Zusteller am Text auf dem Fahrzeug erkennen")}${check("k-text", c.courier.lettering, "Aufschriften anderer Fahrzeuge ins Protokoll schreiben (z. B. Firmenname)")}</div>
-    <div class="kz-row">${SERVICES.map((n, i) => check("k-" + (i + 1), !c.courier.off.includes(i + 1), n)).join("")}</div>
-    <h4>Eigene Einträge: Beschriftung oder Kennzeichen</h4>
-    <p>Für alles, was du erkennen willst: Müllabfuhr, Rauchfangkehrer, Handwerker … Die Kategorie wählst du aus oder schreibst eine neue hinein. Alle Wörter müssen auf dem Fahrzeug stehen, egal in welcher Zeile. Mehrere mögliche Texte mit Komma trennen. Es genügt, wenn Text oder Kennzeichen passt. Gelesene Fahrzeuge kannst du bei <a href="index.php?tab=vehicles">Fahrzeuge</a> übernehmen.</p>
-    <table class="kz-table"><thead><tr><th>Nr.</th><th>Name</th><th>Text auf dem Fahrzeug</th><th>Kennzeichen</th><th>Kategorie</th><th></th></tr></thead><tbody id="k-own"></tbody></table><datalist id="k-cats">${[...new Set(["Zusteller", "Müllabfuhr", "Rauchfangkehrer", "Handwerker", "Besuch"].concat(c.courier.own.map(o => o.category || "Zusteller")))].map(n => `<option value="${esc(n)}">`).join("")}</datalist>
-    <div class="kz-row"><button class="kz-btn small ghost" id="k-add">Beschriftung hinzufügen</button></div>
-    <p><small>Die Kategorie „Zusteller“ meldet nach dem Wegfahren „Zustellung erfolgt“, alle anderen melden „war da“. Telefonnummern und Kennzeichen in Aufschriften werden nicht gespeichert.</small></p>
-    <div class="kz-row"><button class="kz-btn" id="k-save">Speichern</button></div></div>
+    ${check("k-on", c.courier.enabled, "Fahrzeuge an Text oder Kennzeichen erkennen (auch die eigenen Einträge unten)")}</div>
+    <p>Meldet nach dem Wegfahren „Zustellung erfolgt“, beim Vorbeifahren „nichts dabei“. Eingebaute Dienste kannst du um weitere Texte oder ein Kennzeichen ergänzen, fehlende fügst du hinzu.</p>
+    <table class="kz-table"><thead><tr><th>Nr.</th><th>Paketdienst</th><th>Text auf dem Fahrzeug</th><th>Kennzeichen</th><th></th></tr></thead><tbody id="k-couriers"></tbody></table><datalist id="k-known">${["Express One", "Gebrüder Weiss", "Gurkerl", "Schenker", "TNT", "Veloce"].map(n => `<option value="${n}">`).join("")}</datalist>
+    <div class="kz-row"><button class="kz-btn small ghost" id="k-addc">Paketdienst hinzufügen</button></div>
+    <div class="kz-row"><button class="kz-btn" data-ksave>Speichern</button></div></div>
+  <div class="kz-card"><h3>Eigene Einträge</h3>
+    <p>Für alle anderen Fahrzeuge: Müllabfuhr, Rauchfangkehrer, Handwerker … Meldet „ist da“ und „war da“, keine Zustellung. Die Kategorie wählst du aus oder schreibst eine neue hinein. Gelesene Fahrzeuge kannst du bei <a href="index.php?tab=vehicles">Fahrzeuge</a> übernehmen.</p>
+    <table class="kz-table"><thead><tr><th>Nr.</th><th>Name</th><th>Text auf dem Fahrzeug</th><th>Kennzeichen</th><th>Kategorie</th><th></th></tr></thead><tbody id="k-own"></tbody></table><datalist id="k-cats">${[...new Set(["Müllabfuhr", "Rauchfangkehrer", "Handwerker", "Besuch"].concat(c.courier.own.filter(o => !isCourier(o)).map(o => o.category)))].map(n => `<option value="${esc(n)}">`).join("")}</datalist>
+    <div class="kz-row"><button class="kz-btn small ghost" id="k-add">Eintrag hinzufügen</button></div>
+    <div class="kz-form">${check("k-text", c.courier.lettering, "Aufschriften unbekannter Fahrzeuge ins Protokoll schreiben (z. B. Firmenname)")}</div>
+    <div class="kz-row"><button class="kz-btn" data-ksave>Speichern</button></div>
+    <p><small>Für beide Listen: Alle Wörter eines Textes müssen auf dem Fahrzeug stehen, egal in welcher Zeile. Mehrere mögliche Texte mit Komma trennen. Es genügt, wenn Text oder Kennzeichen passt. Telefonnummern und Kennzeichen in Aufschriften werden nicht gespeichert.</small></p></div>
   <div class="kz-card"><h3>Benachrichtigungen (LoxBerry)</h3><div class="kz-form">${check("s-n", n.enabled, "Benachrichtigungen senden")}${check("s-ncam", n.camera, "Kamera nicht erreichbar")}${check("s-nwork", n.worker, "Erkennung gestört")}</div>
     <div class="kz-row"><button class="kz-btn" id="s-save">Speichern</button><button class="kz-btn small ghost" id="s-ntest">Testmeldung senden</button></div></div>
   <div class="kz-card"><h3>Erkennung installieren</h3><p>Lädt rund 350 MB aus dem Internet und dauert einige Minuten. Geschieht bei der Installation des Plugins von selbst; hier nur nötig, wenn oben „fehlt“ oder „Fehler“ steht.</p>
@@ -358,29 +363,39 @@ function settingsTab() {
       hold_seconds: v("s-hold"), repeat_minutes: v("s-repeat"), tolerant: on("s-tolerant"), whole: on("s-whole"), keep_unknown: on("s-unknown"), notify_enabled: on("s-n"), notify_camera: on("s-ncam"), notify_worker: on("s-nwork") } });
     if (a.ok) { D.config = a.config; toast("Gespeichert"); }
   };
-  const ownRow = o => {
+  const texts = (o, hint) => `<td><input data-o="text" maxlength="400" style="width:100%" value="${esc((o.words || []).join(", "))}" placeholder="${hint}"></td><td><input data-o="plate" maxlength="15" size="10" value="${esc(o.plate || "")}" placeholder="wenn bekannt"></td>`;
+  const row = (o, courier) => {                             // courier: list of parcel services, otherwise the own entries
     const t = document.createElement("tr");
     t.dataset.no = o.no || 0;
-    t.innerHTML = `<td>${o.no || "neu"}</td><td><input data-o="name" maxlength="40" value="${esc(o.name)}" placeholder="Huber"></td><td><input data-o="text" maxlength="400" style="width:100%" value="${esc(o.words.join(", "))}" placeholder="Rauchfangkehrer Huber"></td><td><input data-o="plate" maxlength="15" size="10" value="${esc(o.plate || "")}" placeholder="wenn bekannt"></td>
-      <td><input data-o="category" list="k-cats" maxlength="30" value="${esc(o.category === undefined ? "Zusteller" : o.category)}" placeholder="Müllabfuhr"></td><td><button class="kz-btn small danger" type="button">Entfernen</button></td>`;
+    t.innerHTML = `<td>${o.no || "neu"}</td><td><input data-o="name" maxlength="40" value="${esc(o.name)}" ${courier ? `list="k-known" placeholder="Gurkerl"` : `placeholder="Huber"`}></td>${texts(o, courier ? "wie der Name" : "Rauchfangkehrer Huber")}
+      ${courier ? "" : `<td><input data-o="category" list="k-cats" maxlength="30" value="${esc(o.category || "")}" placeholder="Müllabfuhr"></td>`}<td><button class="kz-btn small danger" type="button">Entfernen</button></td>`;
     t.querySelector("button").onclick = () => t.remove();
-    $("k-own").append(t);
+    $(courier ? "k-couriers" : "k-own").append(t);
     return t;
   };
-  c.courier.own.forEach((o, i) => ownRow(Object.assign({ no: 21 + i }, o)));
-  $("k-add").onclick = () => ownRow({ name: "", words: [], category: "" }).querySelector("input").focus();
+  const fill = k => {
+    $("k-couriers").innerHTML = SERVICES.map((n, i) => `<tr data-built="${i + 1}"><td>${i + 1}</td><td>${check("k-" + (i + 1), !k.off.includes(i + 1), n)}</td>${texts((k.more || []).find(m => m.no === i + 1) || {}, "weitere Texte")}<td></td></tr>`).join("");
+    $("k-own").innerHTML = "";
+    k.own.forEach((o, i) => row(Object.assign({ no: 21 + i }, o), isCourier(o)));
+  };
+  fill(c.courier);
+  $("k-addc").onclick = () => row({ name: "" }, true).querySelector("input").focus();
+  $("k-add").onclick = () => row({ name: "" }).querySelector("input").focus();
   const take = JSON.parse(sessionStorage.getItem("kz-take") || "null");         // from the journal or the unknown vehicles
   if (take) {
     sessionStorage.removeItem("kz-take");
     const word = (take.text || "").split(",")[0].trim();
-    const t = ownRow({ name: (word || take.plate).slice(0, 40), words: word ? [word.slice(0, 60)] : [], plate: take.plate, category: "" });
+    const t = row({ name: (word || take.plate).slice(0, 40), words: word ? [word.slice(0, 60)] : [], plate: take.plate }, take.courier);
     t.scrollIntoView({ block: "center" });
-    toast("Kategorie eintragen, prüfen und speichern");
+    toast(take.courier ? "Prüfen und speichern" : "Kategorie eintragen, prüfen und speichern");
   }
-  $("k-save").onclick = async () => {
-    const a = await api("save_courier", { courier: { enabled: on("k-on"), lettering: on("k-text"), off: SERVICES.map((n, i) => i + 1).filter(i => !on("k-" + i)), own: [...$("k-own").children].map(t => ({ no: Number(t.dataset.no), name: t.querySelector("[data-o=name]").value, text: t.querySelector("[data-o=text]").value, plate: t.querySelector("[data-o=plate]").value, category: t.querySelector("[data-o=category]").value })) } });
-    if (a.ok) { D.config = a.config; toast("Gespeichert"); $("k-own").innerHTML = ""; a.config.courier.own.forEach(ownRow); }
-  };
+  const get = (t, k) => t.querySelector(`[data-o=${k}]`).value, read = (t, category) => ({ no: Number(t.dataset.no), name: get(t, "name"), text: get(t, "text"), plate: get(t, "plate"), category: category || get(t, "category") });
+  view.querySelectorAll("[data-ksave]").forEach(b => { b.onclick = async () => {              // both lists are saved together
+    const a = await api("save_courier", { courier: { enabled: on("k-on"), lettering: on("k-text"), off: SERVICES.map((n, i) => i + 1).filter(i => !on("k-" + i)),
+      more: [...$("k-couriers").querySelectorAll("[data-built]")].map(t => ({ no: Number(t.dataset.built), text: get(t, "text"), plate: get(t, "plate") })),
+      own: [...$("k-couriers").querySelectorAll("[data-no]")].map(t => read(t, "Zusteller")).concat([...$("k-own").children].map(t => read(t))) } });
+    if (a.ok) { D.config = a.config; toast("Gespeichert"); fill(a.config.courier); }
+  }; });
   $("s-ntest").onclick = async () => { const a = await api("notify_test"); if (a.ok) toast(a.message); };
   const log = async name => { const a = await api("log", { name }); if (a.ok) { const p = $("s-logtxt"); p.textContent = a.log || "(leer)"; p.scrollTop = p.scrollHeight; } };
   $("s-setup").onclick = async () => { const a = await api("setup"); if (a.ok) { $("s-setup").disabled = true; toast("Installation gestartet"); setTimeout(() => log("setup"), 3000); } };

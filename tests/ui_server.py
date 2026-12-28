@@ -92,6 +92,12 @@ class H(BaseHTTPRequestHandler):
         elif a == "save_roi":
             CFG["cameras"][0]["zone" if q.get("what") == "zone" else "roi"] = q["roi"]
             r = {"ok": True, "config": CFG}
+        elif a == "save_courier":
+            k = q["courier"]
+            print(json.dumps(k, ensure_ascii=False), flush=True)
+            split = lambda o: {"no": o["no"] or 40, "name": o.get("name", ""), "words": [w.strip() for w in o["text"].split(",") if w.strip()], "plate": o["plate"], "category": o.get("category", "")}  # noqa: E731
+            CFG["courier"] = {"enabled": k["enabled"], "lettering": k["lettering"], "off": k["off"], "own": [split(o) for o in k["own"]], "more": [split(o) for o in k["more"]]}
+            r = {"ok": True, "config": CFG}
         elif a == "save_ground":
             CFG["cameras"][0]["ground"] = q["points"] or None
             r = {"ok": True, "config": CFG}

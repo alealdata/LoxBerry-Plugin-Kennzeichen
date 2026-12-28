@@ -33,7 +33,7 @@ import plates
 import presence
 import udp
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -72,11 +72,11 @@ DEFAULTS = {
     "mqtt": {"enabled": True, "prefix": "kennzeichen"},
     "udp": {"enabled": False, "ms": "1", "port": 7072},
     "trigger_key": "",
-    "recognition": {"seconds": 12, "interval": 1.0, "threads": 2, "min_hits": 2, "min_conf": 0.85, "tolerant": True, "whole": True},
+    "recognition": {"seconds": 12, "interval": 1.0, "threads": 3, "min_hits": 2, "min_conf": 0.85, "tolerant": True, "whole": True},
     "hold_seconds": 10,
     "repeat_minutes": 2,
     "keep_unknown": False,
-    "courier": {"enabled": True, "lettering": True, "off": [], "own": []},
+    "courier": {"enabled": True, "lettering": True, "off": [], "own": [], "more": []},
     "notify": {"enabled": True, "camera": True, "worker": True},
     "cameras": [],
     "vehicles": [],

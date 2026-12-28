@@ -10,6 +10,7 @@ One JSON request per line on stdin (so that camera passwords never appear in the
 
 ANALYZERS is the place where further recognitions (step 2: objects) are added.
 """
+import base64
 import json
 import os
 import queue
@@ -106,6 +107,39 @@ def mask(text, cam):
     return text
 
 
+class DigestOnce(urllib.request.HTTPDigestAuthHandler):
+    """logs in with the challenge of the previous picture, otherwise every picture would need two requests"""
+    known = None
+
+    def get_authorization(self, req, chal):
+        self.known = chal
+        return super().get_authorization(req, chal)
+
+    def http_request(self, req):
+        if self.known:
+            auth = super().get_authorization(req, self.known)
+            if auth:
+                req.add_unredirected_header(self.auth_header, "Digest " + auth)
+        return req
+    https_request = http_request
+
+
+class BasicOnce(urllib.request.HTTPBasicAuthHandler):
+    """the same for Basic, but only after the camera itself has asked for it, and only for its own address"""
+    asked = False
+
+    def retry_http_basic_auth(self, host, req, realm):
+        self.asked = True
+        return super().retry_http_basic_auth(host, req, realm)
+
+    def http_request(self, req):
+        user, pw = self.passwd.find_user_password(None, req.full_url) if self.asked else (None, None)
+        if pw is not None:
+            req.add_unredirected_header(self.auth_header, "Basic " + base64.b64encode(("%s:%s" % (user, pw)).encode()).decode())
+        return req
+    https_request = http_request
+
+
 class HttpCamera:
     def __init__(self, cam):
         self.url, user, pw = cam["url"], cam.get("user") or "", cam.get("password") or ""
@@ -113,12 +147,13 @@ class HttpCamera:
         if user:
             m = urllib.request.HTTPPasswordMgrWithDefaultRealm()
             m.add_password(None, self.url, user, pw)
-            handlers += [urllib.request.HTTPDigestAuthHandler(m), urllib.request.HTTPBasicAuthHandler(m)]
+            handlers += [DigestOnce(m), BasicOnce(m)]
         self.opener = urllib.request.build_opener(*handlers)
 
     def grab(self):
-        import cv2
-        import numpy as np
+        return self.decode(self.fetch())
+
+    def fetch(self):
         try:
             with self.opener.open(self.url, timeout=8) as r:
                 data = r.read(MAX_PICTURE + 1)
@@ -130,6 +165,11 @@ class HttpCamera:
             raise CameraError("Kamera nicht erreichbar: %s" % getattr(e, "reason", e))
         if len(data) > MAX_PICTURE:
             raise CameraError("Bild der Kamera ist zu groß")
+        return data
+
+    def decode(self, data):
+        import cv2
+        import numpy as np
         img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
         if img is None:
             raise CameraError("Die Kamera-Adresse liefert kein Bild (JPEG erwartet)")
@@ -137,6 +177,45 @@ class HttpCamera:
 
     def close(self):
         pass
+
+
+class Ahead:
+    """fetches the next picture of a HTTP camera while the last one is still being read; grab() gives the newest"""
+
+    def __init__(self, cam):
+        self.cam, self.item, self.end = cam, None, False
+        self.cond = threading.Condition()
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+
+    def _read(self):
+        while not self.end:
+            t = time.time()
+            try:
+                item = (self.cam.fetch(), None)
+            except CameraError as e:
+                item = (None, e)
+            except Exception as e:                            # noqa: BLE001 - the scan must hear of it, not wait for ever
+                item = (None, CameraError("Kamera nicht erreichbar: %s" % type(e).__name__))
+            with self.cond:
+                self.item = item
+                self.cond.notify_all()
+                self.cond.wait_for(lambda: self.end, max(0.0, (0.5 if item[1] else 0.15) - (time.time() - t)))
+
+    def grab(self):
+        with self.cond:
+            if not self.cond.wait_for(lambda: self.item, 20):
+                raise CameraError("Kamera antwortet nicht")
+            (data, error), self.item = self.item, None
+        if error:
+            raise error
+        return self.cam.decode(data)
+
+    def close(self):
+        with self.cond:
+            self.end = True
+            self.cond.notify_all()
+        self.cam.close()
 
 
 class RtspCamera:
@@ -222,8 +301,11 @@ class PlateAnalyzer:
     name = "plates"
 
     def __init__(self, threads=2):
+        from concurrent.futures import ThreadPoolExecutor
         import onnxruntime as ort
         from fast_alpr import ALPR
+        # two parts at a time with two threads each: 1.0 s instead of 1.3 s for a picture on a J4125; that keeps three cores busy
+        self.pool, threads = ThreadPoolExecutor(2) if threads > 2 and (os.cpu_count() or 1) >= 4 else None, min(2, threads)
 
         def opts():
             o = ort.SessionOptions()
@@ -262,8 +344,9 @@ class PlateAnalyzer:
             # one value per character position; the empty positions at the end would only embellish the average
             c = [float(x) for x in c][:len(ocr.text)] if hasattr(c, "__len__") else [float(c)]
             found.append({"text": ocr.text, "conf": round(sum(c) / len(c), 3), "weakest": round(min(c), 3), "box": box, "region": ocr.region or ""})
-        for ox, oy, tw, th in parts:
-            for r in self.alpr.predict(img[oy:oy + th, ox:ox + tw].copy()):
+        read = lambda p: self.alpr.predict(img[p[1]:p[1] + p[3], p[0]:p[0] + p[2]].copy())  # noqa: E731
+        for (ox, oy, _w, _h), plates in zip(parts, (self.pool.map if self.pool and len(parts) > 1 else map)(read, parts)):
+            for r in plates:
                 b = r.detection.bounding_box
                 add(r.ocr, [int(b.x1) + ox, int(b.y1) + oy, int(b.x2) + ox, int(b.y2) + oy])
         for x1, y1, x2, y2 in red_plates(img, parts):
@@ -361,6 +444,7 @@ def cut(img, box):
 
 # what the last scan leaves for "lettering": the biggest views of a foreign moving vehicle, where it was last, the final picture
 LAST = {"views": [], "place": None, "first": None, "final": None}
+START_S = 1.0            # so long only movement counts before the whole picture is searched
 QUIET_S = 4.0            # nothing moved for so long: the scan ends early
 
 
@@ -393,7 +477,10 @@ def scan(req, requests):
     cam, a = req["camera"], analyzer("plates", int(req.get("threads") or 2))
     vehicles, tolerant = req.get("vehicles") or [], bool(req.get("tolerant", True))
     interval, base = float(req.get("interval") or 1), float(req.get("seconds") or 12)
-    src, st = open_camera(cam), {"n": 0, "best": None, "errors": 0, "stop": False}
+    src = open_camera(cam)
+    if isinstance(src, HttpCamera):
+        src = Ahead(src)
+    st = {"n": 0, "best": None, "errors": 0, "stop": False}
     own = lambda p: plate_rules.find_vehicle(p["text"], vehicles, tolerant)  # noqa: E731
     places, seen, begin = {}, set(), time.time()
     end, wait = begin + base, float(req.get("wait", base))
@@ -459,6 +546,9 @@ def scan(req, requests):
                 last_move, moved = t0, moved or last_full > 0 or bool(parts)
             elif last_full and not confirm and t0 - last_move > QUIET_S and (moved or t0 - begin > wait):
                 break                                           # nothing moves any more: no reason to wait for the full time
+            if parts == [] and not last_full and t0 - begin < START_S:
+                pause(0.05)                                     # the car may just be starting; the whole picture would block for a second
+                continue
             if not parts and confirm:                          # the second reading that counts, only where the vehicles stand
                 parts = confirm
             confirm = []
