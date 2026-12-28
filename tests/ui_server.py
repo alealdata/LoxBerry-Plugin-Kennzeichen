@@ -47,7 +47,7 @@ class H(BaseHTTPRequestHandler):
         p = urlparse(self.path)
         if p.path in ("/", "/index.html", "/index.php"):
             tab = parse_qs(p.query).get("tab", ["overview"])[0]
-            return self.send("<!doctype html><meta charset=utf-8><body><link rel=stylesheet href=ui.css><div id=kz-app><div id=kz-status></div><div id=kz-root></div></div><div id=kz-toast></div>"
+            return self.send("<!doctype html><meta charset=utf-8><meta name=viewport content=width=device-width><body><link rel=stylesheet href=ui.css><div id=kz-app><div id=kz-status></div><div id=kz-root></div></div><div id=kz-toast></div>"
                              "<script>window.onerror=function(m,s,l){document.title='JSERR '+m+' @'+l};const TAB=%s;const TRIGGER_BASE='http://lb/plugins/kennzeichen/trigger.php';"
                              "const MINISERVERS={'1':{name:'MS Haus',ip:'192.168.1.5'}};const PLUGIN_VERSION='0.4.0';</script><script src=ui.js></script>" % json.dumps(tab), "text/html; charset=utf-8")
         if p.path == "/ajax.php" and PIC and "ffffffff" not in p.query:
@@ -62,14 +62,14 @@ class H(BaseHTTPRequestHandler):
         q = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         a, now, r = q.get("action"), int(time.time()), {"ok": True, "message": "ok"}
         if a == "get":
-            r = {"ok": True, "config": CFG, "running": True, "stopped_by_user": False, "setup_running": False, "now": now,
+            r = {"ok": True, "config": CFG, "running": True, "stopped_by_user": False, "setup_running": False, "now": now, "mail": True,
                  "state": {"ts": now, "installed": True, "worker_error": "", "mqtt": {"connected": True}, "udp": {}, "waste": {"places": [{"id": "", "name": "Zuhause"}, {"id": "arbeit", "name": "<b>Arbeit</b>"}], "today": ["Altpapier"], "tomorrow": ["Restabfall"], "next": "2027-01-21", "next_names": ["Restabfall"], "done": now - 3600}, "cameras": {"einfahrt": {
                      "values": {"known": 1, "busy": 0, "courier": 1, "courier_day_1": 2, "courier_day_3": 1, "courier_day_24": 2}, "texts": {"vehicle": "Enyaq", "courier_name": "GLS"}, "error": "", "presence": {"1": {"present": 1, "since": now - 700}, "2": {"present": 0, "since": now - 90000}}, "picture_ts": 0 if EMPTY else 1798458000, "last_scan": {"ts": now - 8, "frames": 2, "seconds": 2.9, "ms": 410, "result": "erkannt"}}}},
                  "events": [{"ts": now - 8, "camera": "einfahrt", "vehicle": "Enyaq", "conf": 99}, {"ts": now - 900, "camera": "einfahrt", "vehicle": "unbekannt", "conf": 93}]}
             r["state"]["proofs"] = {"1": [{"name": p["name"], "ok": p["kind"] == "state", "why": "" if p["kind"] == "state" else "nicht gedrückt"} for p in CFG["vehicles"][0].get("access", {}).get("proofs", [])]} if CFG["vehicles"] else {}
             if FL["ts"]:
                 age = now - FL["ts"]
-                r["state"]["cameras"]["einfahrt"]["flash"] = {"running": age < 5, "ready": age > 1, "test": True, "ts": FL["ts"], "hits": [{"ts": now, "n": 2, "grey": False}] if age > 2 else [], "fps": 14.8, "error": ""}
+                r["state"]["cameras"]["einfahrt"]["flash"] = {"running": age < 5, "ready": age > 1, "test": True, "ts": FL["ts"], "hits": [{"ts": now, "n": 2, "grey": False}] if age > 2 else [], "fps": 14.8, "error": "", **({"mail": "wait" if age < 7 else "sent"} if FL.get("mail") else {})}
             if EMPTY:
                 r["events"] = []
                 s = r["state"]["cameras"]["einfahrt"]
@@ -107,7 +107,8 @@ class H(BaseHTTPRequestHandler):
             next(v for v in CFG["vehicles"] if v["id"] == q["id"])["access"] = {k: q[k] for k in ("flash", "output", "mode", "proofs")}
             r = {"ok": True, "config": CFG}
         elif a == "flash_test":
-            FL.update(ts=now)
+            print(json.dumps(q), flush=True)
+            FL.update(ts=now, mail=q.get("mail"))
         elif a == "journal_wrong":
             WRONG.pop(q["k"], None)
             if q["on"]:

@@ -31,13 +31,14 @@ from xml.sax.saxutils import quoteattr
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import discover  # noqa: E402
 import lettering
+import mailer
 import plates
 import presence
 import proofs
 import udp
 import waste
 
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -573,7 +574,7 @@ class Daemon:
         except OSError:
             return
         for n in names:
-            m = re.match(r"^(?:scan|flash)\.([a-z0-9_]{1,20})$", n)
+            m = re.match(r"^(?:scan|flash|flashmail)\.([a-z0-9_]{1,20})$", n)
             path = os.path.join(QUEUE_DIR, n)
             try:
                 age = time.time() - os.path.getmtime(path)
@@ -581,8 +582,8 @@ class Daemon:
             except OSError:
                 continue
             if m and age < 20:                            # nothing from the time before a restart
-                if n.startswith("flash."):
-                    self.flash_test(m.group(1))
+                if n.startswith("flash"):
+                    self.flash_test(m.group(1), n.startswith("flashmail."))
                 else:
                     self.trigger(m.group(1), "HTTP")
 
@@ -691,28 +692,36 @@ class Daemon:
         self.take_shots(c)                                     # last, so that no message has to wait for it
 
     # ---- headlight flash: the trigger for a gate, if plate or proofs of the vehicle allow it. The test sends nothing
-    def watch_flash(self, c, cam, seconds, test=False):
+    def watch_flash(self, c, cam, seconds, test=False, mail=False):
         if c.watcher and c.watcher.alive():
             if not test:
                 return
             c.watcher.stop()
         url = video_url(cam)
         c.flash = {"running": bool(url), "test": test, "ts": int(time.time()), "hits": [], "fps": 0, "error": "" if url else "Adresse des Videostroms fehlt"}
+        if mail:
+            c.flash["mail"] = "wait"
         if not url or not self.worker.installed():
             c.flash.update(running=False, error=c.flash["error"] or "Erkennung ist nicht installiert")
             log("WARNING", "%s: Lichthupe: %s" % (c.id, c.flash["error"]))
+            self.start_mail(c, c.flash)
             return
+        try:
+            os.remove(os.path.join(RAMDIR, "flash_%s.jpg" % c.id))      # an old picture must not go with a new result
+        except OSError:
+            pass
         me = c.flash                                           # a late answer of an earlier process must not change this one
         try:
             c.watcher = Watcher(dict(cam, url=url), seconds, os.path.join(RAMDIR, "flash_%s.jpg" % c.id), lambda m: self.flash_event(c, me, m))
         except OSError as e:
             c.flash.update(running=False, error=str(e))
+            self.start_mail(c, me)
 
-    def flash_test(self, cid):
+    def flash_test(self, cid, mail=False):
         cam, c = next((x for x in self.cfg["cameras"] if x["id"] == cid), None), self.cams.get(cid)
         if cam and c:
             log("INFO", "%s: Lichthupen-Test gestartet" % cid)
-            self.watch_flash(c, cam, FLASH_TEST_S, True)
+            self.watch_flash(c, cam, FLASH_TEST_S, True, mail)
 
     def flash_event(self, c, me, m):
         if me is not c.flash:
@@ -725,12 +734,53 @@ class Daemon:
                 log("WARNING", "%s: Lichthupe: %s" % (c.id, me["error"]))
             elif not me["hits"]:
                 log("INFO", "%s: keine Lichthupe gesehen (%s Bilder/s)" % (c.id, me["fps"]))
+            self.start_mail(c, me)
         elif m["type"] == "flash":
             me["hits"] = me["hits"][-9:] + [{"ts": int(m["ts"]), "n": m["n"], "grey": m["grey"]}]
             log("INFO", "%s: Lichthupe: %d-mal aufgeblendet (Stelle %s, %d heller%s)" % (c.id, m["n"], m["pos"], m["rise"], ", Graubild" if m["grey"] else ""))
             with self.lock:
                 c.lit = c.lit[-4:] + [m]
             self.match_flash(c)
+
+    # ---- result of the test by e-mail, only if the user has ticked it for this test
+    def start_mail(self, c, me):
+        if me.get("mail") == "wait":
+            threading.Thread(target=self.send_mail, args=(c, me), daemon=True).start()
+
+    def send_mail(self, c, me):
+        try:
+            picture, source, out = None, os.path.join(RAMDIR, "flash_%s.jpg" % c.id), os.path.join(RAMDIR, "mail_%s.jpg" % c.id)
+            if os.path.exists(source):
+                try:                                           # foreign plates become unreadable before it leaves the house
+                    if self.worker.call({"cmd": "shot", "file": source, "out": out, "vehicles": self.cfg["vehicles"], "tolerant": self.cfg["recognition"]["tolerant"],
+                                         "threads": self.cfg["recognition"]["threads"]}, 60).get("ok"):
+                        with open(out, "rb") as f:
+                            picture = f.read()
+                        os.remove(out)
+                except (WorkerError, OSError) as e:
+                    log("WARNING", "%s: E-Mail ohne Bild: %s" % (c.id, e))
+            error = mailer.send(LBHOME, *self.mail_text(c, me), picture=picture)
+        except Exception as e:  # noqa: BLE001 - the page waits for an answer
+            error = "E-Mail nicht möglich (%s)" % type(e).__name__
+        me["mail"], me["mail_error"] = "error" if error else "sent", error
+        log("WARNING" if error else "INFO", "%s: %s" % (c.id, error or "Ergebnis des Lichthupen-Tests per E-Mail gesendet"))
+
+    def mail_text(self, c, me):
+        cam = next((x.get("name") or x["id"] for x in self.cfg["cameras"] if x["id"] == c.id), c.id)
+        clock = lambda ts: time.strftime("%H:%M:%S", time.localtime(ts))  # noqa: E731
+        hits, slow = me["hits"], not me["error"] and me["fps"] < 8
+        subject = "Lichthupen-Test: %s" % ("nicht möglich" if me["error"] else "erkannt" if hits else "nicht erkannt")
+        lines = ["Lichthupen-Test vom %s, Kamera %s" % (time.strftime("%d.%m.%Y %H:%M", time.localtime(me["ts"])), cam), ""]
+        if me["error"]:
+            lines.append("Der Test war nicht möglich: %s" % me["error"])
+        else:
+            lines += ["%s  %d-mal aufgeblendet%s" % (clock(h["ts"]), h["n"], " (graues Nachtbild)" if h["grey"] else "") for h in hits] or ["Es wurde keine Lichthupe erkannt."]
+            lines += ["", "Videostrom: %s Bilder je Sekunde%s" % (str(me["fps"]).replace(".", ","), " – zu wenige, bitte in der Kamera mindestens 10 einstellen" if slow else "")]
+        cars = [v for v in self.cfg["vehicles"] if v.get("enabled", True) and v["access"]["flash"]]
+        if cars:
+            lines += ["", "Nachweise am Ende des Tests:"]
+            lines += ["  %s: %s" % (v["name"], ", ".join("%s %s" % (p["name"], "ja" if p["ok"] else "nein (%s)" % p["why"]) for p in self.proof_state(v)) or "keiner gewählt") for v in cars]
+        return subject, "\n".join(lines + ["", "Das war nur ein Test, das Tor wurde nicht angesteuert.", "Gesendet vom LoxBerry-Plugin Kennzeichenerkennung.", ""])
 
     def plate_seen(self, c, vid):
         v = next((x for x in self.cfg["vehicles"] if x["id"] == vid), None)
@@ -1394,11 +1444,11 @@ def main():
                 c["known"] = own.get(c["ip"], "")
         elif a.action == "proofs":
             out = {"ok": True, "list": proofs.suggest(*proofs.known())}
-        elif a.action in ("trigger", "flash-test"):
+        elif a.action in ("trigger", "flash-test", "flash-mail"):
             if not re.match(r"^[a-z0-9_]{1,20}$", a.camera):
                 raise ValueError("Kamera fehlt")
             os.makedirs(QUEUE_DIR, exist_ok=True)
-            open(os.path.join(QUEUE_DIR, ("scan." if a.action == "trigger" else "flash.") + a.camera), "w").close()
+            open(os.path.join(QUEUE_DIR, {"trigger": "scan.", "flash-test": "flash.", "flash-mail": "flashmail."}[a.action] + a.camera), "w").close()
             out = {"ok": True}
         elif a.action == "notify-test":
             notify("Testmeldung der Kennzeichenerkennung")

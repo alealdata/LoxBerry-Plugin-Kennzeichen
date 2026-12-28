@@ -651,10 +651,13 @@ def shot(req, _requests):
     parts, own, other = tiles(w, h, 640), [], []
     for p in a.analyze(img, None, parts):
         (own if plate_rules.find_vehicle(p["text"], req.get("vehicles") or [], bool(req.get("tolerant", True))) else other).append(p["box"])
-    for x, y, tw, th in parts:
-        for d in a.alpr.detector.predict(img[y:y + th, x:x + tw].copy()):
-            b = d.bounding_box
-            other.append([int(b.x1) + x, int(b.y1) + y, int(b.x2) + x, int(b.y2) + y])
+    for width in [w] + [v for v in (1280, 960, 640) if v < w]:      # in one size alone a plate is sometimes missed
+        f = w / float(width)
+        small = img if width == w else cv2.resize(img, (width, int(round(h / f))), interpolation=cv2.INTER_AREA)
+        for x, y, tw, th in tiles(width, small.shape[0], 640):
+            for d in a.alpr.detector.predict(small[y:y + th, x:x + tw].copy()):
+                b = d.bounding_box
+                other.append([int((b.x1 + x) * f), int((b.y1 + y) * f), int((b.x2 + x) * f), int((b.y2 + y) * f)])
     for x1, y1, x2, y2 in other:
         if all(iou((x1, y1, x2, y2), o) < 0.3 for o in own):
             part = img[max(0, y1 - 4):y2 + 4, max(0, x1 - 4):x2 + 4]

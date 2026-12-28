@@ -1,0 +1,184 @@
+<section id="h-start"><h3>Was das Plugin macht</h3>
+<p>Das Plugin holt Bilder von deiner Kamera, liest darauf Kennzeichen und Aufschriften und meldet das Ergebnis an Loxone. Die Auswertung läuft vollständig auf dem LoxBerry, kein Bild geht dafür ins Internet.</p>
+<table class="kz-table"><tr><th>Es erkennt</th><th>Das hast du davon</th></tr>
+<tr><td>Deine Fahrzeuge am Kennzeichen</td><td>Eingetroffen, weggefahren, gerade da</td></tr>
+<tr><td>Post und Paketdienste an der Aufschrift</td><td>Zustellung erfolgt oder nur vorbeigefahren</td></tr>
+<tr><td>Eigene Einträge, z. B. Müllabfuhr oder Rauchfangkehrer</td><td>Ist da, war da, vorbeigefahren</td></tr>
+<tr><td>Lichthupe deiner Fahrzeuge (Prerelease)</td><td>Auslöser für das Garagentor, zusammen mit einem Nachweis</td></tr></table>
+<h4>In fünf Schritten fertig</h4>
+<ol><li>Öffne den Reiter <a href="index.php?tab=wizard">Assistent</a>. Er führt durch alles und speichert jeden Schritt sofort.</li>
+<li>Suche die Kamera und trage Benutzer und Passwort ein. Am besten legst du in der Kamera einen eigenen Benutzer an, der nur Bilder ansehen darf.</li>
+<li>Markiere im Testbild, wo Kennzeichen zu sehen sind.</li>
+<li>Trage deine Fahrzeuge mit Name und Kennzeichen ein.</li>
+<li>Verbinde das Plugin mit Loxone: Ein Bewegungsmelder startet die Erkennung, die Werte kommen per UDP oder MQTT zurück.</li></ol>
+<h4>So läuft eine Erkennung ab</h4>
+<ol><li>Etwas löst aus: Bewegungsmelder, Kameraalarm oder der Knopf „Jetzt erkennen“.</li>
+<li>Das Plugin liest einige Sekunden lang Bilder (Standard 12 s) und verfolgt, was sich bewegt.</li>
+<li>Zeigen genug Bilder dasselbe Kennzeichen, meldet es das Fahrzeug.</li>
+<li>Hat sich ein eigenes Fahrzeug bewegt, sieht es nach 30, 90 und 240 Sekunden noch einmal nach, ob es geblieben ist.</li></ol>
+<p>Ohne Auslösung läuft keine Erkennung. Nur beim Start des Dienstes sieht das Plugin einmal von selbst nach, wer da ist.</p>
+</section>
+
+<section id="h-overview"><h3>Übersicht</h3>
+<p>Die Kacheln ganz oben zeigen auf jeder Seite, ob alles läuft:</p>
+<table class="kz-table"><tr><th>Kachel</th><th>Bedeutung</th><th>Wenn sie rot ist</th></tr>
+<tr><td>Dienst</td><td>Das Programm im Hintergrund</td><td>„Dienst neu starten“ anklicken</td></tr>
+<tr><td>Erkennung</td><td>Die Bibliotheken, die Kennzeichen lesen</td><td>Einstellungen → „Erkennung installieren“</td></tr>
+<tr><td>MQTT</td><td>Verbindung zum MQTT-Server des LoxBerry</td><td>MQTT im LoxBerry prüfen oder unter Loxone ausschalten</td></tr>
+<tr><td>UDP</td><td>Senden an den Miniserver</td><td>Miniserver und Port unter Loxone prüfen</td></tr></table>
+<p>Darunter siehst du je Kamera das Bild der letzten Erkennung, wer gerade da ist und welche Zusteller heute schon da waren. „Jetzt erkennen“ startet sofort eine Erkennung.</p>
+</section>
+
+<section id="h-cameras"><h3>Kameras</h3>
+<h4>Kamera suchen und eintragen</h4>
+<p>„Kameras suchen“ durchsucht nur das eigene Netz, meldet sich nirgends an und probiert keine Passwörter aus. Wird deine Kamera nicht gefunden, trage die Adresse von Hand ein:</p>
+<table class="kz-table"><tr><th>Art</th><th>Beispiel</th><th>Hinweis</th></tr>
+<tr><td>Einzelbild</td><td><code>http://192.168.1.20/snap.cgi?chn=11</code></td><td>Braucht auf dem LoxBerry am wenigsten Rechenzeit</td></tr>
+<tr><td>Videostrom</td><td><code>rtsp://192.168.1.20:554/livestream/11</code></td><td>Wenn die Kamera keine Einzelbilder liefert</td></tr></table>
+<p>Die Beispiele gelten für INSTAR 2K+. Bei anderen Herstellern steht der Teil hinter der IP-Adresse in deren Anleitung. Bei eufy schaltest du in der App „NAS (RTSP)“ ein, dort steht auch die Adresse.</p>
+<p>Die <b>Kennung</b> (z. B. <code>einfahrt</code>) ist Teil der Loxone-Befehle. Ändere sie später nur, wenn du auch die Befehle in Loxone anpasst.</p>
+<h4>Gute Bilder</h4>
+<ul><li>Das Kennzeichen muss im Bild mindestens <b>60 Punkte breit</b> sein, sicher klappt es ab etwa 80. „Bild holen und erkennen“ zeigt die Breite an.</li>
+<li>Zoome optisch auf die Einfahrt. Ein kleiner, scharfer Ausschnitt ist besser als ein weites Bild.</li>
+<li>Je flacher und gerader der Blick auf das Kennzeichen, desto besser.</li>
+<li>Nachts überstrahlt das Infrarotlicht oft das Kennzeichen. Verkürze dann die Belichtung oder schalte Licht ein.</li></ul>
+<h4>Die drei Bereiche</h4>
+<table class="kz-table"><tr><th>Bereich</th><th>Wozu</th><th>So zeichnest du ihn</th></tr>
+<tr><td><b>Suchbereich</b> (grün)</td><td>Hier wird zuerst gesucht. Je kleiner, desto schneller.</td><td>Rechteck ziehen</td></tr>
+<tr><td><b>Garage</b> (blau)</td><td>Verschwindet ein Fahrzeug hier, gilt es weiter als da. Das Tor kann es ja verdecken.</td><td>Rechteck ziehen, samt der Einfahrt davor</td></tr>
+<tr><td><b>Grundstück</b> (gelb)</td><td>Alles außerhalb gilt als Straße: Dort ist kein Auto zu Hause, und fremde Kennzeichen werden dort nie gespeichert.</td><td>Ecken anklicken, dann „Fertig“</td></tr></table>
+<p>Schwenkst du die Kamera, passen Garage und Grundstück nicht mehr. Das Plugin sucht dann im ganzen Bild nach deinen Fahrzeugen, ändert die Anwesenheit aber nur mit Beleg. Zeichne die Bereiche nach einer dauerhaften Änderung neu.</p>
+</section>
+
+<section id="h-vehicles"><h3>Fahrzeuge</h3>
+<p>Trage jedes eigene Fahrzeug mit Name und Kennzeichen ein. Bindestrich, Leerzeichen und Wappen spielen keine Rolle. Die <b>Nummer</b> links bleibt gleich, sie steht in den Loxone-Werten: <code>present_1</code> gehört zum Fahrzeug Nummer 1.</p>
+<ul><li><b>Aktiv</b> ausschalten statt löschen, wenn ein Fahrzeug nur vorübergehend nicht zählen soll, etwa ein Winterauto.</li>
+<li><b>Motorräder und Mopeds</b> haben nur hinten ein Kennzeichen und werden nur von hinten erkannt.</li>
+<li><b>Andere Länder:</b> Das Lesemodell kennt Kennzeichen aus über 60 Ländern.</li></ul>
+<h4>Unbekannte Fahrzeuge</h4>
+<p>Hier stehen Aufschriften fremder Fahrzeuge der letzten 7 Tage. Mit den Knöpfen rechts übernimmst du ein Fahrzeug als eigenen Eintrag oder als Paketdienst. Kennzeichen erscheinen nur, wenn du „Fremde Kennzeichen speichern“ einschaltest. Lass das nur so lange an, wie du es brauchst, denn es sind personenbezogene Daten.</p>
+</section>
+
+<section id="h-flash"><h3>Garagentor mit der Lichthupe <span class="kz-badge warn">Prerelease</span></h3>
+<p>Zwei Dinge gehören zusammen: <b>Wer ist da?</b> Das klären Kennzeichen und Nachweise. <b>Soll das Tor aufgehen?</b> Das sagst du mit der Lichthupe. Erst wenn beides passt, geht der Auslöser an Loxone.</p>
+<h4>Einrichten</h4>
+<ol><li>Reiter <a href="index.php?tab=vehicles">Fahrzeuge</a>, Karte „Garagentor mit der Lichthupe“: beim Fahrzeug auf <b>„Einrichten“</b> klicken.</li>
+<li>Unter „Freigabe durch“ wählen, was nötig ist (Tabelle unten).</li>
+<li>Unter „Nachweis hinzufügen“ den Taster oder eine andere Anwesenheit wählen. Die Liste zeigt, was der LoxBerry über MQTT kennt. „Jetzt“ zeigt, ob der Nachweis gerade da ist.</li>
+<li>Speichern und den <b>Lichthupen-Test</b> machen.</li>
+<li>Erst wenn der Test bei Tag und bei Nacht klappt: „Auslöser fürs Tor an Loxone senden“ einschalten.</li></ol>
+<h4>Freigabe</h4>
+<table class="kz-table"><tr><th>Freigabe durch</th><th>Bedeutung</th><th>Sicherheit</th></tr>
+<tr><td>Kennzeichen und alle Nachweise</td><td>Kennzeichen gelesen, dazu ist jeder gewählte Nachweis da</td><td><span class="kz-badge ok">am sichersten</span></td></tr>
+<tr><td>Kennzeichen und einer der Nachweise</td><td>Kennzeichen gelesen, dazu ist mindestens ein Nachweis da</td><td><span class="kz-badge ok">empfohlen</span></td></tr>
+<tr><td>Einer der Nachweise, auch ohne Kennzeichen</td><td>Hilft bei Nacht oder Schmutz. Ohne Kennzeichen zählt ein Nachweis nur in den 5 Minuten, nachdem er dazugekommen ist.</td><td><span class="kz-badge warn">mittel</span></td></tr>
+<tr><td>Kennzeichen allein oder einer der Nachweise</td><td>Das Kennzeichen genügt</td><td><span class="kz-badge bad">unsicher</span></td></tr></table>
+<h4>Nachweise</h4>
+<ul><li><b>Taster oder Anhänger im Auto</b> (z. B. Shelly BLU): am besten. Gib jedem Fahrzeug seinen eigenen.</li>
+<li><b>Tastendruck:</b> gilt 60 Sekunden.</li>
+<li><b>iPhone, Person oder Standort laut Hersteller:</b> melden oft erst spät. Das iPhone ist auch da, wenn du schon im Haus bist.</li>
+<li><b>Eigenes MQTT-Thema:</b> jede andere Anwesenheit, die auf dem LoxBerry per MQTT ankommt.</li></ul>
+<p>Unverschlüsselte Bluetooth-Signale lassen sich aufzeichnen und nachmachen. Wähle deshalb nicht „auch ohne Kennzeichen“, wenn dir das wichtig ist.</p>
+<h4>Richtig aufblenden</h4>
+<ul><li><b>Zwei- bis dreimal kurz</b> aufblenden, danach etwa zwei Sekunden Pause.</li>
+<li>Gezählt wird von 4 Sekunden vor bis 30 Sekunden nach dem Lesen des Kennzeichens. Du kannst also gleich beim Hinfahren aufblenden.</li>
+<li>Die Kamera muss das Licht sehen, direkt oder als hellen Fleck auf Tor oder Wand. In heller Sonne kann das zu schwach sein.</li>
+<li>Der Blinker zählt nicht. Auf grauen Nachtbildern sieht zweimaliges Warnblinken beim Aufsperren aber wie eine Lichthupe aus.</li></ul>
+<h4>Lichthupen-Test mit E-Mail</h4>
+<ol><li>Stell das Auto in die Einfahrt und öffne diese Seite am Handy.</li>
+<li>„Test starten (60 s)“ antippen und warten, bis „Jetzt aufblenden.“ erscheint.</li>
+<li>Zweimal kurz aufblenden. Vor dem nächsten Versuch drei Sekunden warten.</li></ol>
+<p>Der Test öffnet nie das Tor. Auf Wunsch kommt das Ergebnis per E-Mail: erkannt oder nicht, Bilder je Sekunde, Stand der Nachweise und ein Bild. Fremde Kennzeichen darauf sind unkenntlich, soweit sie gefunden wurden. Die E-Mail geht nur an die Adresse, die im LoxBerry unter „Mailserver“ eingetragen ist.</p>
+<table class="kz-table"><tr><th>Ergebnis</th><th>Das hilft</th></tr>
+<tr><td>Nicht erkannt, Bild zeigt das Auto</td><td>Näher ans Tor fahren, deutlicher aufblenden, bei weniger Tageslicht versuchen</td></tr>
+<tr><td>Unter 8 Bilder je Sekunde</td><td>In der Kamera beim kleinen Videostrom mindestens 10, besser 15 Bilder je Sekunde einstellen</td></tr>
+<tr><td>Kein Videostrom</td><td>RTSP in der Kamera einschalten oder die Adresse unter „Videostrom“ eintragen</td></tr>
+<tr><td>E-Mail kommt nicht an</td><td>Im LoxBerry unter „Mailserver“ eine Testmail senden, Spam-Ordner ansehen</td></tr></table>
+<h4>In Loxone</h4>
+<p><code>open</code> geht für alle Fahrzeuge 3 Sekunden lang auf 1, <code>open_N</code> nur für das Fahrzeug N, je Fahrzeug höchstens einmal pro Minute.</p>
+<div class="kz-alert"><b>Wichtig:</b> Verbinde den Auslöser nur mit <b>„Auf“</b>, nie mit einem Eingang, der umschaltet. Schalte ihn über einen Und-Baustein nur frei, wenn der Torkontakt „zu“ meldet und die Alarmanlage unscharf ist.</div>
+</section>
+
+<section id="h-journal"><h3>Kommen &amp; Gehen</h3>
+<p>Das Protokoll zeigt, wer wann gekommen und gefahren ist, mit kleinem Bild. Oben filterst du nach Fahrzeug oder Kategorie und lädst alles als CSV für Excel herunter.</p>
+<ul><li><b>Eingetroffen:</b> Das Kennzeichen taucht auf und bleibt.</li>
+<li><b>Weggefahren:</b> Das Fahrzeug bewegt sich und verschwindet, aber nicht im Garagenbereich.</li>
+<li><b>Lichthupe erkannt:</b> Die Zeile zeigt, ob Kennzeichen und Nachweise da waren und ob der Auslöser gesendet wurde.</li></ul>
+<p>Stimmt etwas nicht, klicke auf <b>„Falsch erkannt“</b>. Der Eintrag zählt dann nicht mehr, und die Anwesenheit wird berichtigt. Normale Bilder werden nach 7 Tagen gelöscht (einstellbar), als falsch markierte nach 30 Tagen.</p>
+</section>
+
+<section id="h-courier"><h3>Post, Pakete und eigene Einträge</h3>
+<p>Eingebaut sind Post, DHL, DPD, GLS, UPS, Amazon, FedEx und Hermes. Das Plugin liest den Text auf dem Fahrzeug.</p>
+<table class="kz-table"><tr><th>Das Fahrzeug …</th><th>Meldung</th><th><code>courier_day_N</code></th></tr>
+<tr><td>hält an und fährt wieder weg</td><td>Zustellung erfolgt</td><td>2</td></tr>
+<tr><td>fährt nur vorbei</td><td>War heute schon da, nichts dabei</td><td>1</td></tr>
+<tr><td>war noch nicht da</td><td>keine</td><td>0</td></tr></table>
+<p>Ob wirklich etwas abgegeben wurde, sieht das Plugin nicht. Es schließt aus dem Anhalten darauf. Damit „vorbeigefahren“ klappt, muss auch das Vorbeifahren eine Erkennung auslösen.</p>
+<h4>Listen erweitern (Reiter Einstellungen)</h4>
+<ul><li><b>Paketdienste:</b> weitere Texte oder ein Kennzeichen ergänzen, fehlende Dienste hinzufügen.</li>
+<li><b>Eigene Einträge:</b> Müllabfuhr, Rauchfangkehrer, Handwerker. Die Kategorie kannst du frei wählen.</li>
+<li><b>Text:</b> Alle Wörter müssen auf dem Fahrzeug stehen, egal in welcher Zeile. Mehrere mögliche Texte trennst du mit Komma: <code>Huber Entsorgung, Huber GmbH</code>.</li>
+<li>Es genügt, wenn Text <b>oder</b> Kennzeichen passt.</li></ul>
+<h4>Müllabfuhr</h4>
+<p>Ist auf demselben LoxBerry das Plugin „Abfallkalender“ eingerichtet, erinnert dich dieses Plugin am Vorabend an die Abholung. Trägst du auch das Müllauto als eigenen Eintrag mit der Kategorie Müllabfuhr ein, meldet es danach „Tonne kann herein“. Ohne Abfallkalender wird das Müllauto trotzdem erkannt, es fehlen nur Erinnerung und Tonnen-Meldung.</p>
+</section>
+
+<section id="h-loxone"><h3>Loxone einbinden</h3>
+<h4>1. Erkennung auslösen</h4>
+<ol><li>Reiter <a href="index.php?tab=loxone">Loxone</a>: „Vorlage Virtueller Ausgang“ herunterladen.</li>
+<li>In Loxone Config unter „Virtuelle Ausgänge“ die Vorlage importieren.</li>
+<li>Den Bewegungsmelder der Einfahrt mit dem neuen Ausgang verbinden.</li></ol>
+<p>Stattdessen kann die Kamera bei einem Alarm die angezeigte Adresse aufrufen. Der Schlüssel darin kann nur eine Erkennung starten, sonst nichts. Löse früh aus, am besten schon beim Einfahren in die Einfahrt.</p>
+<h4>2. Werte empfangen</h4>
+<table class="kz-table"><tr><th>Weg</th><th>Gut für</th><th>Einrichten</th></tr>
+<tr><td><b>UDP</b></td><td>Zahlen, ohne weiteres Plugin</td><td>Einschalten, Miniserver und Port wählen, „Port prüfen“, „Vorlage UDP-Eingang“ importieren</td></tr>
+<tr><td><b>MQTT</b></td><td>Zahlen und Texte</td><td>Im MQTT-Gateway das angezeigte Abo anlegen, „Vorlage MQTT-Gateway“ importieren</td></tr></table>
+<p>Einer der beiden Wege genügt. Kommt ein neues Fahrzeug oder ein neuer Eintrag dazu, lade die Vorlage neu oder lege nur den fehlenden Befehl von Hand an. Die Tabelle im Reiter Loxone zeigt jede Befehlserkennung zum Kopieren.</p>
+<h4>Die wichtigsten Werte</h4>
+<table class="kz-table"><tr><th>Wert</th><th>Bedeutung</th><th>Beispiel für den Einsatz</th></tr>
+<tr><td><code>present_N</code></td><td>Fahrzeug N ist da, bleibt stehen</td><td>Anwesenheit, Wallbox freigeben</td></tr>
+<tr><td><code>arrived_N</code></td><td>Impuls beim Eintreffen</td><td>Licht in der Einfahrt</td></tr>
+<tr><td><code>left_N</code></td><td>Impuls beim Wegfahren</td><td>Erinnerung, wenn das Tor offen ist</td></tr>
+<tr><td><code>unknown</code></td><td>Fremdes Fahrzeug</td><td>Nachricht bei Abwesenheit</td></tr>
+<tr><td><code>delivered</code></td><td>Impuls nach einer Zustellung</td><td>„Post ist da“ aufs Handy</td></tr>
+<tr><td><code>courier_day_N</code></td><td>0, 1 oder 2 (siehe Post)</td><td>Anzeige in der App</td></tr>
+<tr><td><code>waste_tomorrow</code></td><td>Morgen ist Müllabfuhr</td><td>Erinnerung am Abend</td></tr>
+<tr><td><code>open</code></td><td>Lichthupe mit Freigabe, 3 s</td><td>Garagentor „Auf“</td></tr>
+<tr><td><code>camera_ok</code></td><td>Kamera liefert Bilder</td><td>Störmeldung</td></tr></table>
+<p>Impulse und Erkennungen stehen standardmäßig 10 Sekunden auf 1 (<code>open</code> 3 Sekunden) und gehen dann auf 0.</p>
+</section>
+
+<section id="h-settings"><h3>Einstellungen</h3>
+<table class="kz-table"><tr><th>Einstellung</th><th>Standard</th><th>Wann ändern?</th></tr>
+<tr><td>Dauer je Auslösung</td><td>12 s</td><td>Länger, wenn Autos erst spät ins Bild kommen</td></tr>
+<tr><td>Abstand der Bilder</td><td>1 s</td><td>Kürzer bei schnellen Fahrzeugen, kostet mehr Rechenzeit</td></tr>
+<tr><td>Nötige Übereinstimmungen</td><td>2</td><td>3 bei falschen Meldungen, 1 wenn Autos nur kurz zu sehen sind</td></tr>
+<tr><td>Mindestsicherheit</td><td>85 %</td><td>Höher bei falschen Meldungen, niedriger bei schlechten Bildern</td></tr>
+<tr><td>Prozessorkerne</td><td>3</td><td>Auf 1 oder 2, wenn der LoxBerry sonst zu träge wird</td></tr>
+<tr><td>Rückmeldung steht an</td><td>10 s</td><td>Wie lange Loxone die 1 sieht</td></tr>
+<tr><td>Dasselbe Fahrzeug erst wieder melden nach</td><td>2 min</td><td>Länger, wenn zu viele Meldungen kommen</td></tr>
+<tr><td>Bilder im Protokoll aufheben</td><td>7 Tage</td><td>0 = keine Bilder</td></tr>
+<tr><td>Ähnliche Zeichen gleich behandeln</td><td>ein</td><td>Ausschalten, wenn zwei Kennzeichen sich nur in O/0, I/1, B/8 oder S/5 unterscheiden</td></tr>
+<tr><td>Ganzes Bild absuchen</td><td>ein</td><td>Ausschalten, wenn die Kamera nie schwenkt und es schneller gehen soll</td></tr></table>
+<p><b>Benachrichtigungen</b> erscheinen im LoxBerry und, wenn dort eingestellt, auch per E-Mail. <b>Protokoll</b> ganz unten zeigt, was Dienst und Installation gemeldet haben.</p>
+</section>
+
+<section id="h-trouble"><h3>Wenn etwas nicht klappt</h3>
+<details><summary>Kein Kennzeichen gefunden</summary><p>„Kameras“ → „Bild holen und erkennen“. Ist das Kennzeichen schmäler als 60 Punkte, näher heranzoomen. Ist es im Bild unscharf oder überstrahlt, Belichtung verkürzen. Liegt es außerhalb des grünen Suchbereichs, den Bereich größer ziehen.</p></details>
+<details><summary>Es passiert nichts, wenn ein Auto kommt</summary><p>Funktioniert „Jetzt erkennen“ in der Übersicht, fehlt nur die Auslösung. Prüfe in Loxone den virtuellen Ausgang und den Bewegungsmelder. Wurde ein neuer Schlüssel erzeugt, stimmt die alte Adresse nicht mehr: Vorlage neu laden.</p></details>
+<details><summary>Loxone bekommt keine Werte</summary><p>Prüfe die Kacheln MQTT und UDP. Bei UDP müssen Port und Miniserver stimmen, und der Port darf nicht schon anders benutzt sein („Port prüfen“). Bei MQTT muss das Abo im Gateway eingetragen sein. Alle Werte werden jede Minute wiederholt.</p></details>
+<details><summary>Falscher Stand bei „anwesend“</summary><p>Im Protokoll „Falsch erkannt“ anklicken. Passiert es öfter, Garagenbereich und Grundstück prüfen, besonders nach einem Kameraschwenk.</p></details>
+<details><summary>Post wird nicht erkannt</summary><p>Die Aufschrift muss im Bild lesbar sein. Unter „Kommen &amp; Gehen“ siehst du, welcher Text gelesen wurde. Übernimm ihn mit „übernehmen“ oder ergänze ihn in den Einstellungen.</p></details>
+<details><summary>Kamera nicht erreichbar</summary><p>Prüfe IP-Adresse, Benutzer und Passwort. Vergib der Kamera im Router eine feste Adresse. Beim Videostrom muss RTSP in der Kamera eingeschaltet sein.</p></details>
+<details><summary>Erkennung „fehlt“ oder „Fehler“</summary><p>Einstellungen → „Erkennung installieren“. Das lädt rund 350 MB und dauert einige Minuten. Voraussetzung sind 64 Bit und Debian 12 oder 13. Der Grund steht unter „Protokoll“ → „Installation“.</p></details>
+<details><summary>Seite sieht nach einem Update seltsam aus</summary><p>Mit Strg+F5 neu laden, am Handy den Tab schließen und neu öffnen.</p></details>
+<details><summary>Neue Version wird nicht angeboten</summary><p>In der Plugin-Verwaltung des LoxBerry die automatischen Updates für dieses Plugin einschalten. Prereleases kommen nur, wenn du sie dort ausdrücklich wählst.</p></details>
+</section>
+
+<section id="h-privacy"><h3>Sicherheit und Datenschutz</h3>
+<ul><li><b>Ein Kennzeichen ist kein Schlüssel.</b> Es lässt sich ausdrucken. Öffne ein Tor nie allein damit.</li>
+<li><b>Nur das eigene Grundstück erfassen.</b> Richte die Kamera so aus, dass möglichst wenig Straße und Nachbargrund zu sehen ist.</li>
+<li><b>Fremde Kennzeichen</b> speichert das Plugin nur, wenn du es einschaltest. Auf Bildern macht es gefundene fremde Kennzeichen unkenntlich, Personen nicht.</li>
+<li><b>Bilder</b> liegen nur auf dem LoxBerry. Es gibt keine laufende Aufzeichnung, nur ein kleines Bild je Eintrag. Das Haus verlassen sie nur mit der E-Mail zum Lichthupen-Test, wenn du sie anhakst.</li>
+<li><b>Das Kamerapasswort</b> steht in der Konfigurationsdatei des Plugins, die nur der LoxBerry-Benutzer lesen darf.</li></ul>
+</section>

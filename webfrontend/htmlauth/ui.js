@@ -49,7 +49,7 @@ function statusBar() {
   const tile = (n, v, t) => `<div class="kz-tile ${v[1]}" title="${esc(t || "")}"><b>${n}</b><span>${esc(v[0])}</span></div>`;
   $("kz-status").innerHTML = `<div class="kz-tiles">
     ${tile("Dienst", dienst)}${tile("Erkennung", erk, st.worker_error)}${tile("MQTT", mq, m.error)}${tile("UDP", ud, u.error)}${tile("Version", [PLUGIN_VERSION, ""])}
-    <div class="kz-tile-actions"><button class="kz-btn small" id="kz-restart">Dienst neu starten</button><button class="kz-btn small ghost" id="kz-stop">anhalten</button></div></div>
+    <div class="kz-tile-actions">${CHAPTER[TAB] ? `<a class="kz-btn small ghost" href="index.php?tab=help#h-${CHAPTER[TAB]}">Hilfe zu dieser Seite</a>` : ""}<button class="kz-btn small" id="kz-restart">Dienst neu starten</button><button class="kz-btn small ghost" id="kz-stop">anhalten</button></div></div>
     ${st.worker_error ? `<div class="kz-alert">${esc(st.worker_error)}</div>` : ""}`;
   $("kz-restart").onclick = async () => { const r = await api("daemon", { what: "restart" }); if (r.ok) toast("Dienst: " + r.message); load(); };
   $("kz-stop").onclick = async () => { const r = await api("daemon", { what: "stop" }); if (r.ok) toast("Dienst angehalten"); load(); };
@@ -260,7 +260,7 @@ async function accessCard(el, open) {
   const short = v => { const x = accessOf(v), m = MODES.find(y => y[0] === x.mode); return `<tr class="${v === car ? "kz-sel" : ""}"><td>${esc(v.name)}${v.enabled ? "" : " <small>(nicht aktiv)</small>"}</td>
     <td><span class="kz-badge ${x.flash ? "ok" : "grey"}">${x.flash ? "ein" : "aus"}</span></td><td>${x.flash ? esc(m[1]) : ""}</td><td>${x.flash ? x.proofs.map(p => { const st = (((D.state || {}).proofs || {})[v.id] || []).find(y => y.name === p.name); return `<span class="kz-badge ${st && st.ok ? "ok" : "grey"}">${esc(p.name)}</span>`; }).join(" ") || "keine" : ""}</td>
     <td>${x.flash ? (x.output ? "<b>ja</b>" : "nein, nur Protokoll") : ""}</td><td><button class="kz-btn small ${x.flash ? "ghost" : ""}" data-car="${v.id}">${x.flash ? "Ändern" : "Einrichten"}</button></td></tr>`; };
-  el.innerHTML = `<div class="kz-card"><h3>Garagentor mit der Lichthupe</h3>
+  el.innerHTML = `<div class="kz-card"><h3>Garagentor mit der Lichthupe <a class="kz-helplink" href="index.php?tab=help#h-flash">Hilfe</a></h3>
     <p>Das Plugin prüft, wer da ist: am Kennzeichen, am Shelly-Taster, am iPhone oder an einer anderen Anwesenheit. Blendest du dann zweimal kurz auf, sendet es den <b>Auslöser für das Tor</b> an Loxone. Jeder Versuch steht mit Bild im Protokoll.</p>
     <table class="kz-table"><tr><th>Fahrzeug</th><th>Lichthupe</th><th>Freigabe durch</th><th>Nachweise</th><th>Öffnet das Tor</th><th></th></tr>${cars.map(short).join("")}</table>
     <p><small>Weitere Fahrzeuge trägst du oben unter „Bekannte Fahrzeuge“ ein, danach stehen sie hier.${cars.some(v => accessOf(v).flash && accessOf(v).output) ? " Für das Tor genügt in Loxone ein Eingang: <code>open</code> gilt für alle Fahrzeuge, <code>open_N</code> nur für das mit der Nummer N." : ""}</small></p>
@@ -280,6 +280,7 @@ async function accessCard(el, open) {
     <h4>Lichthupe jetzt ausprobieren</h4>
     <div class="kz-form">${cams.length > 1 ? `<label>Kamera<select id="a-cam">${cams.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label>` : ""}
       <label>Videostrom<input id="a-video" placeholder="leer = selbst wählen (INSTAR, Shelly)"><small>rtsp://…, am besten der kleine Strom. Benutzer und Passwort kommen von der Kamera.</small></label></div>
+    ${D.mail ? check("a-mail", localStorage.getItem("kz-mail") !== "0", "Ergebnis mit Bild per E-Mail schicken, an die im LoxBerry eingetragene Adresse") : `<p><small>Für eine E-Mail mit dem Ergebnis zuerst im LoxBerry unter „Mailserver“ den Versand einrichten.</small></p>`}
     <div class="kz-row"><button class="kz-btn ghost" id="a-vsave">Videostrom speichern</button><button class="kz-btn" id="a-test">Test starten (60 s)</button></div>
     <p>Stell das Auto in die Einfahrt, starte den Test am Handy und blende zweimal kurz auf. Der Test sendet nie einen Auslöser. Warte vor dem nächsten Versuch drei Sekunden.</p><div id="a-out" role="status"></div></div>`;
   const cam = () => cams.find(c => c.id === ($("a-cam") ? $("a-cam").value : cams[0].id));
@@ -293,15 +294,18 @@ async function accessCard(el, open) {
   $("a-vsave").onclick = async () => { const r = await api("save_video", { id: cam().id, video: $("a-video").value.trim() }); if (r.ok) { D.config = r.config; toast("Gespeichert"); } };
   $("a-test").onclick = () => busy($("a-test"), async () => {
     const id = cam().id, begin = D.now, out = $("a-out");
-    if (!(await api("flash_test", { id })).ok) return;
+    const mail = !!($("a-mail") && $("a-mail").checked);
+    if ($("a-mail")) localStorage.setItem("kz-mail", mail ? "1" : "0");
+    if (!(await api("flash_test", { id, mail })).ok) return;
     out.textContent = "Verbinde mit dem Videostrom …";
-    for (let i = 0; i < 50 && $("a-out") === out; i++) {
+    for (let i = 0; i < 90 && $("a-out") === out; i++) {
       await new Promise(f => setTimeout(f, 1500));
       const r = await api("get"), f = r.ok ? ((r.state.cameras || {})[id] || {}).flash || {} : {};
       if (!f.ts || f.ts < begin - 1 || !f.test) { if (i > 8) { out.innerHTML = `<div class="kz-alert">Der Dienst antwortet nicht.</div>`; return; } continue; }
       const hits = (f.hits || []).map(x => `<span class="kz-badge ok">${new Date(x.ts * 1000).toLocaleTimeString("de-AT")}: ${x.n}× aufgeblendet${x.grey ? ", Graubild" : ""}</span>`).join(" ");
       out.innerHTML = f.error ? `<div class="kz-alert">${esc(f.error)}</div>` : `<p><b>${f.running ? (f.ready ? "Jetzt aufblenden." : "Verbinde mit dem Videostrom …") : `Fertig, ${esc(f.fps)} Bilder je Sekunde.`}</b> ${hits || (f.running ? "" : "Keine Lichthupe erkannt.")}</p>${!f.running && f.fps < 8 ? `<div class="kz-alert">Der Videostrom liefert zu wenige Bilder. Stelle in der Kamera mindestens 10, besser 15 Bilder je Sekunde ein.</div>` : ""}`;
-      if (!f.running) return;
+      if (!f.running && f.mail) out.innerHTML += f.mail === "sent" ? `<p>E-Mail mit dem Ergebnis gesendet.</p>` : f.mail === "error" ? `<div class="kz-alert">${esc(f.mail_error)}</div>` : `<p>E-Mail wird gesendet …</p>`;
+      if (!f.running && f.mail !== "wait") return;
     }
   });
   if (!car) return;
@@ -481,7 +485,7 @@ function settingsTab() {
     ${check("s-unknown", c.keep_unknown, "Fremde Kennzeichen speichern (Verlauf und Liste der unbekannten Fahrzeuge)")}</div>
     <p><small>Fremde Kennzeichen sind personenbezogene Daten. Ausgeschaltet zeigt der Verlauf nur „unbekannt“. Gelesene fremde Kennzeichen sind dann auch im Bild der letzten Erkennung unkenntlich. Kamerabilder werden nicht laufend aufgezeichnet; nur zu jedem Eintrag im Protokoll wird ein kleines Bild gespeichert, auf dem auch Personen zu sehen sein können.</small></p>
     <div class="kz-row"><button class="kz-btn" data-ssave>Speichern</button></div></div>
-  <div class="kz-card"><h3>Post und Paketdienste</h3>${(D.state || {}).installed && D.state.lettering === false ? `<div class="kz-alert">Die Texterkennung ist noch nicht geladen. Unten auf „Erkennung installieren“ klicken.</div>` : ""}<div class="kz-form">
+  <div class="kz-card"><h3>Post und Paketdienste <a class="kz-helplink" href="index.php?tab=help#h-courier">Hilfe</a></h3>${(D.state || {}).installed && D.state.lettering === false ? `<div class="kz-alert">Die Texterkennung ist noch nicht geladen. Unten auf „Erkennung installieren“ klicken.</div>` : ""}<div class="kz-form">
     ${check("k-on", c.courier.enabled, "Fahrzeuge an Text oder Kennzeichen erkennen (auch die eigenen Einträge unten)")}</div>
     <p>Meldet nach dem Wegfahren „Zustellung erfolgt“, beim Vorbeifahren „nichts dabei“. Eingebaute Dienste kannst du um weitere Texte oder ein Kennzeichen ergänzen, fehlende fügst du hinzu.</p>
     <table class="kz-table"><thead><tr><th>Nr.</th><th>Paketdienst</th><th>Text auf dem Fahrzeug</th><th>Kennzeichen</th><th></th></tr></thead><tbody id="k-couriers"></tbody></table><datalist id="k-known">${["Express One", "Gebrüder Weiss", "Gurkerl", "Schenker", "TNT", "Veloce"].map(n => `<option value="${n}">`).join("")}</datalist>
@@ -697,7 +701,27 @@ function wFinish() {
 }
 
 // ------------------------------------------------------------------ main
-function render() { ({ overview, wizard, cameras: camerasTab, vehicles: vehiclesTab, journal: () => journalTab(), loxone: loxoneTab, settings: settingsTab }[TAB] || overview)(); }
+// ---------------------------------------------------------------- help: one file, chapters with an id
+const CHAPTER = { overview: "overview", wizard: "start", cameras: "cameras", vehicles: "vehicles", journal: "journal", loxone: "loxone", settings: "settings" };
+async function helpTab() {
+  let html = "";
+  try { const r = await fetch("hilfe.html?v=" + encodeURIComponent(PLUGIN_VERSION)); if (r.ok) html = await r.text(); } catch (e) { /* message below */ }
+  if (!html) { view.innerHTML = `<div class="kz-alert">Die Hilfe ließ sich nicht laden.</div>`; return; }
+  view.innerHTML = `<div class="kz-help"><nav class="kz-card" aria-label="Inhalt"><label>Hilfe durchsuchen<input id="h-find" type="search" placeholder="z. B. Lichthupe"></label><div id="h-toc"></div></nav><div id="h-text">${html}<p id="h-none" hidden>Nichts gefunden.</p></div></div>`;
+  const parts = [...view.querySelectorAll("#h-text > section")];
+  parts.forEach(s => s.classList.add("kz-card"));
+  $("h-toc").innerHTML = parts.map(s => `<a href="#${s.id}">${esc(s.querySelector("h3").firstChild.textContent.trim())}</a>`).join("");
+  const links = [...$("h-toc").children];
+  $("h-find").oninput = e => {
+    const words = e.target.value.toLowerCase().split(/\s+/).filter(Boolean), has = x => words.every(w => x.textContent.toLowerCase().includes(w));
+    parts.forEach((s, i) => { s.hidden = links[i].hidden = !has(s); s.querySelectorAll("details").forEach(d => { d.open = words.length > 0 && has(d); }); });
+    $("h-none").hidden = parts.some(s => !s.hidden);
+  };
+  const jump = () => { const t = document.getElementById(location.hash.slice(1)); if (t) t.scrollIntoView(); };
+  $("h-toc").onclick = e => { if (e.target.hash) { e.preventDefault(); history.replaceState(null, "", e.target.hash); jump(); } };
+  jump();
+}
+function render() { ({ overview, wizard, cameras: camerasTab, vehicles: vehiclesTab, journal: () => journalTab(), loxone: loxoneTab, settings: settingsTab, help: helpTab }[TAB] || overview)(); }
 async function load() {
   const r = await api("get");
   if (!r.ok) { if (!D) root.textContent = "Fehler beim Laden."; return; }

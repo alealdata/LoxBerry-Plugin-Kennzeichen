@@ -721,6 +721,53 @@ class Access(unittest.TestCase):
         self.assertTrue(self.flash(d, c, now)[0]["sent"])
         self.assertEqual(len(self.flash(d, c, now)), 2)                             # a flash without plate and proof: nothing
 
+    def test_mail(self):
+        d, c = self.make("any", [self.FOB])
+        sent, calls = [], []
+        old = kz.mailer.send
+        kz.mailer.send = lambda home, subject, text, picture=None: sent.append((subject, text, picture)) or ""
+        self.addCleanup(setattr, kz.mailer, "send", old)
+        source, base = os.path.join(kz.RAMDIR, "flash_einfahrt.jpg"), {"ts": time.time(), "test": True, "fps": 14.8, "error": "", "mail": "wait"}
+
+        def call(req, timeout, on_frame=None):
+            calls.append(req["cmd"])
+            with open(req["out"], "wb") as f:
+                f.write(b"masked")
+            return {"ok": True}
+        d.worker.call = call
+        with open(source, "wb") as f:
+            f.write(b"raw")
+        me = dict(base, hits=[{"ts": time.time(), "n": 2, "grey": True}])
+        d.send_mail(c, me)
+        self.assertEqual((me["mail"], calls, sent[0][0], sent[0][2]), ("sent", ["shot"], "Lichthupen-Test: erkannt", b"masked"))
+        for t in ("2-mal aufgeblendet (graues Nachtbild)", "14,8 Bilder", "Enyaq: Taster nein (noch keine Meldung)", "nicht angesteuert"):
+            self.assertIn(t, sent[0][1])
+        d.worker.call = lambda *a: {"ok": False}                                    # not masked: never send the raw picture
+        d.send_mail(c, dict(base, hits=[], fps=5))
+        self.assertEqual((sent[1][0], sent[1][2]), ("Lichthupen-Test: nicht erkannt", None))
+        self.assertIn("zu wenige", sent[1][1])
+        d.send_mail(c, dict(base, hits=[], error="Videostrom weg"))
+        self.assertIn("nicht möglich: Videostrom weg", sent[2][1])
+        kz.mailer.send = lambda *a, **k: "kaputt"
+        me = dict(base, hits=[])
+        d.send_mail(c, me)
+        self.assertEqual((me["mail"], me["mail_error"]), ("error", "kaputt"))
+        c.flash = me = dict(base, hits=[])
+        del me["mail"]
+        d.start_mail(c, me)                                                         # not ticked: nothing
+        self.assertEqual((len(sent), "mail" in me), (3, False))
+
+    def test_mail_settings(self):
+        import shutil
+        import tempfile
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        os.makedirs(os.path.join(home, "config", "system"))
+        self.assertIn("kein Mailserver", kz.mailer.send(home, "x", "y"))
+        for smtp, want in (({"ACTIVATE_MAIL": "1", "EMAIL": "a@example.com"}, True), ({"ACTIVATE_MAIL": "0", "EMAIL": "a@example.com"}, False), ({"ACTIVATE_MAIL": "1"}, False), ({"ACTIVATE_MAIL": True, "EMAIL": "a@example.com"}, True)):
+            kz.write_json(os.path.join(home, "config", "system", "mail.json"), {"SMTP": smtp})
+            self.assertEqual(kz.mailer.settings(home)["active"], want)
+
     def test_several(self):
         now = time.time()
         d, c = self.make("plate", [])

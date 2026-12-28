@@ -113,7 +113,7 @@ def main():
     except worker.CameraError as e:
         say(type="end", error=worker.mask(e, req["camera"]), fps=0)
         return 1
-    look, n, begin, error = Flash(), 0, time.time(), ""
+    look, n, begin, error, img, hits = Flash(), 0, time.time(), "", None, 0
     keep = []                                                  # (time, picture): the one with the light on is shown in the journal
     try:
         while time.time() - begin < float(req["seconds"]):
@@ -131,6 +131,7 @@ def main():
                 keep.pop(0)
             hit = look.feed(t, cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA))
             if hit:
+                hits += 1
                 on = t - hit["ago"] + 0.08
                 best = min(keep, key=lambda k: abs(k[0] - on))[1]
                 try:
@@ -139,6 +140,11 @@ def main():
                 except (OSError, worker.CameraError):
                     pass
                 say(type="flash", ts=t - hit["ago"], **hit)
+        if not hits and img is not None and req.get("out"):    # what the camera saw instead
+            try:
+                worker.write_jpeg(img, req["out"], 88)
+            except (OSError, worker.CameraError):
+                pass
     finally:
         say(type="end", error=error, fps=round(n / max(0.1, time.time() - begin), 1))
         os._exit(0)                                            # a hanging video thread must not keep the process alive

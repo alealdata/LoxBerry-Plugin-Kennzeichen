@@ -34,8 +34,11 @@ $cfg = kz_config();
 
 switch ($action) {
 case 'get':
+    $mail = kz_json(LBHOMEDIR . '/config/system/mail.json', array());
+    $mail = isset($mail['SMTP']) && is_array($mail['SMTP']) ? $mail['SMTP'] : array();       // only whether it is set up, never the data
     out(array('ok' => true, 'config' => masked($cfg), 'state' => kz_json(KZ_RAM . '/state.json', new stdClass()), 'running' => kz_daemon('status') === 'running',
               'stopped_by_user' => file_exists(LBPLOGDIR . '/stopped_by_user'), 'now' => time(),
+              'mail' => !empty($mail['EMAIL']) && isset($mail['ACTIVATE_MAIL']) && in_array(strtolower((string)$mail['ACTIVATE_MAIL']), array('1', 'true', 'on', 'yes', 'enabled'), true),
               'setup_running' => file_exists(LBPLOGDIR . '/setup.running') && time() - filemtime(LBPLOGDIR . '/setup.running') < 1800,
               'events' => array_slice(kz_json(LBPDATADIR . '/events.json', array()), 0, 50)));
 
@@ -139,7 +142,7 @@ case 'proofs':
     out(kz_cli('proofs', array(), 20));
 
 case 'flash_test':
-    out(kz_cli('flash-test', array('camera' => str_in($in, 'id', 20)), 10));
+    out(kz_cli(empty($in['mail']) ? 'flash-test' : 'flash-mail', array('camera' => str_in($in, 'id', 20)), 10));
 
 case 'delete_vehicle':
     $id = (int)$in['id'];
