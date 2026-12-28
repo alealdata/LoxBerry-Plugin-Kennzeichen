@@ -104,7 +104,7 @@ class H(BaseHTTPRequestHandler):
                                       {"group": "Person anwesend", "name": "<b>Alex</b>", "topic": "p/alex", "field": "anwesend", "value": "1", "kind": "state", "now": False}]}
         elif a == "save_access":
             print(json.dumps(q, ensure_ascii=False), flush=True)
-            CFG["vehicles"][0]["access"] = {k: q[k] for k in ("flash", "output", "mode", "proofs")}
+            next(v for v in CFG["vehicles"] if v["id"] == q["id"])["access"] = {k: q[k] for k in ("flash", "output", "mode", "proofs")}
             r = {"ok": True, "config": CFG}
         elif a == "flash_test":
             FL.update(ts=now)

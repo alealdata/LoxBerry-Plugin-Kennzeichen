@@ -721,6 +721,34 @@ class Access(unittest.TestCase):
         self.assertTrue(self.flash(d, c, now)[0]["sent"])
         self.assertEqual(len(self.flash(d, c, now)), 2)                             # a flash without plate and proof: nothing
 
+    def test_several(self):
+        now = time.time()
+        d, c = self.make("plate", [])
+        cfg = kz.read_json(kz.CFG_FILE)
+        cfg["vehicles"][1]["access"] = {"flash": True, "output": True, "mode": "any", "proofs": [self.FOB]}
+        kz.write_json(kz.CFG_FILE, cfg)
+        d.cfg = kz.load_config()
+        d.apply_config()
+        d.proofs.message(self.FOB["topic"], '{"is_online": 1}', False)
+        self.assertEqual([k for k, _l in kz.output_list(d.cfg) if k.startswith("open")], ["open", "open_1", "open_2"])
+        c.near[1] = now - 9
+        self.assertEqual(self.flash(d, c, now)[0]["vehicle"], "Enyaq")
+        c.near[2] = now + 5                                                         # the next car right behind it
+        self.assertEqual(self.flash(d, c, now + 6)[0]["vehicle"], "Combo")
+        self.assertEqual([c.vals[k] for k in ("open", "open_1", "open_2")], [1, 1, 1])
+        c.opened[1] -= 4
+        d.release(c)
+        self.assertEqual([c.vals[k] for k in ("open", "open_1", "open_2")], [1, 0, 1])
+        c.opened[2] -= 4
+        d.release(c)
+        self.assertEqual([c.vals[k] for k in ("open", "open_1", "open_2")], [0, 0, 0])
+        for v in cfg["vehicles"]:
+            v["access"]["output"] = False
+        kz.write_json(kz.CFG_FILE, cfg)
+        d.cfg = kz.load_config()
+        d.apply_config()
+        self.assertEqual([k for k in c.vals if k.startswith("open")], [])
+
     def test_without_plate(self):
         now, on, off = time.time(), '{"is_online": 1}', '{"is_online": 0}'
         for mode in ("one", "plate", "any", "all"):

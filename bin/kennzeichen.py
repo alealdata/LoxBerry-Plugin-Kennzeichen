@@ -37,7 +37,7 @@ import proofs
 import udp
 import waste
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -485,13 +485,15 @@ class Daemon:
                 saved = (read_json(PRESENCE_FILE, {}) or {}).get(c.id) or {}
                 known = {"%s_%d" % (p, v["id"]) for v in self.cfg["vehicles"] for p in ("vehicle", "arrived", "left", "present")}
                 known |= {"open_%d" % v["id"] for v in self.cfg["vehicles"] if v["access"]["flash"] and v["access"]["output"]}
+                if any(k.startswith("open_") for k in known):
+                    known.add("open")                          # one trigger for all vehicles
                 known |= {"%s_%d" % (p, s[0]) for s in self.services() for p in ("courier_day", "seen")}
                 for k in known:
                     c.vals.setdefault(k, 0)
                 for v in self.cfg["vehicles"]:
                     c.presence.setdefault(v["id"], saved.get(str(v["id"])) or {"present": None})
                     c.vals["present_%d" % v["id"]] = 1 if c.presence[v["id"]].get("present") else 0
-                for k in [k for k in c.vals if re.match(r"(vehicle|arrived|left|present|courier_day|seen|open)_\d+$", k) and k not in known]:
+                for k in [k for k in c.vals if re.match(r"((vehicle|arrived|left|present|courier_day|seen|open)_\d+|open)$", k) and k not in known]:
                     del c.vals[k]
                 for i in [i for i in c.presence if "present_%d" % i not in known]:
                     del c.presence[i]
@@ -755,7 +757,7 @@ class Daemon:
                 sent = allowed and a["output"] and not c.flash.get("test") and time.time() - c.opened.get(v["id"], 0) > OPEN_PAUSE_S
                 if sent:                                       # before everything else: somebody is waiting at the gate
                     c.opened[v["id"]] = time.time()
-                    c.vals["open_%d" % v["id"]] = 1
+                    c.vals["open_%d" % v["id"]] = c.vals["open"] = 1
                     self.publish(c)
                 self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": "flash", "n": m["n"], "grey": m["grey"], "plate": plate, "proofs": [{"name": p["name"], "ok": p["ok"]} for p in res],
                                "allowed": bool(allowed), "sent": bool(sent)}, None, {"file": os.path.join(RAMDIR, "flash_%s.jpg" % c.id)})
@@ -1139,6 +1141,8 @@ class Daemon:
         for i, ts in list(c.opened.items()):
             if c.vals.get("open_%d" % i) and time.time() - ts >= OPEN_S:
                 c.vals["open_%d" % i] = 0
+                if not any(v for k, v in c.vals.items() if k.startswith("open_")):
+                    c.vals["open"] = 0
         if c.hold_until and time.time() >= c.hold_until:
             c.hold_until = 0
             for k in c.vals:
@@ -1297,6 +1301,8 @@ def output_list(cfg):
         out += [("seen_%d" % s[0], "%s erkannt" % s[1]) for s in lettering.service_list(cfg["courier"])]
     if cfg["waste"]["enabled"] and waste.places(LBHOME):
         out += [("waste_tomorrow", "Müllabfuhr morgen"), ("waste_today", "Müllabfuhr heute"), ("waste_done", "Müllabfuhr war da")]
+    if any(v["access"]["flash"] and v["access"]["output"] for v in cfg["vehicles"]):
+        out.append(("open", "Lichthupe mit Freigabe, alle Fahrzeuge (Tor auf)"))
     out += [("open_%d" % v["id"], "%s Lichthupe mit Freigabe (Tor auf)" % v["name"]) for v in cfg["vehicles"] if v["access"]["flash"] and v["access"]["output"]]
     return out + [("%s_%d" % (k, v["id"]), "%s %s" % (v["name"], t)) for v in cfg["vehicles"]
                   for k, t in (("vehicle", "erkannt"), ("arrived", "eingetroffen"), ("left", "weggefahren"), ("present", "anwesend"))]
