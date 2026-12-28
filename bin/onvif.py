@@ -199,8 +199,8 @@ class Client:
             pass
         return out + [p for p in PORTS if p not in out]
 
-    def connect(self):
-        """finds the service, reads the clock, subscribes"""
+    def locate(self):
+        """finds the service and reads the clock"""
         for port in self.ports():
             try:
                 with socket.create_connection((self.host, port), 1.5):
@@ -215,6 +215,10 @@ class Client:
                 break
         else:
             raise OnvifError("Kein ONVIF gefunden. In der Kamera einschalten")
+
+    def connect(self):
+        """finds the service, subscribes"""
+        self.locate()
         body = '<GetCapabilities xmlns="http://www.onvif.org/ver10/device/wsdl"><Category>Events</Category></GetCapabilities>'
         e = find(find(self.call(self.device, body), "Events"), "XAddr")
         if e is None:

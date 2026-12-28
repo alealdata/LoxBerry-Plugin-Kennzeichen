@@ -35,13 +35,14 @@ import lettering
 import mailer
 import onvif
 import plates
+import focus
 import presence
 import proofs
 import speech
 import udp
 import waste
 
-VERSION = "0.9.6"
+VERSION = "0.9.7"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -61,11 +62,15 @@ PICTURES_MAX, WRONG_DAYS = 400, 30
 SPOKEN_FILE = os.path.join(DATADIR, "spoken.json")            # last sentence of each text input, also after a restart
 WASTE_FILE = os.path.join(DATADIR, "waste.json")              # which messages have been sent
 UNKNOWN_MAX, UNKNOWN_S = 50, 7 * 86400
+FOCUS_FILE = os.path.join(DATADIR, "focus.json")              # usual sharpness of each camera by day and by night
 PRESENCE_FILE = os.path.join(DATADIR, "presence.json")
 JOURNAL_MAX = 5000
 COURIER_S = 45                 # how often to look whether the delivery vehicle is still there
 COURIER_MAX_S, VISIT_MAX_S = 1800, 4 * 3600
 DOOR_S, DOOR_RECHECK_S = 40, (60, 150)                     # a garage door moves long before or after the car is in the picture
+SHARP_KEEP, SHARP_MIN, SHARP_BAD, SHARP_TIMES = 150, 6, 0.6, 3  # readings kept, needed to know the usual value, blurred below this share, times in a row
+TURN_GAP_S, TURN_DAY = 120, 20                             # the same after the camera has moved
+FOCUS_GAP_S, FOCUS_DAY = 2 * 3600, 3                       # by itself not more often than this
 GATE_S = 120              # a car that vanishes so soon after the garage door has moved has gone through it
 RECHECK_S = (30, 90, 240)      # look again after somebody moved: did the car stay or leave?
 LOG_FILE = os.path.join(LOGDIR, "kennzeichen.log")
@@ -338,6 +343,39 @@ class Watcher:
             self.p.kill()
 
 
+class Looker:
+    """bin/watch.py for all cameras that are to be looked at all the time"""
+
+    def __init__(self, cams, on_event):
+        self.key, self.on_event, self.started = json.dumps(cams, sort_keys=True), on_event, time.time()
+        env = dict(os.environ, HOME=MODEL_HOME, USERPROFILE=MODEL_HOME, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", ORT_DISABLE_TELEMETRY="1")
+        self.p = subprocess.Popen([VENV_PY, os.path.join(BINDIR, "watch.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=DATADIR)
+        try:
+            self.p.stdin.write((json.dumps({"cameras": cams}) + "\n").encode("utf-8"))
+            self.p.stdin.flush()
+        except OSError:
+            pass                                               # it has ended already: alive() tells
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for raw in self.p.stdout:
+            try:
+                self.on_event(self, json.loads(raw.decode("utf-8")))
+            except (ValueError, KeyError, TypeError) as e:
+                log("WARNING", "Bildüberwachung: unbrauchbare Meldung (%s)" % type(e).__name__)
+
+    def alive(self):
+        return self.p.poll() is None
+
+    def stop(self):
+        if self.alive():
+            self.p.kill()
+        try:
+            self.p.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def video_url(cam):
     """the video for the headlight flash: entered by the user, the camera address itself, or the small stream of an INSTAR"""
     url = str(cam.get("video") or "").strip()
@@ -455,6 +493,7 @@ class Camera:
         self.sent, self.full = {}, 0
         self.watcher, self.flash = None, {}                    # headlight flash: process and what the page shows
         self.opened = {}
+        self.look, self.focus, self.blur = {}, {}, 0           # movement in the picture, sharpness for the page, blurred readings in a row
         self.gate = 0                                          # last movement of the garage door
         self.near, self.lit = {}, []                           # plates just confirmed {id: ts}, flashes not used yet
 
@@ -482,6 +521,8 @@ class Daemon:
         self.worker_error, self.warned = "", {}
         self.proofs = proofs.Proofs()
         self.onvif = {}                                       # camera id: subscription to the alarms of this camera
+        self.looker, self.look_ts = None, 0
+        self.sharp = read_json(FOCUS_FILE, {}) or {}
         self.watched = {}                                     # last value of the additional triggers
         self.speak_q, self.spoken, self.speech = queue.Queue(maxsize=20), read_json(SPOKEN_FILE, {}) or {}, {}
 
@@ -584,13 +625,142 @@ class Daemon:
     def listen(self):
         """alarms of the cameras over ONVIF; a changed address or login starts anew"""
         go = self.cfg["enabled"] and not self.cfg["consent"]["ask"]
-        want = {c["id"]: c for c in self.cfg["cameras"] if go and c.get("onvif") is True}
+        want = {c["id"]: focus.with_account(c) for c in self.cfg["cameras"] if go and c.get("onvif") is True}
         for i in [i for i, x in self.onvif.items() if i not in want or x.key != onvif.key(want[i])]:
             self.onvif.pop(i).stop()
         for i, c in want.items():
             if i not in self.onvif:
                 self.onvif[i] = onvif.Listener(c, lambda cid, name: self.trigger(cid, "ONVIF (%s)" % name), log)
                 self.onvif[i].start()
+
+    def look_check(self):
+        """the process that looks at the pictures runs exactly as long as a camera needs it"""
+        go = self.cfg["enabled"] and not self.cfg["consent"]["ask"] and self.worker.installed()
+        keys = ("id", "url", "user", "password", "roi", "ground", "hide", "motion")
+        want = [dict({k: c.get(k) for k in keys}, focus={"watch": bool(focus.settings(c).get("watch"))}) for c in self.cfg["cameras"]
+                if go and (self.motion_on(c) or focus.settings(c).get("watch"))]
+        x = self.looker
+        if x and (not want or x.key != json.dumps(want, sort_keys=True) or not x.alive()):
+            if want and not x.alive():
+                log("WARNING", "Bildüberwachung beendet, Neustart in einer Minute")
+                self.look_ts = time.time() + 60
+            x.stop()
+            self.looker = None
+        for c in self.cams.values():
+            if not any(w["id"] == c.id for w in want):
+                c.look = {}
+        if want and not self.looker and time.time() >= self.look_ts:
+            self.looker = Looker(want, self.on_look)
+
+    @staticmethod
+    def motion_on(cam):
+        return isinstance(cam.get("motion"), dict) and cam["motion"].get("on") is True
+
+    def on_look(self, looker, m):
+        c = self.cams.get(m["id"])
+        if not c or looker is not self.looker and self.looker:
+            return
+        if m["type"] == "motion":
+            c.look = dict(c.look, last=int(time.time()))
+            self.trigger(c.id, "Bewegung im Bild")
+        elif m["type"] == "state":
+            c.look = dict(c.look, ok=m["ok"], text=m["text"])
+            log("INFO" if m["ok"] else "WARNING", "%s: Bildüberwachung: %s" % (c.id, m["text"]))
+        elif m["type"] == "sharp":
+            self.on_sharp(c, m)
+        elif m["type"] == "turned":
+            self.on_turned(c)
+
+    # ---- sharpness of the picture
+    def usual(self, cid, m):
+        """readings of this camera by day or night; a camera that looks somewhere else starts anew"""
+        d = self.sharp.setdefault(cid, {}).setdefault("night" if m.get("night") else "day", {"vals": [], "view": None})
+        if m.get("view"):
+            if d["view"] and not presence.same_view(d["view"], m["view"]):
+                d["vals"] = []
+            d["view"] = m["view"]
+        v = sorted(d["vals"])
+        return d, v[int(len(v) * 0.75)] if len(v) >= SHARP_MIN else None
+
+    def save_sharp(self):
+        for i in [i for i in self.sharp if i not in self.cams]:
+            del self.sharp[i]
+        try:
+            write_json(FOCUS_FILE, self.sharp)
+        except OSError as e:
+            log("WARNING", "Schärfewerte nicht speicherbar: %s" % e)
+
+    def on_sharp(self, c, m):
+        cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), {})
+        d, ref = self.usual(c.id, m)
+        bad = bool(ref and m["value"] < SHARP_BAD * ref)
+        c.blur = c.blur + 1 if bad else 0
+        if not bad:
+            d["vals"] = (d["vals"] + [m["value"]])[-SHARP_KEEP:]
+        was = c.focus.get("bad")
+        c.focus = dict(c.focus, value=m["value"], ref=ref, ts=int(time.time()), bad=c.blur >= SHARP_TIMES)
+        self.save_sharp()
+        if c.blur < SHARP_TIMES:
+            if was:
+                log("INFO", "%s: Bild ist wieder scharf" % c.id)
+            return
+        if focus.settings(cam).get("auto") and self.auto_focus(c, "tries", FOCUS_GAP_S, FOCUS_DAY):
+            return
+        if not was:
+            log("WARNING", "%s: Bild ist unscharf (%s statt %s)" % (c.id, m["value"], ref))
+            if self.cfg["notify"]["enabled"] and self.cfg["notify"]["camera"] and not focus.settings(cam).get("auto"):
+                notify("Kennzeichenerkennung: Das Bild der Kamera %s ist unscharf." % (cam.get("name") or c.id))
+
+    def auto_focus(self, c, name, gap, most):
+        """-> True if the camera is told to focus; not too often, and not after it has refused"""
+        d = self.sharp.setdefault(c.id, {})
+        tries = [t for t in d.get(name) or [] if time.time() - t < 86400]
+        if c.focus.get("busy") or c.focus.get("refused") or len(tries) >= most or tries and time.time() - tries[-1] < gap:
+            return False
+        d[name] = tries + [time.time()]
+        self.save_sharp()
+        c.focus = dict(c.focus, busy=True)
+        self.jobs.put((c.id, "Scharfstellen"))
+        return True
+
+    def on_turned(self, c):
+        """the camera has turned or zoomed: what was sharp before need not be sharp now"""
+        cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), {})
+        c.blur = 0
+        go = focus.settings(cam).get("auto") and self.auto_focus(c, "turned", TURN_GAP_S, TURN_DAY)
+        log("INFO", "%s: Kamera hat sich bewegt%s" % (c.id, ", Schärfe wird nachgestellt" if go else ""))
+
+    def do_focus(self, cid):
+        c, cam = self.cams.get(cid), next((x for x in self.cfg["cameras"] if x["id"] == cid), None)
+        if not c or not cam or self.cfg["consent"]["ask"]:
+            return
+        c.focus = dict(c.focus, busy=True, text="")
+        last = {}
+
+        def measure():
+            r = self.worker.call({"cmd": "sharp", "camera": cam}, 45)
+            if not r.get("ok"):
+                raise focus.FocusError(r.get("error") or "Kein Bild der Kamera")
+            last.update(r)
+            return r["value"]
+        log("INFO", "%s: Kamera wird scharfgestellt" % cid)
+        try:
+            r = focus.run(cam, measure, lambda: cid in self.pending or not self.running)
+            text = "Schärfe von %s auf %s verbessert" % (r["before"], r["after"]) if r["better"] else "Schärfer geht es nicht, das Bild bleibt wie vorher (%s)" % r["before"]
+            d, ref = self.usual(cid, last)
+            if r["better"]:
+                c.blur = 0
+                d["vals"] = (d["vals"] + [r["after"]])[-SHARP_KEEP:]
+            c.focus = dict(c.focus, ok=True, text=text, value=r["after"], ref=ref, ts=int(time.time()), bad=bool(ref and r["after"] < SHARP_BAD * ref), refused=False)
+            self.save_sharp()
+            log("INFO", "%s: %s" % (cid, text))
+        except (focus.FocusError, WorkerError) as e:
+            c.focus = dict(c.focus, ok=False, text=str(e), refused=isinstance(e, focus.Refused))
+            log("WARNING", "%s: Scharfstellen: %s" % (cid, e))
+        finally:
+            c.focus = dict(c.focus, busy=False)
+        if c.focus.get("bad") and self.cfg["notify"]["enabled"] and self.cfg["notify"]["camera"]:
+            notify("Kennzeichenerkennung: Das Bild der Kamera %s ist unscharf und ließ sich nicht scharfstellen." % (cam.get("name") or cid))
 
     def on_value(self, topic, payload, retained):
         self.proofs.message(topic, payload, retained)
@@ -641,7 +811,7 @@ class Daemon:
         except OSError:
             return
         for n in names:
-            m = re.match(r"^(?:scan|flash|flashmail)\.([a-z0-9_]{1,20})$", n)
+            m = re.match(r"^(?:scan|flash|flashmail|focus|focusok)\.([a-z0-9_]{1,20})$", n)
             path = os.path.join(QUEUE_DIR, n)
             try:
                 age = time.time() - os.path.getmtime(path)
@@ -649,7 +819,17 @@ class Daemon:
             except OSError:
                 continue
             if m and age < 20:                            # nothing from the time before a restart
-                if n.startswith("flash"):
+                if n.startswith("focusok."):                  # the user says: this is sharp
+                    self.sharp.pop(m.group(1), None)
+                    self.save_sharp()
+                    if m.group(1) in self.cams:
+                        self.cams[m.group(1)].focus, self.cams[m.group(1)].blur = {}, 0
+                elif n.startswith("focus."):
+                    c = self.cams.get(m.group(1))
+                    if c and not c.focus.get("busy"):
+                        c.focus = dict(c.focus, busy=True, text="", refused=False)
+                        self.jobs.put((c.id, "Scharfstellen"))
+                elif n.startswith("flash"):
                     self.flash_test(m.group(1), n.startswith("flashmail."))
                 else:
                     self.trigger(m.group(1), "HTTP")
@@ -661,6 +841,12 @@ class Daemon:
             except queue.Empty:
                 if self.shots and self.cams:                   # a headlight flash after the end of the recognition
                     self.take_shots(next(iter(self.cams.values())))
+                continue
+            if source == "Scharfstellen":                      # one after the other: a recognition must not see a blurred picture
+                try:
+                    self.do_focus(cid)
+                except Exception as e:  # noqa: BLE001
+                    log("ERROR", "%s: Scharfstellen: interner Fehler: %s" % (cid, type(e).__name__))
                 continue
             try:
                 self.scan(cid, source)
@@ -1387,7 +1573,7 @@ class Daemon:
               "proofs": {str(v["id"]): self.proof_state(v) for v in self.cfg["vehicles"] if v["access"]["proofs"]}}
         for c in list(self.cams.values()):
             st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan, "flash": c.flash,
-                                   "onvif": dict(self.onvif[c.id].state) if c.id in self.onvif else None, "picture_ts": picture_time(c.id), "turned": c.turned,
+                                   "onvif": dict(self.onvif[c.id].state) if c.id in self.onvif else None, "look": c.look, "focus": c.focus, "picture_ts": picture_time(c.id), "turned": c.turned,
                                    "presence": {str(i): {"present": p.get("present"), "since": p.get("since", 0), "hidden": bool(p.get("hidden"))} for i, p in c.presence.items()}}
         write_json(STATE_FILE, st)
 
@@ -1428,6 +1614,7 @@ class Daemon:
                     self.trigger(c.id, "Nachkontrolle")
             if time.time() - last >= 2:
                 last = time.time()
+                self.look_check()
                 self.counter = (self.counter + 1) % 1000
                 if self.mqtt and self.mqtt.connected:
                     self.mqtt.publish(self.mqtt.prefix + "/status/zaehler", self.counter, retain=False)
@@ -1439,6 +1626,8 @@ class Daemon:
                     log("ERROR", "Zustand nicht schreibbar: %s" % e)
             time.sleep(0.2)
         self.worker.stop()
+        if self.looker:
+            self.looker.stop()
         for x in self.onvif.values():
             x.stop()
         for c in self.cams.values():
@@ -1637,8 +1826,16 @@ def main():
             if not cam:
                 raise ValueError("Kamera nicht gefunden")
             try:
-                out = onvif.test(cam)
+                out = onvif.test(focus.with_account(cam))
             except onvif.OnvifError as e:
+                out = {"ok": False, "error": str(e)}
+        elif a.action == "focus-test":
+            cam = next((c for c in cfg["cameras"] if c["id"] == a.camera), None)
+            if not cam:
+                raise ValueError("Kamera nicht gefunden")
+            try:
+                out = {"ok": True, "message": focus.control(cam).test()}
+            except focus.FocusError as e:
                 out = {"ok": False, "error": str(e)}
         elif a.action == "triggers":
             out = {"ok": True, "list": proofs.trigger_list(*proofs.known())}
@@ -1651,11 +1848,11 @@ def main():
             out = {"ok": True, "message": "An %s gesendet" % z["name"]}
         elif a.action == "proofs":
             out = {"ok": True, "list": proofs.suggest(*proofs.known())}
-        elif a.action in ("trigger", "flash-test", "flash-mail"):
+        elif a.action in ("trigger", "flash-test", "flash-mail", "focus", "focus-ok"):
             if not re.match(r"^[a-z0-9_]{1,20}$", a.camera):
                 raise ValueError("Kamera fehlt")
             os.makedirs(QUEUE_DIR, exist_ok=True)
-            open(os.path.join(QUEUE_DIR, {"trigger": "scan.", "flash-test": "flash.", "flash-mail": "flashmail."}[a.action] + a.camera), "w").close()
+            open(os.path.join(QUEUE_DIR, {"trigger": "scan.", "flash-test": "flash.", "flash-mail": "flashmail.", "focus": "focus.", "focus-ok": "focusok."}[a.action] + a.camera), "w").close()
             out = {"ok": True}
         elif a.action == "info-mail":
             with open(a.file, encoding="utf-8") as f:

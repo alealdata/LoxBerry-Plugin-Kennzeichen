@@ -6,6 +6,7 @@ os.environ["LBHOMEDIR"] = TMP
 sys.path.insert(0, os.path.join(HERE, "..", "bin"))
 import lettering
 import plates, presence, worker, kennzeichen as kz  # noqa: E402
+import watch as kz_watch  # noqa: E402
 
 CARS = [{"id": 1, "name": "Enyaq", "plate": "RI-123AB", "enabled": True}, {"id": 2, "name": "Combo", "plate": "RI-O5S CD", "enabled": True},
         {"id": 3, "name": "alt", "plate": "RI999XX", "enabled": False}]
@@ -1162,6 +1163,277 @@ class Speech(unittest.TestCase):
             d, c = P.service(tts=tts, vehicles=cars)
             d.journal(c, cars[0], "arrived", {})
             self.assertTrue(d.speak_q.empty())
+
+
+class FakeLens:
+    """sharpest at `best`; the autofocus lands at `auto` (None: not supported)"""
+    def __init__(self, at, best, auto, tells=True):
+        self.at, self.best, self.auto, self.tells, self.moves = at, best, auto, tells, []
+
+    def value(self): return max(1.0, 40 - 2 * abs(self.at - self.best))
+    def position(self): return self.at if self.tells else None
+
+    def autofocus(self):
+        if self.auto is None:
+            raise kz.focus.FocusError("kennt den Befehl nicht")
+        self.at = self.auto
+
+    def go(self, n):
+        self.at = n
+        self.moves.append(n)
+
+
+class Focus(unittest.TestCase):
+    def go(self, lens, stop=lambda: False):
+        return kz.focus.run({}, lens.value, stop, lambda s: None, lens)
+
+    def test_run(self):
+        a = FakeLens(30, 47, 47)                                   # the autofocus does it
+        self.assertEqual((self.go(a)["better"], a.at, a.moves), (True, 47, []))
+        for auto in (None, 5):                                     # no autofocus, or it lands at the wrong place: search by hand
+            for best in (47, 13) if auto is None else (47,):
+                b = FakeLens(30, best, auto)
+                r = self.go(b)
+                self.assertTrue(r["better"])
+                self.assertLessEqual(abs(b.at - best), 3)
+                self.assertLessEqual(len(b.moves), kz.focus.STEPS_MAX + 1)
+        c = FakeLens(47, 47, 5)                                    # already sharp: everything as before
+        self.assertEqual((self.go(c)["better"], c.at), (False, 47))
+        d = FakeLens(30, 47, 5)                                    # a car comes: back to the best place at once
+        self.go(d, lambda: True)
+        self.assertEqual(d.at, 30)
+        e = FakeLens(30, 47, 47, tells=False)
+        self.assertEqual((self.go(e)["better"], e.moves), (True, []))
+        with self.assertRaises(kz.focus.FocusError):
+            self.go(FakeLens(30, 47, None, tells=False))
+        with self.assertRaises(kz.focus.FocusError):
+            kz.focus.run({}, lambda: None, ctl=c)
+
+    def serve(self):
+        import base64, threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        log = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+
+            def do_GET(self):
+                user = base64.b64decode((self.headers.get("Authorization") or "Basic ").split(" ")[1]).decode()
+                code, b = 200, 'cmd="x";\r\nresponse="200";'
+                if user != "steuern:pw":
+                    code, b = 401, ""
+                elif "getptzstate" in self.path:
+                    b = 'cmd="getptzstate";\r\nzoom="20";\r\nfocus="47";\r\nresponse="200";'
+                elif "falsch" in self.path:
+                    b = 'cmd="x";\r\nresponse="217";'
+                log.append((code, self.path))
+                self.send_response(code)
+                if code == 401:
+                    self.send_header("WWW-Authenticate", 'Basic realm="x"')
+                self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b.encode())
+        s = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close); self.addCleanup(s.shutdown)
+        return "http://127.0.0.1:%d/snap.cgi?chn=11" % s.server_port, log
+
+    def test_instar(self):
+        url, log = self.serve()
+        cam = {"id": "e", "url": url, "user": "bild", "password": "geheim"}
+        with self.assertRaises(kz.focus.Refused) as e:
+            kz.focus.control(cam).test()
+        self.assertNotIn("geheim", str(e.exception))
+        cam["focus"] = {"user": "steuern", "password": "pw"}
+        c = kz.focus.control(cam)
+        self.assertIsInstance(c, kz.focus.Instar)
+        self.assertIn("47 %", c.test())
+        c.autofocus(); c.go(50)
+        self.assertEqual([p for k, p in log if k == 200][-2:], ["/param.cgi?cmd=ptzctrl&act=autofocus", "/param.cgi?cmd=gotorelposition&focus=50"])
+        with self.assertRaises(kz.focus.FocusError):
+            c.cmd("cmd=falsch")
+        n = len(log)
+        for bad in ("http://203.0.113.9/af", "http://u:p@127.0.0.1/af", "file:///etc/passwd", ""):      # the login goes to the camera only
+            with self.assertRaises(kz.focus.FocusError):
+                kz.focus.control(dict(cam, focus=dict(cam["focus"], how="url", url=bad))).autofocus()
+        self.assertEqual(len(log), n)
+        d, _c = self.daemon()                                      # the own access also counts for the alarms
+        d.worker = d.mqtt = None
+        d.cfg["cameras"][0].update(onvif=True, user="bild", password="geheim", focus={"user": "steuern", "password": "pw"})
+        from unittest import mock
+        with mock.patch.object(kz.onvif.Listener, "start"):
+            d.listen()
+            first = d.onvif["e"]
+            d.listen()
+        self.assertEqual((first.key[1:], d.onvif["e"] is first), (("steuern", "pw"), True))
+        self.assertEqual(kz.focus.way({"url": "rtsp://192.0.2.1:554/stream1"}), "onvif")
+
+    def daemon(self, **f):
+        d = kz.Daemon()
+        d.cams = {"e": kz.Camera("e")}
+        d.cfg = dict(d.cfg, enabled=True, cameras=[{"id": "e", "name": "E", "url": "http://192.0.2.1/x", "focus": dict({"watch": True}, **f)}])
+        d.cfg["consent"] = dict(d.cfg["consent"], ask=False)
+        d.sharp, d.save_sharp = {}, lambda: None
+        return d, d.cams["e"]
+
+    def jobs(self, d):
+        out = []
+        while not d.jobs.empty():
+            out.append(d.jobs.get()[1])
+        return out
+
+    def test_watching(self):
+        from unittest import mock
+        view = [i % 50 for i in range(576)]
+        sharp = lambda v, night=False: {"type": "sharp", "id": "e", "value": v, "night": night, "view": view}  # noqa: E731
+        for auto in (False, True):
+            with mock.patch.object(kz, "notify") as say:
+                d, c = self.daemon(auto=auto)
+                for _ in range(8):
+                    d.on_look(None, sharp(40))
+                d.on_look(None, sharp(10, True))                   # at night other values are usual
+                self.assertEqual((c.focus["bad"], c.blur), (False, 0))
+                for _ in range(5):
+                    d.on_look(None, sharp(12))
+                self.assertTrue(c.focus["bad"])
+                self.assertEqual((self.jobs(d), say.call_count), (["Scharfstellen"], 0) if auto else ([], 1))
+                c.focus["busy"] = False
+                d.on_look(None, sharp(12))
+                self.assertEqual(self.jobs(d), [])                 # not again and again
+                d.on_look(None, sharp(39))
+                self.assertFalse(c.focus["bad"])
+
+    def test_turned(self):
+        d, c = self.daemon(auto=True)
+        d.on_look(None, {"type": "turned", "id": "e"})
+        self.assertEqual(self.jobs(d), ["Scharfstellen"])
+        c.focus["busy"] = False
+        d.on_look(None, {"type": "turned", "id": "e"})
+        self.assertEqual(self.jobs(d), [])                         # a tour of the camera must not wear out the motor
+        d.sharp["e"]["turned"] = [time.time() - 200]
+        c.focus["refused"] = True
+        d.on_look(None, {"type": "turned", "id": "e"})
+        self.assertEqual(self.jobs(d), [])
+        d, c = self.daemon()
+        d.on_look(None, {"type": "turned", "id": "e"})
+        self.assertEqual(self.jobs(d), [])
+        t, a, b = kz_watch.Turned(), [i % 32 for i in range(576)], [i // 32 for i in range(576)]
+        self.assertEqual([t.step(v, n) for n, v in ((0, a), (2, a), (4, b), (6, a), (8, b), (12, b), (19, b), (21, b), (40, b))], [False] * 6 + [True] + [False] * 2)
+
+    def test_do_focus(self):
+        from unittest import mock
+        d, c = self.daemon(auto=True)
+        d.worker = mock.Mock()
+        d.worker.call.return_value = {"ok": True, "value": 20.0, "night": False, "view": None}
+        with mock.patch.object(kz.focus, "run", side_effect=lambda cam, measure, stop: {"before": measure(), "after": 40.0, "better": True}):
+            d.do_focus("e")
+        self.assertEqual((c.focus["ok"], c.focus["busy"], c.focus["value"]), (True, False, 40.0))
+        with mock.patch.object(kz.focus, "run", side_effect=kz.focus.Refused("kein Recht")):
+            d.do_focus("e")
+        self.assertEqual((c.focus["ok"], c.focus["busy"], c.focus["refused"]), (False, False, True))
+
+
+class Movement(unittest.TestCase):
+    """needs the picture library, so it runs only where the recognition is installed"""
+    def setUp(self):
+        try:
+            import cv2, numpy  # noqa: F401
+        except ImportError:
+            self.skipTest("ohne Bildbibliothek")
+
+    def scene(self, seed=1):
+        import cv2, numpy as np
+        r = np.random.RandomState(seed)
+        g = cv2.resize(r.randint(40, 200, (18, 32), np.uint8), (640, 360), interpolation=cv2.INTER_CUBIC)
+        return cv2.cvtColor(g, cv2.COLOR_GRAY2BGR), r
+
+    def test_motion(self):
+        import numpy as np
+        base, r = self.scene()
+        run = lambda cam, frames, level=2: [m.step(kz_watch.small(f)) for m in [kz_watch.Motion(kz_watch.area(cam), level)] for f in frames]  # noqa: E731
+        noisy = lambda f: np.clip(f.astype(int) + r.randint(-12, 13, f.shape), 0, 255).astype(np.uint8)  # noqa: E731
+
+        def car(x, w=70, h=40):
+            f = base.copy()
+            f[200:200 + h, x:x + w] = 230
+            return noisy(f)
+        still = [noisy(base) for _ in range(20)]
+        self.assertFalse(any(run({}, still)))
+        self.assertFalse(any(run({}, [np.clip(base.astype(int) + 2 * i, 0, 255).astype(np.uint8) for i in range(20)])))      # clouds
+        self.assertFalse(any(run({}, still[:5] + [noisy(255 - base)] * 10)))                            # light switched
+        self.assertTrue(any(run({}, still[:5] + [car(100), car(130), car(160)])))
+        self.assertFalse(any(run({}, still[:5] + [car(100)] + still[:5])))                              # an insect in one picture
+        self.assertFalse(any(run({}, still[:5] + [car(100, 12, 8), car(130, 12, 8), car(160, 12, 8)])))
+        right = {"ground": [[.6, 0], [1, 0], [1, 1], [.6, 1]]}
+        self.assertFalse(any(run(right, still[:5] + [car(100), car(130), car(160)])))                    # on the road
+        self.assertTrue(any(run(right, still[:5] + [car(420), car(450), car(480)])))
+        self.assertFalse(any(run({"hide": right["ground"] and [right["ground"]]}, still[:5] + [car(420), car(450), car(480)])))
+
+    def test_process(self):
+        """the whole process with a camera that delivers pictures: movement, then a turned camera"""
+        import cv2, subprocess
+        a, b = self.scene(1)[0], self.scene(7)[0]
+        t0 = [None]
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *x): pass
+
+            def do_GET(self):
+                t0[0] = t0[0] or time.time()
+                t = time.time() - t0[0]
+                f = (a if t < 45 else b).copy()
+                if 5 < t < 12:
+                    f[200:250, int(t * 30):int(t * 30) + 90] = 235
+                f = cv2.resize(f, (2560, 1440))
+                data = cv2.imencode(".jpg", f)[1].tobytes()
+                self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers()
+                try:
+                    self.wfile.write(data)
+                except OSError:
+                    pass
+        s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close); self.addCleanup(s.shutdown)
+        got, done = [], threading.Event()
+
+        def event(_l, m):
+            got.append((m["type"], m.get("text")))
+            if m["type"] == "turned":
+                done.set()
+        old, kz.VENV_PY, kz.DATADIR = (kz.VENV_PY, kz.DATADIR), sys.executable, TMP
+        self.addCleanup(lambda: (setattr(kz, "VENV_PY", old[0]), setattr(kz, "DATADIR", old[1])))
+        x = kz.Looker([{"id": "e", "url": "http://127.0.0.1:%d/snap" % s.server_port, "motion": {"on": True, "level": 2}, "focus": {"watch": True}}], event)
+        self.addCleanup(x.stop)
+        self.assertTrue(done.wait(80), got)
+        if os.path.exists("/proc/%d/stat" % x.p.pid):
+            v = open("/proc/%d/stat" % x.p.pid).read().rsplit(")", 1)[1].split()
+            rss = [l for l in open("/proc/%d/status" % x.p.pid) if l.startswith("VmRSS")][0].split()[1]
+            print("watch.py: %.1f %% eines Kerns, %d MB" % ((int(v[11]) + int(v[12])) / os.sysconf("SC_CLK_TCK") / (time.time() - x.started) * 100, int(rss) // 1024))
+        self.assertEqual(got[:2], [("state", "läuft"), ("motion", None)])
+        self.assertTrue(x.alive())
+        x.stop()
+        self.assertFalse(x.alive())
+
+    def test_sharpness(self):
+        import cv2, numpy as np
+        r = np.random.RandomState(3)
+        img = np.zeros((720, 1280, 3), np.uint8)
+        for _ in range(400):
+            x, y = int(r.randint(0, 1200)), int(r.randint(0, 680))
+            cv2.rectangle(img, (x, y), (x + int(r.randint(10, 80)), y + int(r.randint(10, 80))), tuple(int(v) for v in r.randint(0, 255, 3)), -1)
+        vals = []
+        for s in (0, 1.5, 3, 6):
+            f = cv2.GaussianBlur(img, (0, 0), s) if s else img.copy()
+            cv2.putText(f, "Einfahrt 12:00", (10, 30), 0, 1, (255, 255, 255), 2)
+            vals.append(kz_watch.worker.sharpness(f, {})[0])
+        self.assertEqual(vals, sorted(vals, reverse=True))
+        self.assertLess(vals[1], 0.6 * vals[0])
+        dark = np.clip(img.astype(int) // 2 + 20, 0, 255).astype(np.uint8)                               # evening is not blurred
+        self.assertLess(abs(kz_watch.worker.sharpness(dark, {})[0] / vals[0] - 1), 0.1)
+        grey = cv2.cvtColor(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+        self.assertEqual((kz_watch.worker.sharpness(img, {})[1], kz_watch.worker.sharpness(grey, {})[1]), (False, True))
+        self.assertIsNone(kz_watch.worker.sharpness(np.full((720, 1280, 3), 90, np.uint8), {})[0])
+        f = cv2.GaussianBlur(img, (0, 0), 3)
+        hidden = {"hide": [[[0, 0], [.5, 0], [.5, 1], [0, 1]]]}
+        self.assertLess(kz_watch.worker.sharpness(kz_watch.worker.cover(f, hidden), hidden)[0], 0.6 * vals[0])      # its hard edge does not count
 
 
 class Onvif(unittest.TestCase):

@@ -119,6 +119,16 @@ class H(BaseHTTPRequestHandler):
         elif a == "save_onvif":
             CFG["cameras"][0]["onvif"] = q["on"]
             r = {"ok": True, "config": CFG}
+        elif a == "save_motion":
+            CFG["cameras"][0]["motion"] = {"on": q["on"], "level": q["level"]}
+            r = {"ok": True, "config": CFG}
+        elif a == "save_focus":
+            CFG["cameras"][0]["focus"] = dict(q["focus"], password="********" if q["focus"]["password"] else "")
+            r = {"ok": True, "config": CFG}
+        elif a == "focus_test":
+            r = {"ok": True, "message": "Zugang klappt. Fokus steht auf 47 %"}
+        elif a == "focus":
+            r = {"ok": True}
         elif a == "onvif_test":
             r = {"ok": True, "port": 8080, "topics": [{"topic": "tns1:RuleEngine/CellMotionDetector/Motion", "kind": "Bewegung"}, {"topic": "<b>x</b>", "kind": ""}]}
         elif a == "save_watch":

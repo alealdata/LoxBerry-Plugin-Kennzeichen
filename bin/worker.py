@@ -7,6 +7,7 @@ One JSON request per line on stdin (so that camera passwords never appear in the
   {"cmd": "scan", "camera": {...}, "seconds": 12, "interval": 1}      -> {"type": "frame", ...} per picture, then "done"
   {"cmd": "stop"}            during a scan: finish early
   {"cmd": "shot", "what": vehicle id | "scene" | "end", "out": path}  -> picture of the last scan for the journal, foreign plates unreadable
+  {"cmd": "sharp", "camera": {...}}                                   -> sharpness of the picture
   {"cmd": "picture", "camera": {...}, "out": path, "recognize": bool} -> one picture (JPEG, optionally with boxes)
 
 ANALYZERS is the place where further recognitions (step 2: objects) are added.
@@ -741,6 +742,39 @@ def view_of(img):
     return cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (32, 18), interpolation=cv2.INTER_AREA).ravel()
 
 
+def sharpness(img, cam):
+    """-> (fine details in relation to coarse ones, grey night picture?). A blurred picture has lost the fine ones.
+    Name and clock written into the picture are always sharp and do not count, neither does the hidden area. None: nothing to see"""
+    import cv2
+    import numpy as np
+    h, w = img.shape[:2]
+    x, y, rw, rh = roi_pixels(cam.get("roi"), w, h)
+    y, y1 = max(y, int(0.06 * h)), min(y + rh, int(0.94 * h))
+    part = img[y:max(y1, y + 32), x:x + rw]
+    night = bool((part[::8, ::8].max(axis=2).astype(int) - part[::8, ::8].min(axis=2)).mean() < 5)
+    g = cv2.cvtColor(part, cv2.COLOR_BGR2GRAY)
+    use = cv2.erode((g > 0).astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool) if cam.get("hide") else np.ones(g.shape, bool)
+    if use.sum() < 5000:
+        return None, night
+    g = g.astype(np.float32)
+    blur = lambda s: cv2.GaussianBlur(g, (0, 0), s)  # noqa: E731
+    b1, b2, b4 = blur(1), blur(2), blur(4)
+    fine, coarse = float((np.abs(g - b1)[use] ** 2).mean()) ** 0.5, float((np.abs(b2 - b4)[use] ** 2).mean()) ** 0.5
+    return (round(100 * fine / coarse, 1) if coarse > 0.8 else None), night
+
+
+def sharp(req, _requests):
+    src, out = open_camera(req["camera"]), []
+    try:
+        for _ in range(3):
+            out.append(sharpness(src.grab(), req["camera"]))
+            time.sleep(0.2)
+    finally:
+        src.close()
+    vals = sorted(v for v, _n in out if v)
+    return {"value": vals[len(vals) // 2] if vals else None, "night": out[-1][1], "view": src.view}
+
+
 def picture(req, _requests):
     import cv2
     cam, view = req["camera"], None
@@ -792,7 +826,7 @@ def main():
         req = requests.get()
         if req is None:
             break
-        fn = {"ping": ping, "scan": scan, "picture": picture, "lettering": read_lettering, "shot": shot}.get(req.get("cmd"))
+        fn = {"ping": ping, "scan": scan, "picture": picture, "lettering": read_lettering, "shot": shot, "sharp": sharp}.get(req.get("cmd"))
         if not fn:
             continue                                    # a late "stop"
         cam = req.get("camera") or {}

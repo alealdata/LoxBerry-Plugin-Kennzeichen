@@ -59,6 +59,10 @@ Dass etwas abgegeben wurde, sieht das Plugin nicht; es schließt aus dem Anhalte
 
 **Alarm über ONVIF** (Reiter Kameras, ab 0.9.6): Das Plugin holt Bewegungs-, Personen- und Fahrzeugalarme selbst bei der Kamera ab (ONVIF PullPoint, `bin/onvif.py`). Es spricht nur mit der eingetragenen Adresse und schickt das Passwort nie im Klartext. Geprüft gegen eine nachgebaute Kamera.
 
+**Eigene Bewegungssuche** (Reiter Kameras, ab 0.9.7): Das Plugin holt alle 2 Sekunden ein Bild und startet die Erkennung bei Bewegung (`bin/watch.py`). Das geht mit jeder Kamera, die ein Bild liefert.
+
+**Bildschärfe** (Reiter Kameras, ab 0.9.7): Das Plugin überwacht die Schärfe und stellt die Kamera auf Wunsch scharf, auch nachdem sie sich bewegt hat (`bin/focus.py`): INSTAR, ONVIF oder eigene Adresse, bei Bedarf mit einem eigenen Zugang zum Steuern.
+
 **Garage** (ab 0.9.6): Ein Auto, das von der Straße hereinfährt und verschwindet, gilt als da, bis es beim Wegfahren gesehen wird. Entschieden wird nach der Fahrtrichtung (Grundstück und Garage einzeichnen) und nach dem Kontakt am Garagentor.
 
 **Zusätzliche Auslöser** (Reiter Kameras, ab 0.9.6): Startet die Erkennung auch, wenn sich ein MQTT-Wert ändert, zum Beispiel der Kontakt am Garagentor, eine INSTAR-Kamera über MQTT Alarm meldet oder ein Taster gedrückt wird. Sie läuft dann mindestens 40 s, Nachkontrollen folgen nach 60 und 150 s.

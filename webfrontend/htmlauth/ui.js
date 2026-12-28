@@ -167,7 +167,70 @@ function camCard(c) {
     <div class="kz-row"><button class="kz-btn" data-a="save">Speichern</button>${c.id ? `<button class="kz-btn ghost" data-a="pic">Bild holen</button><button class="kz-btn ghost" data-a="test">Bild holen und erkennen</button><button class="kz-btn ghost" data-a="hide">Öffentliche Grenze festlegen</button><button class="kz-btn danger" data-a="del">Löschen</button>` : ""}</div>
     ${!c.id ? "" : undecided(c) ? hideNote(c) : (c.hide || []).length ? `<p><span class="kz-badge ok">Öffentlicher Bereich ausgesperrt</span></p>` : `<p><span class="kz-badge warn">Keine öffentliche Grenze, von dir bestätigt</span></p>`}
     ${!c.id || c.zone && c.ground ? "" : `<div class="kz-card kz-hint"><b>Für Autos in der Garage:</b> ${!c.ground && !c.zone ? "Grundstück und Garage sind" : c.ground ? "Die Garage ist" : "Das Grundstück ist"} noch nicht eingezeichnet. Damit erkennt das Plugin, ob ein Auto hineinfährt oder wegfährt. „Bild holen“ anklicken und einzeichnen.</div>`}
-    <div data-onvif></div><div data-watch></div><div data-out></div></div>`;
+    <div data-motion></div><div data-onvif></div><div data-watch></div><div data-focus></div><div data-out></div></div>`;
+}
+// the plugin itself looks for movement: works with every camera that delivers a picture
+const camOf = id => D.config.cameras.find(c => c.id === id) || {}, stateOf = id => (((D.state || {}).cameras || {})[id] || {});
+function motionBox(id, el) {
+  const cam = camOf(id), m = cam.motion || {}, s = m.on ? stateOf(id).look || {} : {};
+  el.innerHTML = `<h4>Selbst nach Bewegung suchen <a class="kz-helplink" href="index.php?tab=help#h-motion">Hilfe</a></h4><p>Das Plugin holt alle 2 Sekunden ein Bild und startet die Erkennung, wenn sich etwas bewegt. Die Kamera muss dafür nichts melden.</p>
+    <div class="kz-form"><label class="kz-check"><input type="checkbox" data-mon ${m.on ? "checked" : ""}> Selbst nach Bewegung suchen</label>
+    <label>Empfindlichkeit<select data-mlevel><option value="1">niedrig: nur Großes</option><option value="2">normal: Autos und Personen</option><option value="3">hoch: auch weit entfernte Autos</option></select></label></div>
+    ${s.text ? `<p><span class="kz-badge ${s.ok ? "ok" : "warn"}">${esc(s.text)}</span>${s.last ? ` Letzte Bewegung: ${esc(since(s.last))}` : s.ok ? " Noch keine Bewegung" : ""}</p>` : ""}`;
+  const on = el.querySelector("[data-mon]"), level = el.querySelector("[data-mlevel]");
+  level.value = m.level || 2;
+  on.onchange = level.onchange = async () => {
+    if (on.checked && !m.on && !cam.ground && !(cam.hide || []).length && !confirm("Achtung, Datenschutz: Für diese Kamera ist weder die öffentliche Grenze noch das Grundstück eingezeichnet. Ist eine öffentliche Straße im Bild, wertet das Plugin sie dann laufend aus. Die Bilder werden dabei nicht gespeichert.\n\nTrotzdem einschalten?")) { on.checked = false; return; }
+    const r = await api("save_motion", { id, on: on.checked, level: Number(level.value) });
+    if (r.ok) { D.config = r.config; toast("Gespeichert"); }
+    motionBox(id, el);
+  };
+}
+// sharpness: watch it, let the camera focus, own access if the user for the pictures may not control the camera
+function focusBox(id, el) {
+  const f = camOf(id).focus || {}, s = stateOf(id).focus || {};
+  el.innerHTML = `<h4>Bildschärfe <a class="kz-helplink" href="index.php?tab=help#h-focus">Hilfe</a></h4><p>Ein unscharfes Bild macht Kennzeichen unlesbar. Das Plugin kann die Schärfe überwachen und die Kamera selbst scharfstellen.</p>
+    <div data-fstate></div>
+    <div class="kz-form"><label class="kz-check"><input type="checkbox" data-ff="watch" ${f.watch ? "checked" : ""}> Schärfe überwachen (alle 10 Minuten)</label>
+    <label class="kz-check"><input type="checkbox" data-ff="auto" ${f.auto ? "checked" : ""}> Selbst scharfstellen: bei unscharfem Bild und wenn sich die Kamera bewegt hat</label></div>
+    <details ${f.user || f.how || s.refused ? "open" : ""}><summary>Zugang zum Steuern und für ONVIF</summary><p>Leer lassen, wenn der Benutzer der Kamera alles darf. Sonst hier den Benutzer eintragen, der die Kamera steuern und ONVIF verwenden darf. Er gilt auch für den Alarm über ONVIF.</p>
+    <div class="kz-form"><label>Weg<select data-ff="how"><option value="">automatisch</option><option value="instar">INSTAR</option><option value="onvif">ONVIF</option><option value="url">eigene Adresse</option></select></label>
+    <label>Benutzer<input data-ff="user" value="${esc(f.user || "")}" autocomplete="off"></label>
+    <label>Passwort<input data-ff="password" type="password" value="${esc(f.password || "")}" autocomplete="new-password"></label>
+    <label data-furl>Eigene Adresse<input data-ff="url" value="${esc(f.url || "")}" placeholder="http://192.168.1.20/autofocus"><small>Aufruf, der den Autofokus dieser Kamera startet</small></label></div></details>
+    <div class="kz-row"><button class="kz-btn small" type="button" data-fsave>Speichern</button><button class="kz-btn small ghost" type="button" data-ftest>Zugang testen</button><button class="kz-btn small ghost" type="button" data-fnow>Jetzt scharfstellen</button><button class="kz-btn small ghost" type="button" data-fok>Bild ist scharf</button></div><div data-fres></div>`;
+  const q = n => el.querySelector(`[data-ff=${n}]`), res = el.querySelector("[data-fres]"), btn = n => el.querySelector(`[data-f${n}]`);
+  const show = x => { el.querySelector("[data-fstate]").innerHTML = x.busy ? `<p><span class="kz-badge warn">Kamera wird scharfgestellt …</span></p>` : x.value || x.text ? `<p>${x.value ? `<span class="kz-badge ${x.bad ? "warn" : "ok"}">${x.bad ? "unscharf" : x.ref ? "scharf" : "Schärfe " + esc(x.value)}</span> ${x.ref ? `Wert ${esc(x.value)}, üblich ${esc(x.ref)}` : "Das Plugin lernt noch, was bei dir üblich ist"}` : ""}${x.text ? `<br>${esc(x.text)}` : ""}</p>` : ""; };
+  const urlRow = () => { el.querySelector("[data-furl]").style.display = q("how").value === "url" ? "" : "none"; };
+  q("how").value = f.how || ""; q("how").onchange = urlRow; urlRow(); show(s);
+  q("auto").onchange = () => { if (q("auto").checked) q("watch").checked = true; };
+  q("watch").onchange = () => { if (!q("watch").checked) q("auto").checked = false; };
+  const save = async () => {
+    const r = await api("save_focus", { id, focus: { watch: q("watch").checked, auto: q("auto").checked, how: q("how").value, user: q("user").value, password: q("password").value, url: q("url").value } });
+    if (r.ok) D.config = r.config;
+    return r.ok;
+  };
+  btn("save").onclick = () => busy(btn("save"), async () => { if (await save()) { toast("Gespeichert"); focusBox(id, el); } });
+  btn("test").onclick = () => busy(btn("test"), async () => {
+    if (!await save()) return;
+    const r = await api("focus_test", { id });
+    res.innerHTML = r.ok ? `<p><span class="kz-badge ok">${esc(r.message)}</span></p>` : `<div class="kz-alert">${esc(r.error || "Kein Zugang")}</div>`;
+  });
+  btn("now").onclick = () => busy(btn("now"), async () => {
+    if (!await save()) return;
+    res.innerHTML = "";
+    const r = await api("focus", { id });
+    if (!r.ok) { res.innerHTML = `<div class="kz-alert">${esc(r.error || "Nicht möglich")}</div>`; return; }
+    show({ busy: true });
+    for (let i = 0; i < 40; i++) {                         // the camera needs its time, up to a minute
+      await new Promise(f2 => setTimeout(f2, 3000));
+      if (!el.isConnected) return;
+      const g = await api("get");
+      if (g.ok) { D.state = g.state; const x = stateOf(id).focus || {}; if (!x.busy) { show(x); return; } }
+    }
+    show({ text: "Dauert länger als erwartet, siehe Log" });
+  });
+  btn("ok").onclick = () => busy(btn("ok"), async () => { const r = await api("focus", { id, ok: true }); if (r.ok) { toast("Das Plugin lernt die Schärfe neu"); show({}); } });
 }
 // alarms of the camera itself: the plugin fetches them, nothing has to be entered in the camera except switching ONVIF on
 function onvifBox(id, el) {
@@ -217,7 +280,7 @@ function bindCam(id, saved) {
     if (r.ok) { D.config = r.config; toast("Gespeichert"); saved ? saved(camera.id.trim().toLowerCase()) : camerasTab(); }
   });
   on("del", async () => { if (!confirm("Kamera " + id + " löschen?")) return; const r = await api("delete_camera", { id }); if (r.ok) { D.config = r.config; saved ? saved("") : camerasTab(); } });
-  if (id) { onvifBox(id, box.querySelector("[data-onvif]")); watchBox(id, box.querySelector("[data-watch]")); }
+  if (id) { motionBox(id, box.querySelector("[data-motion]")); focusBox(id, box.querySelector("[data-focus]")); onvifBox(id, box.querySelector("[data-onvif]")); watchBox(id, box.querySelector("[data-watch]")); }
   on("pic", () => fetchPic(id, out, false));
   on("test", () => fetchPic(id, out, true));
   on("hide", () => hideTool(id, out));

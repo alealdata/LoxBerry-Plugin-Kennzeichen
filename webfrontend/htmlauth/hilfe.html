@@ -64,11 +64,32 @@
 <p>Schwenkst du die Kamera, passen Garage und Grundstück nicht mehr. Das Plugin sucht dann im ganzen Bild nach deinen Fahrzeugen, ändert die Anwesenheit aber nur mit Beleg. Zeichne die Bereiche nach einer dauerhaften Änderung neu.</p>
 </section>
 
+<section id="h-motion"><h3>Selbst nach Bewegung suchen</h3>
+<p>Meldet deine Kamera keine Alarme oder nicht zuverlässig, sucht das Plugin selbst. Es holt alle 2 Sekunden ein Bild, verkleinert es und vergleicht es mit den Bildern davor.</p>
+<ul><li><b>Wo es sucht:</b> auf dem eingezeichneten Grundstück, sonst im Suchbereich, sonst im ganzen Bild. Mit Grundstück lösen Autos auf der Straße nicht aus.</li>
+<li><b>Zu viele Auslösungen</b> durch Regen, Schatten oder Bäume? Grundstück einzeichnen oder Empfindlichkeit auf „niedrig“ stellen.</li>
+<li><b>Auto wird übersehen?</b> Empfindlichkeit auf „hoch“ stellen.</li>
+<li><b>Rechenzeit:</b> Einzelbilder (http) brauchen wenig. Ein Videostrom (rtsp) muss ständig entschlüsselt werden und belastet den LoxBerry deutlich mehr.</li>
+<li><b>Datenschutz:</b> Diese Bilder bleiben nur kurz im Arbeitsspeicher und werden nicht gespeichert. Ausgesperrte öffentliche Bereiche werden vorher geschwärzt.</li></ul>
+</section>
+
+<section id="h-focus"><h3>Bildschärfe</h3>
+<p>Das Plugin misst, wie viele feine Einzelheiten im Bild sind. Nach etwa einer Stunde weiß es, was bei deiner Kamera üblich ist, getrennt für Tag und Nacht. Ist das Bild dreimal hintereinander deutlich schlechter, gilt es als unscharf. Starker Regen, Nebel oder Schmutz auf der Linse können genauso aussehen.</p>
+<ol><li>„Zugang testen“ anklicken. Dabei wird nichts verstellt.</li><li>„Jetzt scharfstellen“ anklicken, am besten bei Tag und ohne fahrende Autos. Das dauert bis zu einer Minute.</li><li>„Schärfe überwachen“ und auf Wunsch „selbst scharfstellen“ einschalten.</li></ol>
+<ul><li><b>So geht es vor:</b> Die Kamera stellt mit ihrem Autofokus scharf, das Plugin misst nach. Hilft das nicht, sucht es bei INSTAR-Kameras die beste Stellung in kleinen Schritten. Wird es nicht besser, stellt es den alten Fokus wieder ein, wenn die Kamera ihn nennt. Zoom und Blickrichtung bleiben unverändert.</li>
+<li><b>Kamera geschwenkt oder gezoomt?</b> Das Plugin merkt das am Bild. Steht die Kamera 10 Sekunden still, stellt es die Schärfe nach. Der Wechsel zwischen Tag- und Nachtbild kann ebenfalls als Bewegung zählen, auch dann schadet das Nachstellen nicht.</li>
+<li><b>Von selbst</b> stellt es bei unscharfem Bild höchstens dreimal am Tag nach, nach Bewegungen höchstens zwanzigmal.</li>
+<li><b>Kein Zugang?</b> Das Steuern braucht oft mehr Rechte als das Ansehen. Lege in der Kamera einen Benutzer an, der sie steuern darf, und trage ihn bei „Zugang zum Steuern und für ONVIF“ ein. Das Passwort wird nur auf deinem LoxBerry gespeichert.</li>
+<li><b>Andere Hersteller:</b> über ONVIF, wenn die Kamera einen Motorfokus hat. Dabei wird ihr Autofokus eingeschaltet. Sonst eine eigene Adresse eintragen. Kameras mit festem Fokus lassen sich nur von Hand scharfstellen.</li>
+<li><b>„Bild ist scharf“:</b> Damit lernt das Plugin den üblichen Wert neu, etwa nachdem du die Kamera gedreht hast.</li></ul>
+</section>
+
 <section id="h-onvif"><h3>Alarm der Kamera über ONVIF</h3>
 <p>ONVIF ist ein gemeinsamer Standard vieler Kamerahersteller. Das Plugin holt sich darüber die Alarme selbst ab. In der Kamera musst du keine Adresse eintragen.</p>
 <ol><li>In der Kamera ONVIF einschalten.</li><li>Bei <a href="index.php?tab=cameras">Kameras</a> auf „Verbindung testen“ klicken.</li><li>„Alarm über ONVIF verwenden“ einschalten und einmal durch das Bild gehen. Danach steht dort der letzte Alarm.</li></ol>
 <ul><li><b>Was zählt:</b> Bewegung, Person, Fahrzeug, überschrittene Linie, betretener Bereich und der Alarmeingang der Kamera. Geräusche, Tiere, Gesichter und die Türklingel zählen nicht.</li>
-<li><b>Anmeldung abgelehnt?</b> Das Plugin nimmt Benutzer und Passwort der Kamera. Manche Hersteller verlangen einen eigenen ONVIF-Benutzer. Lege ihn dann in der Kamera mit demselben Namen und Passwort an. Nach einer Ablehnung wartet das Plugin 30 Minuten, damit die Kamera den Benutzer nicht sperrt.</li>
+<li><b>Anmeldung abgelehnt?</b> Lege in der Kamera einen Benutzer mit dem Recht ONVIF an und trage ihn im Plugin bei „Bildschärfe“ → „Zugang zum Steuern und für ONVIF“ ein. Nach einer Ablehnung wartet das Plugin 30 Minuten, damit die Kamera den Benutzer nicht sperrt.</li>
+<li><b>INSTAR 2K+/4K:</b> Benutzer unter „System“ → „Benutzerverwaltung“ mit dem grünen Plus anlegen, Rechte „ONVIF (User)“ und PTZ-Steuerung. Name und Passwort je 8 bis 30 Zeichen ohne Umlaute, das Passwort mit Groß- und Kleinbuchstaben, Ziffer und Sonderzeichen. Unter „Netzwerk“ → „ONVIF“ einschalten. Lehnt die Kamera die Anmeldung trotzdem ab, dort „WS-Security“ einschalten. Die Kamera speichert Passwörter dann entschlüsselbar, nimm deshalb für ONVIF ein eigenes Passwort.</li>
 <li><b>Uhrzeit:</b> Den Unterschied zwischen den Uhren von Kamera und LoxBerry gleicht das Plugin aus.</li>
 <li><b>Nicht möglich</b> ist es bei Kameras ohne ONVIF-Ereignisse, das sind oft Akkukameras. Nimm dann einen anderen Auslöser.</li></ul>
 </section>

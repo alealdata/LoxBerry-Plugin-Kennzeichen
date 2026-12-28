@@ -17,6 +17,8 @@ function num($v, $min, $max, $name) {
 function str_in($a, $k, $max = 200) { return isset($a[$k]) && is_scalar($a[$k]) ? mb_substr(trim((string)$a[$k]), 0, $max) : ''; }
 function masked($cfg) {
     foreach ($cfg['cameras'] as &$c) $c['password'] = !empty($c['password']) ? '********' : '';
+    unset($c);
+    foreach ($cfg['cameras'] as &$c) if (!empty($c['focus']['password'])) $c['focus']['password'] = '********';
     return $cfg;
 }
 function save($cfg) {
@@ -32,7 +34,7 @@ $action = str_in($in, 'action');
 if (!$post && !in_array($action, array('image', 'event_image', 'template', 'journal_csv'), true)) fail('Nur per POST');
 $cfg = kz_config();
 
-if (!empty($cfg['consent']['ask']) && in_array($action, array('picture', 'try', 'flash_test', 'trigger', 'discover', 'speech_test', 'onvif_test'), true)) fail('Zuerst die Datenschutzerklärung bestätigen');
+if (!empty($cfg['consent']['ask']) && in_array($action, array('picture', 'try', 'flash_test', 'trigger', 'discover', 'speech_test', 'onvif_test', 'focus_test', 'focus'), true)) fail('Zuerst die Datenschutzerklärung bestätigen');
 
 switch ($action) {
 case 'get':
@@ -59,6 +61,7 @@ case 'save_camera':
     $n = array('id' => $id, 'name' => str_in($c, 'name', 60) ?: $id, 'url' => $url, 'user' => str_in($c, 'user', 100), 'password' => substr($pw, 0, 200),
                'roi' => $old && isset($old['roi']) ? $old['roi'] : null, 'zone' => $old && isset($old['zone']) ? $old['zone'] : null, 'ground' => $old && isset($old['ground']) ? $old['ground'] : null, 'video' => $old && isset($old['video']) ? $old['video'] : '',
                'watch' => $old && isset($old['watch']) ? $old['watch'] : array(), 'onvif' => $old && !empty($old['onvif']),
+               'motion' => $old && isset($old['motion']) ? $old['motion'] : null, 'focus' => $old && isset($old['focus']) ? $old['focus'] : null,
                'hide' => $old && isset($old['hide']) ? $old['hide'] : array(), 'hide_views' => $old && isset($old['hide_views']) ? $old['hide_views'] : array(),
                'hide_skip' => !empty($old['hide_skip']) ? $old['hide_skip'] : 0, 'hide_ask' => $old ? !empty($old['hide_ask']) : true);          // no pictures are kept until the user has answered
     $list = array();
@@ -240,6 +243,40 @@ case 'save_onvif':                                         // alarms of the came
     unset($o);
     if (!$found) fail('Kamera nicht gefunden');
     save($cfg);
+
+case 'save_motion':                                        // the plugin itself looks for movement
+    $found = false;
+    foreach ($cfg['cameras'] as &$o) if ($o['id'] === str_in($in, 'id', 20)) { $o['motion'] = array('on' => !empty($in['on']), 'level' => (int)num(isset($in['level']) ? $in['level'] : 2, 1, 3, 'Empfindlichkeit')); $found = true; }
+    unset($o);
+    if (!$found) fail('Kamera nicht gefunden');
+    save($cfg);
+
+case 'save_focus':                                         // sharpness: watching, focusing, own access for controlling
+    $f = isset($in['focus']) && is_array($in['focus']) ? $in['focus'] : fail('Keine Daten');
+    $found = false;
+    foreach ($cfg['cameras'] as &$o) if ($o['id'] === str_in($in, 'id', 20)) {
+        $how = str_in($f, 'how', 10);
+        if (!in_array($how, array('', 'instar', 'onvif', 'url'), true)) fail('Weg zum Scharfstellen unbekannt');
+        $url = str_in($f, 'url', 500);
+        if ($how === 'url') {
+            if (!preg_match('#^https?://[^\s"\'<>@]+$#i', $url)) fail('Eigene Adresse muss mit http:// oder https:// beginnen und darf keine Anmeldung enthalten');
+            if (strcasecmp((string)parse_url($url, PHP_URL_HOST), (string)parse_url($o['url'], PHP_URL_HOST)) !== 0) fail('Die eigene Adresse muss zur selben Kamera führen');
+        }
+        $user = str_in($f, 'user', 100);
+        $pw = isset($f['password']) && is_string($f['password']) ? $f['password'] : '';
+        if ($pw === '********') $pw = isset($o['focus']['password']) ? $o['focus']['password'] : '';
+        $o['focus'] = array('watch' => !empty($f['watch']), 'auto' => !empty($f['watch']) && !empty($f['auto']), 'how' => $how, 'url' => $url, 'user' => $user, 'password' => $user === '' ? '' : substr($pw, 0, 200));
+        $found = true;
+    }
+    unset($o);
+    if (!$found) fail('Kamera nicht gefunden');
+    save($cfg);
+
+case 'focus_test':
+    out(kz_cli('focus-test', array('camera' => str_in($in, 'id', 20)), 40));
+
+case 'focus':
+    out(kz_cli(empty($in['ok']) ? 'focus' : 'focus-ok', array('camera' => str_in($in, 'id', 20)), 10));
 
 case 'onvif_test':
     out(kz_cli('onvif-test', array('camera' => str_in($in, 'id', 20)), 40));
