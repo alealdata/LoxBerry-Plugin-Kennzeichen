@@ -39,10 +39,11 @@ import focus
 import presence
 import proofs
 import speech
+import tune
 import udp
 import waste
 
-VERSION = "0.9.9"
+VERSION = "0.9.10"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -62,7 +63,10 @@ PICTURES_MAX, WRONG_DAYS = 400, 30
 SPOKEN_FILE = os.path.join(DATADIR, "spoken.json")            # last sentence of each text input, also after a restart
 WASTE_FILE = os.path.join(DATADIR, "waste.json")              # which messages have been sent
 UNKNOWN_MAX, UNKNOWN_S = 50, 7 * 86400
+TUNE_FILE = os.path.join(DATADIR, "tune.json")                # picture settings of the camera: old values, proposal
 FOCUS_FILE = os.path.join(DATADIR, "focus.json")              # usual sharpness of each camera by day and by night
+SOFT_CONF = 0.5                                                # readings of an own plate below that are worthless
+IDLE_MAX, IDLE_S, IDLE_LONG_S = 3, 20, 120                    # alarms without a result before the next one waits, by how much more each time
 PRESENCE_FILE = os.path.join(DATADIR, "presence.json")
 JOURNAL_MAX = 5000
 COURIER_S = 45                 # how often to look whether the delivery vehicle is still there
@@ -493,6 +497,8 @@ class Camera:
         self.sent, self.full = {}, 0
         self.watcher, self.flash = None, {}                    # headlight flash: process and what the page shows
         self.opened = {}
+        self.idle, self.late, self.done = 0, 0, 0              # alarms of the camera without any result in a row, one put off, end of the last scan
+        self.tune = {}                                         # test of the picture settings, for the page
         self.look, self.focus, self.blur = {}, {}, 0           # movement in the picture, sharpness for the page, blurred readings in a row
         self.gate = 0                                          # last movement of the garage door
         self.near, self.lit = {}, []                           # plates just confirmed {id: ts}, flashes not used yet
@@ -520,6 +526,7 @@ class Daemon:
         self.wrong, self.wrong_mtime = read_json(WRONG_FILE, {}) or {}, self._mtime(WRONG_FILE)
         self.worker_error, self.warned = "", {}
         self.proofs = proofs.Proofs()
+        self.tune_ts = 0
         self.onvif = {}                                       # camera id: subscription to the alarms of this camera
         self.looker, self.look_ts = None, 0
         self.sharp = read_json(FOCUS_FILE, {}) or {}
@@ -630,7 +637,7 @@ class Daemon:
             self.onvif.pop(i).stop()
         for i, c in want.items():
             if i not in self.onvif:
-                self.onvif[i] = onvif.Listener(c, lambda cid, name: self.trigger(cid, "ONVIF (%s)" % name), log)
+                self.onvif[i] = onvif.Listener(c, self.alarm, log)
                 self.onvif[i].start()
 
     def look_check(self):
@@ -762,6 +769,102 @@ class Daemon:
         if c.focus.get("bad") and self.cfg["notify"]["enabled"] and self.cfg["notify"]["camera"]:
             notify("Kennzeichenerkennung: Das Bild der Kamera %s ist unscharf und ließ sich nicht scharfstellen." % (cam.get("name") or cid))
 
+    # ---- picture settings of the camera
+    def tuned(self, cid, **change):
+        """what is known about the settings of a camera; written to the disk so that a test that was cut off can be put back"""
+        d = read_json(TUNE_FILE, {}) or {}
+        if change:
+            d[cid] = {k: v for k, v in dict(d.get(cid) or {}, **change).items() if v is not None}
+            write_json(TUNE_FILE, d, 0o600)
+        return d.get(cid) or {}
+
+    def tune_state(self, c, **change):
+        d = self.tuned(c.id)
+        c.tune = dict({k: d.get(k) for k in ("before", "after", "rows", "found", "old", "applied", "ts")}, busy=False, text="", ok=True, testing=bool(d.get("testing")))
+        c.tune.update(change)
+
+    def ask_tune(self, cid, what):
+        c = self.cams.get(cid)
+        if c and not c.tune.get("busy"):
+            self.tune_state(c, busy=True, text={"Kameratest": "Test startet", "Kamerawerte": "Werte werden übernommen"}.get(what, "Alte Werte werden eingestellt"))
+            self.jobs.put((cid, what))
+
+    def tune_check(self):
+        """a restart or a lost connection in the middle of a test: the camera must not stay like that"""
+        if time.time() < self.tune_ts:
+            return
+        self.tune_ts = time.time() + 60
+        for c in list(self.cams.values()):
+            if self.tuned(c.id).get("testing"):
+                self.ask_tune(c.id, "Kameratest zurück")
+            elif not c.tune:
+                self.tune_state(c)
+
+    def do_tune(self, cid, what):
+        c, cam = self.cams.get(cid), next((x for x in self.cfg["cameras"] if x["id"] == cid), None)
+        if not c or not cam or self.cfg["consent"]["ask"]:
+            return
+        text, ok = "", True
+        try:
+            ctl, d = tune.Camera(cam), self.tuned(cid)
+            if what == "Kameratest":
+                text = self.tune_test(c, cam, ctl)
+            elif what == "Kamerawerte":
+                if not d.get("found"):
+                    raise focus.FocusError("Zuerst testen")
+                if not d.get("applied"):
+                    now = ctl.read()                           # what applies now, not at the time of the test
+                    self.tuned(cid, old={k: now[k] for k in d["found"] if k in now}, applied=True)
+                ctl.write(d["found"])
+                text = "Neue Werte übernommen"
+            else:
+                if d.get("old"):
+                    ctl.write(d["old"])
+                self.tuned(cid, testing=None, applied=None, **({} if d.get("testing") else {"found": None, "rows": None}))
+                text = "Die alten Werte gelten wieder"
+            if what != "Kameratest":                           # the usual sharpness is another one now
+                self.sharp.pop(cid, None)
+                self.save_sharp()
+            log("INFO", "%s: Kamerawerte: %s" % (cid, text))
+        except (focus.FocusError, WorkerError, OSError) as e:
+            ok, text = False, str(e) if not isinstance(e, OSError) else "Werte nicht speicherbar"
+            if self.tuned(cid).get("testing"):
+                text += ". Die alten Werte sind noch nicht zurückgestellt, das Plugin versucht es jede Minute wieder"
+            log("WARNING", "%s: Kamerawerte: %s" % (cid, text))
+        finally:
+            self.tune_state(c, ok=ok, text=text)
+            c.recheck = sorted(c.recheck + [time.time() + 5])       # alarms were ignored meanwhile
+
+    def tune_test(self, c, cam, ctl):
+        cars = [{"id": i, "pos": p["pos"]} for i, p in c.presence.items()
+                if p.get("present") and p.get("pos") and not p.get("hidden") and not presence.inside(p["pos"], cam.get("zone"))]
+        if not cars:
+            raise focus.FocusError("Zum Messen muss mindestens ein eigenes Auto sichtbar geparkt sein")
+        if not ctl.night():
+            raise focus.FocusError("Bitte bei Dunkelheit testen, wenn die Kamera im Nachtmodus ist")
+        if self.tuned(c.id).get("applied"):
+            raise focus.FocusError("Zuerst „Wieder wie vorher“ anklicken")
+        r = self.cfg["recognition"]
+
+        def measure():
+            x = self.worker.call({"cmd": "readable", "camera": cam, "threads": r["threads"], "vehicles": self.cfg["vehicles"], "tolerant": r["tolerant"], "expect": cars}, 90)
+            if not x.get("ok"):
+                raise focus.FocusError(x.get("error") or "Kein Bild der Kamera")
+            return round(sum(x["scores"].values()) / len(cars), 3)
+        old, t0 = ctl.read(), time.time()
+        log("INFO", "%s: Kamerawerte werden getestet, bisher: %s" % (c.id, ", ".join("%s %s" % (tune.NAMES[k], n) for k, n in old.items())))
+        self.tuned(c.id, testing=True, old=old, found=None, rows=None)
+        stop = lambda: c.id in self.pending or c.gate > t0 or not self.running  # noqa: E731
+        try:
+            x = tune.run(ctl, old, measure, stop, tell=lambda t: c.tune.update(text="Teste: " + t))
+        finally:
+            if ctl.read() == old:                              # otherwise tune_check goes on trying
+                self.tuned(c.id, testing=None)
+        self.tuned(c.id, ts=int(time.time()), before=x["before"], after=x["after"], rows=x["rows"], found=x["found"] or None)
+        for row in x["rows"]:
+            log("INFO", "%s: Kamerawerte: %s: %d %%" % (c.id, row["text"], round(100 * row["score"])))
+        return "Test fertig. Die alten Werte gelten wieder" + ("" if x["found"] else ". Besser als bisher geht es nicht")
+
     def on_value(self, topic, payload, retained):
         self.proofs.message(topic, payload, retained)
         for cam in self.cfg["cameras"]:
@@ -789,6 +892,17 @@ class Daemon:
         if cmd == "scan":
             self.trigger(cid, "MQTT")
 
+    def alarm(self, cid, name):
+        """alarm of the camera. Many cameras report "motion" all the time (rain, insects, trees). When that has led to nothing several
+        times and the plugin watches the picture itself, the next one waits a little; it is never dropped"""
+        c = self.cams.get(cid)
+        if c and name == "Bewegung" and c.idle >= IDLE_MAX and c.look.get("ok"):
+            pause = min(IDLE_S * (c.idle - IDLE_MAX + 1), IDLE_LONG_S)
+            if time.time() < c.done + pause:
+                c.late = c.late or c.done + pause
+                return
+        self.trigger(cid, "ONVIF (%s)" % name)
+
     def trigger(self, cid, source):
         if self.cfg["consent"]["ask"]:
             log("WARNING", "Keine Erkennung: Die Datenschutzerklärung im Plugin ist noch nicht bestätigt")
@@ -798,6 +912,8 @@ class Daemon:
                 if cid not in self.cams:
                     log("WARNING", "Auslösung für unbekannte Kamera „%s“ (%s)" % (cid[:40], source))
                 return False
+            if self.cams[cid].tune.get("busy") and source.startswith(("ONVIF", "Bewegung im Bild", "Nachkontrolle")):
+                return False                              # the test itself changes the picture; it looks again at the end
             if cid in self.pending:
                 return True                               # already waiting or running
             self.pending.add(cid)
@@ -811,7 +927,7 @@ class Daemon:
         except OSError:
             return
         for n in names:
-            m = re.match(r"^(?:scan|flash|flashmail|focus|focusok)\.([a-z0-9_]{1,20})$", n)
+            m = re.match(r"^(?:scan|flash|flashmail|focus|focusok|tune|tuneset|tuneundo)\.([a-z0-9_]{1,20})$", n)
             path = os.path.join(QUEUE_DIR, n)
             try:
                 age = time.time() - os.path.getmtime(path)
@@ -824,6 +940,8 @@ class Daemon:
                     self.save_sharp()
                     if m.group(1) in self.cams:
                         self.cams[m.group(1)].focus, self.cams[m.group(1)].blur = {}, 0
+                elif n.startswith("tune"):
+                    self.ask_tune(m.group(1), {"tune": "Kameratest", "tuneset": "Kamerawerte"}.get(n.split(".")[0], "Kamerawerte zurück"))
                 elif n.startswith("focus."):
                     c = self.cams.get(m.group(1))
                     if c and not c.focus.get("busy"):
@@ -848,6 +966,12 @@ class Daemon:
                 except Exception as e:  # noqa: BLE001
                     log("ERROR", "%s: Scharfstellen: interner Fehler: %s" % (cid, type(e).__name__))
                 continue
+            if source.startswith(("Kameratest", "Kamerawerte")):
+                try:
+                    self.do_tune(cid, source)
+                except Exception as e:  # noqa: BLE001
+                    log("ERROR", "%s: Kamerawerte: interner Fehler: %s" % (cid, type(e).__name__))
+                continue
             try:
                 self.scan(cid, source)
             except Exception as e:  # noqa: BLE001
@@ -855,6 +979,10 @@ class Daemon:
             finally:
                 with self.lock:
                     self.pending.discard(cid)
+
+    def situation(self, c):
+        """what a scan can change; the same before and after = nothing has happened"""
+        return c.vals["counter"], [(i, p.get("present"), p.get("hidden"), p.get("missing")) for i, p in sorted(c.presence.items())], bool(c.courier)
 
     # ---- one recognition
     def scan(self, cid, source=""):
@@ -866,8 +994,10 @@ class Daemon:
         vote = plates.Vote(self.cfg["vehicles"], r["min_hits"], r["min_conf"], r["tolerant"])
         res = {}
         reported, times, repeat = set(), [], self.cfg["repeat_minutes"] * 60
-        tracks, view, r_min, final, spots, held = {}, [], r["min_conf"], set(), {}, set()
-        c.vals["busy"] = 1
+        tracks, view, r_min, final, spots, held, looks = {}, [], r["min_conf"], set(), {}, set(), {}
+        soft = {}                                              # own vehicles that were read, but not clearly: headlights dazzle the camera
+        c.vals["busy"], c.late = 1, 0
+        before = self.situation(c)
         self.publish(c)
         door = source.startswith("Auslöser ")
         by_hand, seconds = door or source in ("HTTP", "MQTT"), max(r["seconds"], DOOR_S) if door else r["seconds"]
@@ -884,6 +1014,7 @@ class Daemon:
             w, h = f.get("size") or (0, 0)
             for p in f["plates"]:
                 v = plates.find_vehicle(p["text"], self.cfg["vehicles"], r["tolerant"])
+                self.soften(soft, p, v, w, h)
                 if not v and w and p.get("box"):
                     spots.setdefault(plates.normalize(p["text"]), []).append(((p["box"][0] + p["box"][2]) / 2.0 / w, (p["box"][1] + p["box"][3]) / 2.0 / h))
                 if not v or not w or p["conf"] < r_min or p.get("weakest", 1) < 0.5 or not p.get("box"):
@@ -893,6 +1024,12 @@ class Daemon:
                 t = tracks.setdefault(v["id"], presence.Track(pos, width))
                 t.add(pos, width)
                 t.visible = t.visible or bool(f.get("final"))
+            looks.update({int(i): x for i, x in (f.get("looks") or {}).items()})
+            for i, x in (f.get("stands") or {}).items():       # its place looks the same: plate unreadable, but the car is there
+                p = c.presence.get(int(i)) or {}
+                if p.get("present") and p.get("pos") and not p.get("hidden") and int(i) not in tracks:
+                    still.setdefault(int(i), (tuple(p["pos"]), p.get("width") or 0.03))
+                    looks[int(i)] = x
             for vid, (pos, width) in still.items():
                 held.add(vid)
                 t = tracks.setdefault(vid, presence.Track(pos, width))
@@ -915,7 +1052,7 @@ class Daemon:
                                     "threads": r["threads"], "out": picture_file(cid), "vehicles": self.cfg["vehicles"],
                                     "tolerant": r["tolerant"], "whole": r["whole"], "show_unknown": self.cfg["keep_unknown"],
                                     # behind the garage door nothing can be seen: do not search there
-                                    "expect": [{"id": i, "pos": p["pos"], "width": p.get("width")} for i, p in c.presence.items()
+                                    "expect": [{"id": i, "pos": p["pos"], "width": p.get("width"), "look": p.get("look")} for i, p in c.presence.items()
                                                if p.get("present") and p.get("pos") and not p.get("hidden") and not presence.inside(p["pos"], cam.get("zone"))],
                                     # after a trigger the car may still be on its way, otherwise do not wait
                                     "wait": seconds if by_hand else 0}, seconds + 150, on_frame)
@@ -933,7 +1070,9 @@ class Daemon:
                     log("WARNING", "%s: %s, keine Bilder gespeichert" % (cid, "Öffentliche Grenze noch nicht festgelegt" if cam.get("hide_ask") else "Blick der Kamera passt nicht zur öffentlichen Grenze"))
                 c.turned = {"why": "ask" if cam.get("hide_ask") else "view", "view": list(view)} if res.get("turned") else None
                 ok = vote.confirmed_known()
-                self.update_presence(c, cam, {i: t for i, t in tracks.items() if i in ok or i in held}, view, source, t0)
+                likely = self.likely(c, cam, soft, set(ok) | held, door or c.gate > t0 - GATE_S, vote)
+                tracks.update({i: soft[i]["track"] for i in likely})
+                self.update_presence(c, cam, {i: t for i, t in tracks.items() if i in ok or i in held or i in likely}, view, source, t0, looks)
                 if door:
                     c.recheck = sorted(c.recheck + [time.time() + s for s in DOOR_RECHECK_S])
         except WorkerError as e:
@@ -957,7 +1096,42 @@ class Daemon:
         self.publish(c)
         if not c.error and not self.worker_error:
             self.look_for_courier(c, res.get("foreign", 0), foreign, final, source, spots)
+        c.done = time.time()
+        if self.situation(c) != before or not source.startswith(("ONVIF (Bewegung)", "Nachkontrolle")):
+            c.idle = 0
+        elif source != "Nachkontrolle":
+            c.idle += 1
         self.take_shots(c)                                     # last, so that no message has to wait for it
+
+    def soften(self, soft, p, v, w, h):
+        """collects the readings of own vehicles that are not good enough one by one"""
+        exact = bool(v)
+        v = v or p["conf"] >= self.cfg["recognition"]["min_conf"] and plates.misread(p["text"], self.cfg["vehicles"])
+        if not v or not w or not p.get("box") or p["conf"] < SOFT_CONF:
+            return
+        x1, y1, x2, y2 = p["box"]
+        pos, width = ((x1 + x2) / 2.0 / w, (y1 + y2) / 2.0 / h), (x2 - x1) / float(w)
+        s = soft.setdefault(v["id"], {"exact": 0, "like": 0, "conf": 0, "track": presence.Track(pos, width)})
+        s["exact" if exact else "like"] += 1
+        s["conf"] = max(s["conf"], p["conf"])
+        s["track"].add(pos, width)
+
+    def likely(self, c, cam, soft, clear, gate, vote):
+        """which of them count for coming and leaving: the whole plate read several times, or a car that comes out of the own garage and was
+        read nearly right. It never counts as recognised: no message to the Miniserver "vehicle recognised", nothing for opening a door"""
+        out, names = set(), {v["id"]: v["name"] for v in self.cfg["vehicles"]}
+        for i, s in soft.items():
+            if i in clear:
+                continue
+            t = s["track"]
+            if s["exact"] >= 2 or gate and s["exact"] + s["like"] >= 3 and t.moved and presence.inside(t.first, cam.get("zone")):
+                out.add(i)
+            if t.moved or not (c.presence.get(i) or {}).get("present"):
+                log("INFO", "%s: %s nur unsicher gelesen (%d Bilder, höchstens %d %%)%s" % (c.id, names.get(i, "?"), s["exact"] + s["like"], round(100 * s["conf"]),
+                                                                                          ", zählt für Ankunft und Abfahrt" if i in out else ""))
+        if gate and not out and vote.weak:
+            log("INFO", "%s: Torbewegung: %d Kennzeichen waren nicht lesbar" % (c.id, vote.weak))
+        return out
 
     def parked(self, c, f):
         """At night a plate may be overexposed: unreadable, or one or two characters wrong. If it is exactly where an own car is parked,
@@ -1289,7 +1463,7 @@ class Daemon:
         c.said = {k: t for k, t in c.said.items() if now - t < 3600}
         self.publish(c)
 
-    def update_presence(self, c, cam, tracks, view, source, t0=0):
+    def update_presence(self, c, cam, tracks, view, source, t0=0, looks=None):
         """decides for every own vehicle: arrived, left or no change"""
         changed, again = False, False
         for v in self.cfg["vehicles"]:
@@ -1299,6 +1473,10 @@ class Daemon:
             event, new = presence.decide(old, t, cam.get("zone"), presence.same_view(old.get("view"), view), cam.get("ground"), c.gate > (t0 or time.time()) - GATE_S, time.time())
             if t and view:
                 new["view"] = list(view)
+            look = (looks or {}).get(v["id"])
+            if t and look and new.get("present"):
+                changed = changed or not old.get("look")
+                new["look"] = look
             if new.get("hidden") and not old.get("hidden"):
                 changed = True
                 log("INFO", "%s: %s ist in der Garage" % (c.id, v["name"]))
@@ -1581,7 +1759,7 @@ class Daemon:
               "proofs": {str(v["id"]): self.proof_state(v) for v in self.cfg["vehicles"] if v["access"]["proofs"]}}
         for c in list(self.cams.values()):
             st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan, "flash": c.flash,
-                                   "onvif": dict(self.onvif[c.id].state) if c.id in self.onvif else None, "look": c.look, "focus": c.focus, "picture_ts": picture_time(c.id), "turned": c.turned,
+                                   "onvif": dict(self.onvif[c.id].state) if c.id in self.onvif else None, "look": c.look, "focus": c.focus, "tune": c.tune, "picture_ts": picture_time(c.id), "turned": c.turned,
                                    "presence": {str(i): {"present": p.get("present"), "since": p.get("since", 0), "hidden": bool(p.get("hidden"))} for i, p in c.presence.items()}}
         write_json(STATE_FILE, st)
 
@@ -1617,12 +1795,15 @@ class Daemon:
                     self.courier_day(c)
                     self.tidy_unknown()
                 self.publish(c)
+                if c.late and time.time() >= c.late:
+                    self.trigger(c.id, "ONVIF (Bewegung)")
                 if c.recheck and time.time() >= c.recheck[0]:
                     c.recheck.pop(0)
                     self.trigger(c.id, "Nachkontrolle")
             if time.time() - last >= 2:
                 last = time.time()
                 self.look_check()
+                self.tune_check()
                 self.counter = (self.counter + 1) % 1000
                 if self.mqtt and self.mqtt.connected:
                     self.mqtt.publish(self.mqtt.prefix + "/status/zaehler", self.counter, retain=False)
@@ -1856,11 +2037,11 @@ def main():
             out = {"ok": True, "message": "An %s gesendet" % z["name"]}
         elif a.action == "proofs":
             out = {"ok": True, "list": proofs.suggest(*proofs.known())}
-        elif a.action in ("trigger", "flash-test", "flash-mail", "focus", "focus-ok"):
+        elif a.action in ("trigger", "flash-test", "flash-mail", "focus", "focus-ok", "tune", "tune-set", "tune-undo"):
             if not re.match(r"^[a-z0-9_]{1,20}$", a.camera):
                 raise ValueError("Kamera fehlt")
             os.makedirs(QUEUE_DIR, exist_ok=True)
-            open(os.path.join(QUEUE_DIR, {"trigger": "scan.", "flash-test": "flash.", "flash-mail": "flashmail.", "focus": "focus.", "focus-ok": "focusok."}[a.action] + a.camera), "w").close()
+            open(os.path.join(QUEUE_DIR, {"trigger": "scan.", "flash-test": "flash.", "flash-mail": "flashmail.", "focus": "focus.", "focus-ok": "focusok.", "tune": "tune.", "tune-set": "tuneset.", "tune-undo": "tuneundo."}[a.action] + a.camera), "w").close()
             out = {"ok": True}
         elif a.action == "info-mail":
             with open(a.file, encoding="utf-8") as f:

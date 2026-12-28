@@ -550,7 +550,7 @@ def scan(req, requests):
     end, wait = begin + base, float(req.get("wait", base))
     LAST.update(views=[], place=None, first=None, final=None)
     SHOTS.clear()
-    moved, confirm, strange = False, [], {}
+    moved, confirm, strange, standing = False, [], {}, set()
 
     def grab():
         while True:
@@ -588,6 +588,17 @@ def scan(req, requests):
         if st["best"] is None or score >= st["best"][0]:            # the most telling picture, otherwise the newest
             st["best"] = (score, img, res)
         extra = {} if parts and not final else {"view": src.view}
+        if final:                                              # the plate may be overexposed: does the car itself still stand there?
+            h, w = img.shape[:2]
+            looks = {i: place(img, ((b[0] + b[2]) / 2.0 / w, (b[1] + b[3]) / 2.0 / h), (b[2] - b[0]) / float(w)) for i, b in ids.items()}
+            stay = {}
+            for e in req.get("expect") or []:
+                if e["id"] not in ids and e.get("look") and e.get("width"):
+                    now = place(img, e["pos"], e["width"])
+                    if presence.same_place(e["look"], now):
+                        stay[e["id"]] = now
+            standing.update(stay)
+            extra.update(looks=looks, stands=stay)
         answer(type="frame", n=st["n"], plates=res, ms=int((time.time() - t) * 1000), size=[img.shape[1], img.shape[0]],
                full=not parts, final=final, **extra)
         return ids
@@ -655,7 +666,7 @@ def scan(req, requests):
             must = set(spots)
             there = set()
             if last_full and spots:                              # quick: only where the own vehicles were last
-                there = set(look(img, [spot(p, w, h) for p in list(spots.values()) + list(strange.values())[-3:]], True))
+                there = set(look(img, [spot(p, w, h) for p in list(spots.values()) + list(strange.values())[-3:]], True)) | standing
             if last_full and not spots:
                 look(img, None, True, 720)                       # nobody found: once more with smaller parts
             elif not last_full or must - there:
@@ -674,6 +685,17 @@ def scan(req, requests):
         except (OSError, CameraError):
             pass                                              # the result counts, not the picture
     return {"frames": st["n"], "foreign": len(LAST["views"]), "turned": st["turned"]}
+
+
+def place(img, pos, width):
+    """small grey picture of a parked car around its plate: 3 plates wide, 2 plate widths high"""
+    import cv2
+    h, w = img.shape[:2]
+    bw, bh = 1.5 * width * w, width * w
+    part = img[int(max(0, pos[1] * h - bh)):int(pos[1] * h + bh), int(max(0, pos[0] * w - bw)):int(pos[0] * w + bw)]
+    if min(part.shape[:2]) < 8:
+        return []
+    return [int(v) for v in cv2.cvtColor(cv2.resize(part, (24, 14), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).flatten()]
 
 
 def shrink(img, width=1280):
@@ -786,6 +808,27 @@ def sharp(req, _requests):
     return {"value": vals[len(vals) // 2] if vals else None, "night": out[-1][1], "view": src.view}
 
 
+def readable(req, _requests):
+    """how surely the plates of the parked own cars are read, 0..1 on average over several pictures"""
+    a, vehicles, spots = analyzer("plates", int(req.get("threads") or 2)), req.get("vehicles") or [], req["expect"]
+    src, sums, n = open_camera(req["camera"]), dict.fromkeys([e["id"] for e in spots], 0.0), 6
+    try:
+        for _ in range(n):
+            img = src.grab()
+            h, w = img.shape[:2]
+            best = {}
+            for p in a.analyze(img, None, [spot(e["pos"], w, h) for e in spots]):
+                v = plate_rules.find_vehicle(p["text"], vehicles, bool(req.get("tolerant", True)))
+                if v and v["id"] in sums:
+                    best[v["id"]] = max(best.get(v["id"], 0), (p["conf"] + p["weakest"]) / 2.0)
+            for i, x in best.items():
+                sums[i] += x
+            time.sleep(0.5)
+    finally:
+        src.close()
+    return {"scores": {str(i): round(x / n, 3) for i, x in sums.items()}}
+
+
 def picture(req, _requests):
     import cv2
     cam, view = req["camera"], None
@@ -837,7 +880,7 @@ def main():
         req = requests.get()
         if req is None:
             break
-        fn = {"ping": ping, "scan": scan, "picture": picture, "lettering": read_lettering, "shot": shot, "sharp": sharp}.get(req.get("cmd"))
+        fn = {"ping": ping, "scan": scan, "picture": picture, "lettering": read_lettering, "shot": shot, "sharp": sharp, "readable": readable}.get(req.get("cmd"))
         if not fn:
             continue                                    # a late "stop"
         cam = req.get("camera") or {}

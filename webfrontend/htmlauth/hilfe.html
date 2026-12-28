@@ -83,6 +83,16 @@
 <li><b>Andere Hersteller:</b> über ONVIF, wenn die Kamera einen Motorfokus hat. Dabei wird ihr Autofokus eingeschaltet. Sonst eine eigene Adresse eintragen. Kameras mit festem Fokus lassen sich nur von Hand scharfstellen.</li>
 <li><b>„Bild ist scharf“:</b> Damit lernt das Plugin den üblichen Wert neu, etwa nachdem du die Kamera gedreht hast.</li></ul>
 </section>
+<section id="h-tune"><h3>Kamera für Kennzeichen einstellen</h3>
+<p>Nachts überstrahlt das Infrarotlicht der Kamera oft die Kennzeichen, und Scheinwerfer blenden sie. Das Plugin sucht dafür bessere Werte. Das geht derzeit nur mit INSTAR-Kameras der Serie 2K+.</p>
+<ol><li>Bei „Zugang zum Steuern und für ONVIF“ einen Benutzer eintragen, der Einstellungen der Kamera ändern darf, und speichern.</li>
+<li>Bei Dunkelheit „Einstellungen testen“ anklicken. Mindestens ein eigenes Auto muss sichtbar geparkt und als „da“ erkannt sein. Der Test dauert zwei bis drei Minuten.</li>
+<li>Ergebnis ansehen und auf Wunsch „Übernehmen“ anklicken. Die Werte bleiben dann dauerhaft in der Kamera.</li></ol>
+<ul><li><b>Was getestet wird:</b> WDR bei Nacht, Stärke des Infrarotlichts und ISO-Obergrenze. Andere Einstellungen bleiben unverändert.</li>
+<li><b>Während des Tests</b> wird das Bild heller und dunkler. Bewegungsalarme wertet das Plugin erst danach aus. Bewegt sich das Garagentor, bricht es den Test ab und stellt die alten Werte ein.</li>
+<li><b>Zurück:</b> „Wieder wie vorher“ stellt deine alten Werte wieder ein. Fällt während des Tests der Strom oder das Netz aus, holt das Plugin das von selbst nach.</li>
+<li><b>Grenzen:</b> Gemessen wird an geparkten Autos. Ob es auch bei Scheinwerfern reicht, zeigt erst eine Fahrt mit Licht. Weniger Infrarot heißt, dass die Kamera nachts weniger weit sieht.</li></ul>
+</section>
 
 <section id="h-onvif"><h3>Alarm der Kamera über ONVIF</h3>
 <p>ONVIF ist ein gemeinsamer Standard vieler Kamerahersteller. Das Plugin holt sich darüber die Alarme selbst ab. In der Kamera musst du keine Adresse eintragen.</p>
@@ -98,7 +108,7 @@
 <p>Löst die Kamera nicht aus, sieht das Plugin ein Auto nicht. Bei <a href="index.php?tab=cameras">Kameras</a> kannst du deshalb weitere Auslöser wählen, zum Beispiel den Kontakt am Garagentor oder den Taster im Auto. Zur Auswahl steht, was über MQTT ankommt.</p>
 <p>Nach so einem Auslöser läuft die Erkennung mindestens 40 Sekunden und schaut nach 1 und 2,5 Minuten noch einmal nach.</p>
 <p><b>INSTAR-Kameras:</b> Trage in der Kamera unter „Smarthome“ → „MQTT“ den Broker deines LoxBerry ein. Danach steht hier „Alarm der Kamera“ zur Auswahl. So bleiben die drei Plätze im Alarmserver der Kamera frei. Ist dort die Objekterkennung an, muss unter „Alarm“ → „Aktionen“ auch „Fahrzeuge voraussetzen“ an sein, sonst unterdrückt die Kamera Alarme durch Autos.</p>
-<p><b>Nachts</b> überstrahlt das Infrarotlicht mancher Kameras das Kennzeichen. Verringere dann in der Kamera die Stärke des Infrarotlichts oder die Belichtung. Steht ein eigenes Auto unverändert auf seinem Platz, gilt es auch mit unlesbarem Kennzeichen als da. Sieht ein Kennzeichen einem eigenen zum Verwechseln ähnlich, etwa H statt M oder 8 statt 3, zählt es nicht als fremdes Fahrzeug. Als erkannt gilt es damit aber auch nicht.</p>
+<p><b>Nachts</b> überstrahlt das Infrarotlicht mancher Kameras das Kennzeichen. Verringere dann in der Kamera die Stärke des Infrarotlichts oder die Belichtung. Steht ein eigenes Auto unverändert auf seinem Platz, gilt es auch mit unlesbarem Kennzeichen als da. Dafür merkt sich das Plugin, wie der Stellplatz mit dem Auto aussieht. Sieht ein Kennzeichen einem eigenen zum Verwechseln ähnlich, etwa H statt M oder 8 statt 3, zählt es nicht als fremdes Fahrzeug. Als erkannt gilt es damit aber auch nicht. Blenden Scheinwerfer und wird ein eigenes Kennzeichen mehrmals nur unsicher gelesen, zählt das für Ankunft und Abfahrt, aber nicht für das Garagentor.</p>
 </section>
 
 <section id="h-vehicles"><h3>Fahrzeuge</h3>

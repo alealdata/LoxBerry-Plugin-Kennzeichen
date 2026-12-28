@@ -1319,6 +1319,81 @@ class Focus(unittest.TestCase):
             out.append(d.jobs.get()[1])
         return out
 
+    def test_tune(self):
+        """picture settings: a proposal, nothing stays changed without consent, everything can be undone"""
+        class Cam:
+            def __init__(self, best_ir=50):
+                self.v, self.best, self.broken, self.dark = {"wdr": 0, "ir": 100, "iso": 16}, best_ir, False, True
+            def night(self): return self.dark
+            def read(self): return dict(self.v)
+            def write(self, values):
+                if self.broken:
+                    raise kz.focus.FocusError("Kamera antwortet nicht")
+                self.v.update(values)
+        T, cam, old = kz.tune, Cam(), {"wdr": 0, "ir": 100, "iso": 16}
+        score = lambda: round(1 - abs(cam.v["ir"] - cam.best) / 100.0, 3)  # noqa: E731
+        r = T.run(cam, old, score, sleep=lambda s: None)
+        self.assertEqual((r["found"], r["before"], r["after"], cam.v), ({"wdr": 1, "ir": 50}, .5, 1.0, old))
+        with self.assertRaises(T.Stopped):
+            T.run(cam, old, score, lambda: cam.v["ir"] < 100, lambda s: None)
+        self.assertEqual(cam.v, old)
+        self.assertEqual((T.steps("wdr", 1), T.steps("ir", 12), T.steps("iso", 3), T.steps("iso", 2)), ([], [], [2], []))
+        if os.path.exists(kz.TUNE_FILE):
+            os.remove(kz.TUNE_FILE)
+        d, c = self.daemon()
+        real, settle = T.Camera, T.SETTLE_S
+        T.Camera, T.SETTLE_S = lambda _cam: cam, 0
+        self.addCleanup(setattr, T, "Camera", real); self.addCleanup(setattr, T, "SETTLE_S", settle)
+        sleep = T.run.__defaults__
+        T.run.__defaults__ = (sleep[0], lambda s: None, sleep[2])
+        self.addCleanup(setattr, T.run, "__defaults__", sleep)
+        d.worker.call = lambda req, timeout, on_frame=None: {"ok": True, "scores": {"1": score()}}
+        d.do_tune("e", "Kameratest")
+        self.assertIn("geparkt", c.tune["text"])
+        c.presence[1] = {"present": 1, "pos": [.5, .2], "width": .04}
+        cam.dark = False
+        d.do_tune("e", "Kameratest")
+        self.assertIn("Dunkelheit", c.tune["text"])
+        cam.dark = True
+        d.do_tune("e", "Kameratest")
+        self.assertEqual((c.tune["ok"], c.tune["found"], c.tune["applied"], c.tune["testing"], cam.v), (True, {"wdr": 1, "ir": 50}, None, False, old))
+        d.do_tune("e", "Kamerawerte")
+        d.do_tune("e", "Kamerawerte")                                      # twice: the first values are the old ones
+        self.assertEqual((cam.v, c.tune["applied"], c.tune["old"]), ({"wdr": 1, "ir": 50, "iso": 16}, True, {"wdr": 0, "ir": 100}))
+        d.do_tune("e", "Kameratest")
+        self.assertFalse(c.tune["ok"])
+        d.do_tune("e", "Kamerawerte zurück")
+        self.assertEqual((cam.v, c.tune["applied"], c.tune["found"]), (old, None, None))
+        # the camera is lost in the middle of the test: remembered and repeated until it works
+        def lost(req, timeout, on_frame=None):
+            cam.broken = cam.v["ir"] < 100
+            return {"ok": True, "scores": {"1": score()}}
+        d.worker.call = lost
+        d.do_tune("e", "Kameratest")
+        self.assertTrue(c.tune["testing"] and not c.tune["ok"] and cam.v != old)
+        cam.broken, c.tune, d.tune_ts = False, {}, 0                         # as after a restart
+        self.jobs(d)
+        d.tune_check()
+        self.assertEqual(self.jobs(d), ["Kameratest zurück"])
+        self.assertFalse(d.trigger("e", "ONVIF (Bewegung)"))                # not while it is being changed
+        d.do_tune("e", "Kameratest zurück")
+        self.assertEqual((cam.v, c.tune["testing"]), (old, False))
+        self.assertTrue(d.trigger("e", "ONVIF (Bewegung)"))
+
+    def test_tune_instar(self):
+        url, log = self.serve()
+        cam = {"id": "e", "url": url, "focus": {"user": "steuern", "password": "pw"}}
+        c = kz.tune.Camera(cam)
+        with self.assertRaises(kz.focus.FocusError):
+            c.read()                                                       # answers, but knows none of the values
+        c.cmd("setlightstrength&ir=50")
+        self.assertEqual(log[-1][1], "/param.cgi?cmd=setlightstrength&ir=50")
+        with self.assertRaises(kz.focus.Refused) as e:
+            kz.tune.Camera(dict(cam, focus={})).read()
+        self.assertIn("Bildeinstellungen", str(e.exception))
+        with self.assertRaises(kz.focus.FocusError):
+            kz.tune.Camera({"id": "e", "url": "http://192.0.2.1/other.jpg"})
+
     def test_watching(self):
         from unittest import mock
         view = [i % 50 for i in range(576)]
@@ -1383,6 +1458,21 @@ class Movement(unittest.TestCase):
         r = np.random.RandomState(seed)
         g = cv2.resize(r.randint(40, 200, (18, 32), np.uint8), (640, 360), interpolation=cv2.INTER_CUBIC)
         return cv2.cvtColor(g, cv2.COLOR_GRAY2BGR), r
+
+    def test_place(self):
+        import numpy as np
+        base, r = self.scene()
+        noisy = lambda f, k=1.0: np.clip(f.astype(int) * k + r.randint(-6, 7, f.shape), 0, 255).astype(np.uint8)  # noqa: E731
+        car = base.copy()
+        car[150:210, 270:370] = 60
+        car[175:185, 300:340] = 250
+        pos, width = (320 / 640.0, 180 / 360.0), 40 / 640.0
+        ref = worker.place(noisy(car), pos, width)
+        self.assertEqual(len(ref), 24 * 14)
+        self.assertTrue(presence.same_place(ref, worker.place(noisy(car, .7), pos, width)))
+        self.assertFalse(presence.same_place(ref, worker.place(noisy(base), pos, width)))
+        self.assertFalse(presence.same_place(ref, worker.place(np.zeros_like(car), pos, width)))
+        self.assertEqual(worker.place(car, (2, 2), width), [])
 
     def test_motion(self):
         import numpy as np
@@ -1692,6 +1782,84 @@ class Watch(unittest.TestCase):
         c.presence[1]["missing"] = 1
         night("RI128AB", .95, x=400)                                                        # somewhere else
         self.assertEqual(c.presence[1]["present"], 0)
+
+    def test_place(self):
+        """no plate can be read at all, but the place looks the same: the car is still there"""
+        d, c = self.make()
+        d.report = lambda *a: None
+        c.presence[1] = {"present": 1, "pos": [.5, .5], "width": .04, "missing": 0, "look": [1, 2, 3]}
+
+        def scan(stands, plates=(), looks=None):
+            def call(req, timeout, on_frame=lambda f: None):
+                if req["cmd"] != "scan":
+                    return {"ok": True}
+                self.asked = req["expect"]
+                for final in (False, True):
+                    on_frame({"plates": list(plates), "size": [2560, 1440], "ms": 1, "final": final, "view": list(range(576)), "looks": looks or {}, "stands": stands if final else {}})
+                return {"ok": True}
+            d.worker.call = call
+            d.scan("einfahrt", "ONVIF (Bewegung)")
+            return c.presence[1]["present"], c.presence[1]["missing"], c.presence[1].get("look")
+        for _ in range(3):
+            self.assertEqual(scan({"1": [4, 5, 6]}), (1, 0, [4, 5, 6]))
+        self.assertEqual(self.asked[0]["look"], [4, 5, 6])
+        plate = {"text": "RI123AB", "conf": .97, "weakest": .9, "box": [1230, 705, 1330, 735]}
+        self.assertEqual(scan({}, [plate], {"1": [7, 8, 9]})[2], [7, 8, 9])
+        self.assertEqual([scan({})[0], scan({})[0]], [1, 0])                                # really gone
+        self.assertEqual(scan({"1": [7, 8, 9]})[0], 0)                                       # a place alone brings nobody back
+
+    def test_dazzled(self):
+        """headlights: the plate of an own car is read, but never clearly"""
+        d, c = self.make()
+        d.cfg["cameras"][0]["zone"] = {"x": .2, "y": .7, "w": .8, "h": .3}
+        told = []
+        d.report = lambda c, vid, *a: told.append(vid)
+
+        def out(readings, source="Auslöser Tor", y0=1200):
+            c.presence[1] = {"present": None}
+            c.near.clear()
+
+            def call(req, timeout, on_frame=lambda f: None):
+                if req["cmd"] != "scan":
+                    return {"ok": True}
+                for n, (text, conf) in enumerate(readings):
+                    y = y0 - 150 * n
+                    on_frame({"plates": [{"text": text, "conf": conf, "weakest": .3 if conf < .85 else .9, "box": [1230, y, 1330, y + 30]}], "size": [2560, 1440], "ms": 1, "final": False, "view": list(range(576))})
+                on_frame({"plates": [], "size": [2560, 1440], "ms": 1, "final": True, "view": list(range(576))})
+                return {"ok": True}
+            d.worker.call = call
+            d.scan("einfahrt", source)
+            return c.presence[1]["present"]
+        self.assertEqual(out([("RI123AB", .6), ("X1", .4), ("RI123AB", .7)]), 0)            # left
+        self.assertEqual((told, c.near), ([], {}))                                          # but not "recognised"
+        self.assertEqual(out([("RI123AB", .4)] * 3), None)
+        self.assertEqual(out([("RI123AB", .6)]), None)
+        self.assertEqual(out([("RI128AB", .95), ("RI128AB", .95), ("RI123AB", .6)]), 0)      # out of the own garage
+        self.assertEqual(out([("RI128AB", .95), ("RI128AB", .95), ("RI123AB", .6)], y0=700), None)
+        self.assertEqual(out([("RI128AB", .95)] * 3, source="HTTP"), None)
+        self.assertEqual(out([("W99999X", .7)] * 3), None)
+
+    def test_alarm(self):
+        """a camera that reports motion all the time is slowed down, but no alarm gets lost"""
+        d, c = self.make()
+        d.report, told = lambda *a: None, []
+        d.worker.call = lambda req, timeout, on_frame=None: {"ok": True}
+        d.trigger = lambda cid, source: told.append(source)
+        c.look = {"ok": True}
+        for _ in range(3):
+            d.alarm("einfahrt", "Bewegung")
+            d.scan("einfahrt", "ONVIF (Bewegung)")
+        self.assertEqual((len(told), c.idle), (3, 3))
+        d.alarm("einfahrt", "Bewegung")
+        self.assertEqual(len(told), 3)
+        self.assertTrue(time.time() < c.late <= time.time() + kz.IDLE_S)
+        d.alarm("einfahrt", "Fahrzeug")                                                      # says more than motion
+        self.assertEqual(told[-1], "ONVIF (Fahrzeug)")
+        c.look = {"ok": False}                                                               # nobody else watches the picture
+        d.alarm("einfahrt", "Bewegung")
+        self.assertEqual(len(told), 5)
+        d.scan("einfahrt", "Bewegung im Bild")
+        self.assertEqual((c.idle, c.late), (0, 0))
 
 
 if __name__ == "__main__":

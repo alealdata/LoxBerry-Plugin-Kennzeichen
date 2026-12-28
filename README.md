@@ -63,6 +63,8 @@ Dass etwas abgegeben wurde, sieht das Plugin nicht; es schließt aus dem Anhalte
 
 **Bildschärfe** (Reiter Kameras, ab 0.9.7): Das Plugin überwacht die Schärfe und stellt die Kamera auf Wunsch scharf, auch nachdem sie sich bewegt hat (`bin/focus.py`): INSTAR, ONVIF oder eigene Adresse, bei Bedarf mit einem eigenen Zugang zum Steuern.
 
+**Kamera für Kennzeichen einstellen** (ab 0.9.10, INSTAR 2K+): testet nachts an den geparkten eigenen Autos WDR, Infrarot-Stärke und ISO-Obergrenze, schlägt Werte vor und stellt auf Wunsch alles zurück (`bin/tune.py`).
+
 **Garage** (ab 0.9.6): Ein Auto, das von der Straße hereinfährt und verschwindet, gilt als da, bis es beim Wegfahren gesehen wird. Entschieden wird nach der Fahrtrichtung (Grundstück und Garage einzeichnen) und nach dem Kontakt am Garagentor.
 
 **Zusätzliche Auslöser** (Reiter Kameras, ab 0.9.6): Startet die Erkennung auch, wenn sich ein MQTT-Wert ändert, zum Beispiel der Kontakt am Garagentor, eine INSTAR-Kamera über MQTT Alarm meldet oder ein Taster gedrückt wird. Sie läuft dann mindestens 40 s, Nachkontrollen folgen nach 60 und 150 s.

@@ -167,7 +167,7 @@ function camCard(c) {
     <div class="kz-row"><button class="kz-btn" data-a="save">Speichern</button>${c.id ? `<button class="kz-btn ghost" data-a="pic">Bild holen</button><button class="kz-btn ghost" data-a="test">Bild holen und erkennen</button><button class="kz-btn ghost" data-a="hide">Öffentliche Grenze festlegen</button><button class="kz-btn danger" data-a="del">Löschen</button>` : ""}</div>
     ${!c.id ? "" : undecided(c) ? hideNote(c) : (c.hide || []).length ? `<p><span class="kz-badge ok">Öffentlicher Bereich ausgesperrt</span></p>` : `<p><span class="kz-badge warn">Keine öffentliche Grenze, von dir bestätigt</span></p>`}
     ${!c.id || c.zone && c.ground ? "" : `<div class="kz-card kz-hint"><b>Für Autos in der Garage:</b> ${!c.ground && !c.zone ? "Grundstück und Garage sind" : c.ground ? "Die Garage ist" : "Das Grundstück ist"} noch nicht eingezeichnet. Damit erkennt das Plugin, ob ein Auto hineinfährt oder wegfährt. „Bild holen“ anklicken und einzeichnen.</div>`}
-    <div data-motion></div><div data-onvif></div><div data-watch></div><div data-focus></div><div data-out></div></div>`;
+    <div data-motion></div><div data-onvif></div><div data-watch></div><div data-focus></div><div data-tune></div><div data-out></div></div>`;
 }
 // the plugin itself looks for movement: works with every camera that delivers a picture
 const camOf = id => D.config.cameras.find(c => c.id === id) || {}, stateOf = id => (((D.state || {}).cameras || {})[id] || {});
@@ -232,6 +232,38 @@ function focusBox(id, el) {
   });
   btn("ok").onclick = () => busy(btn("ok"), async () => { const r = await api("focus", { id, ok: true }); if (r.ok) { toast("Das Plugin lernt die Schärfe neu"); show({}); } });
 }
+// picture settings of the camera for reading plates at night: test, look at the result, apply or go back
+function tuneBox(id, el) {
+  const NAMES = { wdr: "WDR bei Nacht", ir: "Infrarot-Stärke", iso: "ISO-Obergrenze" }, val = (k, n) => k === "wdr" ? (n ? "ein" : "aus") : n;
+  const list = v => Object.keys(v || {}).map(k => `${NAMES[k] || esc(k)} ${esc(val(k, v[k]))}`).join(", "), pct = x => Math.round(100 * x) + " %";
+  const draw = (x, error) => {
+    el.innerHTML = `<h4>Kamera für Kennzeichen einstellen <a class="kz-helplink" href="index.php?tab=help#h-tune">Hilfe</a></h4>
+      <p>Für INSTAR 2K+. Testet bei Dunkelheit an deinen geparkten Autos, mit welchen Werten die Kamera Kennzeichen am sichersten liest. Danach gelten wieder die alten Werte, bis du zustimmst.</p>
+      ${x.busy ? `<p><span class="kz-badge warn">${esc(x.text || "Läuft")} …</span></p>` : x.text ? (x.ok ? `<p><span class="kz-badge ok">${esc(x.text)}</span></p>` : `<div class="kz-alert">${esc(x.text)}</div>`) : ""}
+      ${error ? `<div class="kz-alert">${esc(error)}</div>` : ""}
+      ${!x.busy && x.rows ? `<table class="kz-table"><tr><th>Einstellung</th><th>Sicher gelesen</th></tr>${x.rows.map(r => `<tr><td>${esc(r.text)}</td><td>${pct(r.score)}</td></tr>`).join("")}</table>` : ""}
+      ${!x.busy && x.found ? `<p><b>${x.applied ? "Übernommen" : "Vorschlag"}:</b> ${list(x.found)}${x.old ? `<br>${x.applied ? "Vorher" : "Bisher"}: ${list(x.old)}` : ""}</p>` : ""}
+      <div class="kz-row">${x.found && !x.applied && !x.testing ? `<button class="kz-btn small" type="button" data-do="set" ${x.busy ? "disabled" : ""}>Übernehmen</button>` : ""}
+      ${x.applied ? `<button class="kz-btn small" type="button" data-do="undo" ${x.busy ? "disabled" : ""}>Wieder wie vorher</button>` : `<button class="kz-btn small ${x.found ? "ghost" : ""}" type="button" data-do="test" ${x.busy ? "disabled" : ""}>Einstellungen testen</button>`}</div>`;
+    el.querySelectorAll("[data-do]").forEach(b => { b.onclick = () => busy(b, async () => {
+      if (b.dataset.do === "test" && !confirm("Der Test dauert zwei bis drei Minuten. Dabei wird das Nachtbild der Kamera mehrmals heller und dunkler, und Bewegungsalarme werden erst danach ausgewertet. Das Garagentor bricht den Test ab. Starten?")) return;
+      const r = await api("tune", { id, do: b.dataset.do });
+      if (!r.ok) return draw(x, r.error || "Nicht möglich");
+      wait(Object.assign({}, x, { busy: true, text: "Startet" }));
+    }); });
+  };
+  const wait = async first => {
+    draw(first);
+    for (let i = 0; i < 160; i++) {
+      await new Promise(f => setTimeout(f, 3000));
+      if (!el.isConnected) return;
+      const g = await api("get");
+      if (g.ok) { D.state = g.state; const x = stateOf(id).tune || {}; draw(x); if (!x.busy) return; }
+    }
+  };
+  const now = stateOf(id).tune || {};
+  now.busy ? wait(now) : draw(now);
+}
 // alarms of the camera itself: the plugin fetches them, nothing has to be entered in the camera except switching ONVIF on
 function onvifBox(id, el) {
   const on = (D.config.cameras.find(c => c.id === id) || {}).onvif, s = on ? (((D.state || {}).cameras || {})[id] || {}).onvif : null;
@@ -280,7 +312,7 @@ function bindCam(id, saved) {
     if (r.ok) { D.config = r.config; toast("Gespeichert"); saved ? saved(camera.id.trim().toLowerCase()) : camerasTab(); }
   });
   on("del", async () => { if (!confirm("Kamera " + id + " löschen?")) return; const r = await api("delete_camera", { id }); if (r.ok) { D.config = r.config; saved ? saved("") : camerasTab(); } });
-  if (id) { motionBox(id, box.querySelector("[data-motion]")); focusBox(id, box.querySelector("[data-focus]")); onvifBox(id, box.querySelector("[data-onvif]")); watchBox(id, box.querySelector("[data-watch]")); }
+  if (id) { motionBox(id, box.querySelector("[data-motion]")); focusBox(id, box.querySelector("[data-focus]")); tuneBox(id, box.querySelector("[data-tune]")); onvifBox(id, box.querySelector("[data-onvif]")); watchBox(id, box.querySelector("[data-watch]")); }
   on("pic", () => fetchPic(id, out, false));
   on("test", () => fetchPic(id, out, true));
   on("hide", () => hideTool(id, out));

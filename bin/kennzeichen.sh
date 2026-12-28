@@ -23,8 +23,13 @@ daemon_pids() {
 }
 is_running() { [ -n "$(daemon_pids)" ]; }
 
+# While an update is being installed the settings and the history are put aside: started now, the daemon would find nothing and write
+# an empty history over the real one. A folder left behind by an update that failed does not block for longer than 15 minutes
+updating() { [ -n "$(find "$DATADIR.upgrade" -maxdepth 0 -mmin -15 2>/dev/null)" ]; }
+
 start() {
     if is_running; then echo "running"; return 0; fi
+    if updating; then echo "update"; return 0; fi
     mkdir -p "$LOGDIR" "$DATADIR"
     mkdir -p -m 700 "$RAMDIR"
     rm -f "$RAMDIR/heartbeat"      # an old one would make the watchdog kill the fresh daemon

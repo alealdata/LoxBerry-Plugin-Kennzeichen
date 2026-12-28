@@ -6,6 +6,7 @@ a car last seen inside it stays present. No evidence (camera turned, too dark) n
 Positions are fractions of the picture (centre of the plate), so they do not depend on the resolution.
 """
 TURN_S, OUT_S = 180, 300 # one drive in or out; standing in front of the garage after coming out
+PLACE_SAME = 0.85        # the same for a parking place; measured: the same car 0.95 and more, other places up to 0.4
 VIEW_SAME = 0.6          # correlation of two small pictures above which the camera looks at the same place
 
 
@@ -27,13 +28,21 @@ def moved(a, b, width):
     return bool(a and b) and ((a[0] - b[0]) ** 2 + ((a[1] - b[1]) * 0.5625) ** 2) ** 0.5 > max(0.01, 0.5 * width)
 
 
-def same_view(a, b):
+def same_place(a, b):
+    """small pictures of a parking place (worker.place): does the same car still stand there? Blackened parts do not count"""
+    if not a or not b or len(a) != len(b):
+        return False
+    both = [(x, y) for x, y in zip(a, b) if x > 0 and y > 0]
+    return len(both) >= 0.6 * len(a) and same_view([x for x, _ in both], [y for _, y in both], PLACE_SAME)
+
+
+def same_view(a, b, limit=VIEW_SAME):
     """compares two small grey pictures (lists of the same length); brightness does not matter"""
     if not a or not b or len(a) != len(b):
         return False
     ma, mb = sum(a) / float(len(a)), sum(b) / float(len(b))
     va, vb = sum((x - ma) ** 2 for x in a), sum((y - mb) ** 2 for y in b)
-    return va > 0 and vb > 0 and sum((x - ma) * (y - mb) for x, y in zip(a, b)) / (va * vb) ** 0.5 >= VIEW_SAME
+    return va > 0 and vb > 0 and sum((x - ma) * (y - mb) for x, y in zip(a, b)) / (va * vb) ** 0.5 >= limit
 
 
 class Track:

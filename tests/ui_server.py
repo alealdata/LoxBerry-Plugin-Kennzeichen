@@ -6,6 +6,7 @@ from urllib.parse import urlparse, parse_qs
 
 WRONG = {}
 FL = {"ts": 0}
+TU = {}
 EMPTY = "--empty" in sys.argv
 if EMPTY:
     sys.argv.remove("--empty")
@@ -67,6 +68,7 @@ class H(BaseHTTPRequestHandler):
                      "values": {"known": 1, "busy": 0, "courier": 1, "courier_day_1": 2, "courier_day_3": 1, "courier_day_24": 2}, "texts": {"vehicle": "Enyaq", "courier_name": "GLS"}, "error": "", "presence": {"1": {"present": 1, "since": now - 700}, "2": {"present": 0, "since": now - 90000}}, "picture_ts": 0 if EMPTY else 1798458000, "last_scan": {"ts": now - 8, "frames": 2, "seconds": 2.9, "ms": 410, "result": "erkannt"}}}},
                  "events": [{"ts": now - 8, "camera": "einfahrt", "vehicle": "Enyaq", "conf": 99}, {"ts": now - 900, "camera": "einfahrt", "vehicle": "unbekannt", "conf": 93}]}
             r["state"]["proofs"] = {"1": [{"name": p["name"], "ok": p["kind"] == "state", "why": "" if p["kind"] == "state" else "nicht gedrückt"} for p in CFG["vehicles"][0].get("access", {}).get("proofs", [])]} if CFG["vehicles"] else {}
+            r["state"]["cameras"]["einfahrt"]["tune"] = TU
             if FL["ts"]:
                 age = now - FL["ts"]
                 r["state"]["cameras"]["einfahrt"]["flash"] = {"running": age < 5, "ready": age > 1, "test": True, "ts": FL["ts"], "hits": [{"ts": now, "n": 2, "grey": False}] if age > 2 else [], "fps": 14.8, "error": "", **({"mail": "wait" if age < 7 else "sent"} if FL.get("mail") else {})}
@@ -127,6 +129,13 @@ class H(BaseHTTPRequestHandler):
             r = {"ok": True, "config": CFG}
         elif a == "focus_test":
             r = {"ok": True, "message": "Zugang klappt. Fokus steht auf 47 %"}
+        elif a == "tune":
+            TU.clear()
+            TU.update(ok=True, busy=False, text={"test": "Test fertig. Die alten Werte gelten wieder", "set": "Neue Werte übernommen", "undo": "Die alten Werte gelten wieder"}[q["do"]])
+            if q["do"] != "undo":
+                TU.update(rows=[{"text": "wie bisher", "score": .62}, {"text": "WDR bei Nacht ein", "score": .7}, {"text": "Infrarot-Stärke 50", "score": .94}],
+                          found={"wdr": 1, "ir": 50}, old={"wdr": 0, "ir": 100}, applied=q["do"] == "set")
+            r = {"ok": True}
         elif a == "focus":
             r = {"ok": True}
         elif a == "onvif_test":
