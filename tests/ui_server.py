@@ -126,12 +126,16 @@ class H(BaseHTTPRequestHandler):
         elif a == "save_hide":
             print(json.dumps({k: v for k, v in q.items() if k != "view"}), len(q.get("view") or []), flush=True)
             if not q.get("same"):
-                CFG["cameras"][0].update(hide=q["areas"], hide_ask=False)
+                CFG["cameras"][0].update(hide=q["areas"], hide_ask=False, hide_skip=not q["areas"])
             r = {"ok": True, "config": CFG}
         elif a == "pictures_clear":
             r = {"ok": True, "n": 7}
+        elif a == "save_consent":
+            CFG.setdefault("consent", {})[q["what"]] = 1
+            r = {"ok": True, "config": CFG}
         elif a == "save_unknown":
             CFG["keep_unknown"] = q["on"]
+            CFG.setdefault("consent", {})["unknown"] = int(q["on"])
             r = {"ok": True, "config": CFG}
         elif a == "save_ground":
             CFG["cameras"][0]["ground"] = q["points"] or None

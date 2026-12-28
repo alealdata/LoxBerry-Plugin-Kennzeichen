@@ -165,7 +165,7 @@ function camCard(c) {
     <label>Benutzer<input data-f="user" value="${esc(c.user)}" autocomplete="off"></label>
     <label>Passwort<input data-f="password" type="password" value="${esc(c.password)}" autocomplete="new-password"></label></div>
     <div class="kz-row"><button class="kz-btn" data-a="save">Speichern</button>${c.id ? `<button class="kz-btn ghost" data-a="pic">Bild holen</button><button class="kz-btn ghost" data-a="test">Bild holen und erkennen</button><button class="kz-btn ghost" data-a="hide">Öffentliche Grenze festlegen</button><button class="kz-btn danger" data-a="del">Löschen</button>` : ""}</div>
-    ${!c.id ? "" : c.hide_ask ? `<div class="kz-alert"><b>Öffentliche Grenze fehlt noch.</b> Bis du sie festgelegt hast, speichert das Plugin von dieser Kamera keine Bilder.</div>` : (c.hide || []).length ? `<p><span class="kz-badge ok">Öffentlicher Bereich ausgesperrt</span></p>` : `<p><span class="kz-badge warn">Keine öffentliche Grenze</span></p>`}
+    ${!c.id ? "" : undecided(c) ? hideNote(c) : (c.hide || []).length ? `<p><span class="kz-badge ok">Öffentlicher Bereich ausgesperrt</span></p>` : `<p><span class="kz-badge warn">Keine öffentliche Grenze, von dir bestätigt</span></p>`}
     <div data-out></div></div>`;
 }
 function bindCam(id, saved) {
@@ -250,7 +250,7 @@ async function hideTool(id, out, done) {
     <p class="kz-hint" data-help role="status"></p>
     <div class="kz-pic draw kz-hide"><div class="kz-clip" style="position:relative"><img src="ajax.php?action=image&kind=raw&id=${encodeURIComponent(id)}&t=${Date.now()}" alt="Kamerabild" draggable="false"><svg viewBox="0 0 100 100" preserveAspectRatio="none"></svg></div></div>
     <div class="kz-row"><button class="kz-btn" data-h="save">Speichern</button><button class="kz-btn ghost" data-h="none">Ohne Grenze fortfahren</button></div>
-    <div class="kz-alert" data-warn hidden><b>Ohne öffentliche Grenze fortfahren?</b><p>Alles im Bild wird dann ausgewertet, und Bilder davon werden gespeichert, auch von Passanten, Nachbarn und fremden Autos. Öffentlichen Raum zu filmen ist meist nicht oder nur eingeschränkt erlaubt. Dafür bist du selbst verantwortlich.</p>
+    <div class="kz-alert" data-warn hidden><b>Ohne öffentliche Grenze fortfahren?</b>${HIDE_WARN}
       ${check("h-sure", false, "Ich habe das gelesen und möchte ohne Grenze fortfahren")}
       <div class="kz-row"><button class="kz-btn danger" data-h="sure" disabled>Ohne Grenze fortfahren</button><button class="kz-btn ghost" data-h="no">Zurück zum Zeichnen</button></div></div>
     <p><small>Lass über deinem Grundstück etwas Platz: Ein Auto an der Grenze ragt im Bild nach oben über sie hinaus. Zusteller, die nur auf der Straße vorbeifahren, sieht das Plugin danach nicht mehr. Nach einem Kameraschwenk passt die Grenze nicht mehr. Das Plugin merkt das und speichert dann keine Bilder, bis du sie neu zeichnest.</small></p>`;
@@ -313,7 +313,10 @@ async function hideTool(id, out, done) {
   btn("sure").onclick = () => busy(btn("sure"), () => store([]));
   show();
 }
-const turnedNote = (cam, s) => !s.turned && !cam.hide_ask ? "" : cam.hide_ask ? `<div class="kz-alert"><b>Öffentliche Grenze fehlt noch.</b> Bis dahin werden keine Bilder gespeichert. <a href="index.php?tab=cameras">Grenze festlegen</a></div>`
+// neither drawn nor skipped: also cameras from before 0.9.3; only new ones keep no pictures until then
+const undecided = cam => !(cam.hide || []).length && !cam.hide_skip;
+const hideNote = (cam, link) => `<div class="kz-alert"><b>Datenschutz: Öffentliche Grenze fehlt noch.</b> ${cam.hide_ask ? "Bis dahin speichert das Plugin von dieser Kamera keine Bilder." : "Bilder können Straße, Gehsteig oder Nachbargrund zeigen."} ${link ? '<a href="index.php?tab=cameras">Grenze festlegen</a>' : "Lege sie oben fest."} oder <button class="kz-btn small" type="button" data-ignore="hide" data-cam="${esc(cam.id)}">Ignorieren</button></div>`;
+const turnedNote = (cam, s) => undecided(cam) ? hideNote(cam, true) : !s.turned || s.turned.why === "ask" ? ""
   : `<div class="kz-alert"><b>Die Kamera zeigt etwas anderes als beim Festlegen der öffentlichen Grenze.</b> Deshalb werden keine Bilder gespeichert oder verschickt. Hast du sie geschwenkt, <a href="index.php?tab=cameras">zeichne die Grenze neu</a>. Liegt es nur am Licht, etwa bei Nacht: <button class="kz-btn small" data-same="${esc(cam.id)}">Grenze passt noch</button></div>`;
 
 // ------------------------------------------------------------------ vehicles
@@ -447,29 +450,57 @@ async function accessCard(el, open) {
 }
 
 // foreign plates are personal data: the notice stands wherever they appear, switching on needs a confirmation
-const plateNote = () => `<div class="${D.config.keep_unknown ? "kz-alert" : "kz-hint"}"><b>Datenschutzhinweis:</b> Fremde Kennzeichen sind personenbezogene Daten (DSGVO). Speichere sie nur mit gutem Grund, nur auf deinem eigenen Grund und nur so lange wie nötig. Gib sie nicht weiter und weise mit einem Schild auf die Kamera hin. ${D.config.keep_unknown ? "<b>Das Speichern ist gerade eingeschaltet.</b>" : "Das Speichern ist ausgeschaltet."} <a href="index.php?tab=help#h-privacy">Mehr dazu</a></div>`;
-function askPlates() {
+const agreed = what => !!(D.config.consent || {})[what];
+const plateNote = () => { const on = D.config.keep_unknown, ask = on && !agreed("unknown"); return `<div class="${ask ? "kz-alert" : "kz-hint"}"><b>Datenschutzhinweis:</b> Fremde Kennzeichen sind personenbezogene Daten (DSGVO). Speichere sie nur mit gutem Grund, nur auf deinem eigenen Grund und nur so lange wie nötig. Gib sie nicht weiter und weise mit einem Schild auf die Kamera hin. ${on ? "<b>Das Speichern ist gerade eingeschaltet.</b>" : "Das Speichern ist ausgeschaltet."} <a href="index.php?tab=help#h-privacy">Mehr dazu</a>${ask ? ' <button class="kz-btn small" type="button" data-ignore="unknown">Ignorieren</button>' : ""}</div>`; };
+// a warning that has to be confirmed; it hangs outside of kz-root, which is drawn again every few seconds
+function askDialog(title, text, agree, yes) {
   return new Promise(done => {
-    const d = document.createElement("dialog"), street = D.config.cameras.some(c => !(c.ground || []).length && !(c.hide || []).length);
+    const d = document.createElement("dialog");
     d.className = "kz-ask";
-    d.innerHTML = `<h3>Fremde Kennzeichen speichern?</h3>
-      <p>Das sind personenbezogene Daten. Für ihre Verarbeitung bist du selbst verantwortlich.</p>
-      <ul><li>Gespeichert werden Kennzeichen, Aufschrift und Zeitpunkt: in der Liste 7 Tage lang, im Verlauf bei den letzten 100 Erkennungen.</li>
-      <li>Du brauchst einen guten Grund, zum Beispiel einen eigenen Eintrag für einen Handwerker anzulegen.</li>
-      <li>Gib die Kennzeichen nicht weiter. Verlangt jemand Auskunft oder Löschung, musst du dem in der Regel nachkommen.</li>
-      <li>Beim Ausschalten löscht das Plugin sie in Liste und Verlauf. Als Eintrag übernommene bleiben, bis du den Eintrag löschst.</li></ul>
-      ${street ? `<div class="kz-alert">Bei mindestens einer Kamera ist weder das Grundstück noch die öffentliche Grenze eingezeichnet. Dann werden auch Kennzeichen von der Straße gespeichert. <a href="index.php?tab=cameras">Jetzt einzeichnen</a></div>` : ""}
-      ${check("p-sure", false, "Ich habe das gelesen und möchte fremde Kennzeichen speichern")}
-      <div class="kz-row"><button class="kz-btn danger" data-p="yes" disabled>Einschalten</button><button class="kz-btn ghost" data-p="no">Abbrechen</button></div>`;
-    root.appendChild(d);
+    d.innerHTML = `<h3>${title}</h3>${text}${check("p-sure", false, agree)}
+      <div class="kz-row"><button class="kz-btn danger" data-p="yes" disabled>${yes}</button><button class="kz-btn ghost" data-p="no">Abbrechen</button></div>`;
+    $("kz-app").appendChild(d);
     const b = k => d.querySelector(`[data-p=${k}]`), end = v => { d.remove(); done(v); };
-    $("p-sure").onchange = e => { e.stopPropagation(); b("yes").disabled = !e.target.checked; };
+    $("p-sure").onchange = e => { b("yes").disabled = !e.target.checked; };
     b("yes").onclick = () => end(true);
     b("no").onclick = () => end(false);
     d.oncancel = () => end(false);
     d.showModal();
   });
 }
+const askPlates = () => askDialog("Fremde Kennzeichen speichern?", `<p>Das sind personenbezogene Daten. Für ihre Verarbeitung bist du selbst verantwortlich.</p>
+      <ul><li>Gespeichert werden Kennzeichen, Aufschrift und Zeitpunkt: in der Liste 7 Tage lang, im Verlauf bei den letzten 100 Erkennungen.</li>
+      <li>Du brauchst einen guten Grund, zum Beispiel einen eigenen Eintrag für einen Handwerker anzulegen.</li>
+      <li>Gib die Kennzeichen nicht weiter. Verlangt jemand Auskunft oder Löschung, musst du dem in der Regel nachkommen.</li>
+      <li>Beim Ausschalten löscht das Plugin sie in Liste und Verlauf. Als Eintrag übernommene bleiben, bis du den Eintrag löschst.</li></ul>
+      ${D.config.cameras.some(c => !(c.ground || []).length && !(c.hide || []).length) ? `<div class="kz-alert">Bei mindestens einer Kamera ist weder das Grundstück noch die öffentliche Grenze eingezeichnet. Dann werden auch Kennzeichen von der Straße gespeichert. <a href="index.php?tab=cameras">Jetzt einzeichnen</a></div>` : ""}`,
+  "Ich habe das gelesen und möchte fremde Kennzeichen speichern", D.config.keep_unknown ? "Ignorieren" : "Einschalten");
+const askEntries = () => askDialog("Fremde Kennzeichen eintragen?", `<p>Ein fremdes Kennzeichen gehört zu einer Person und ist geschützt (DSGVO). Für den Eintrag bist du selbst verantwortlich.</p>
+      <ul><li>Es bleibt gespeichert, bis du den Eintrag löschst.</li>
+      <li>Jedes Kommen und Gehen dieses Fahrzeugs steht im Protokoll. So lässt sich verfolgen, wann jemand da war.</li>
+      <li>Der Text auf dem Fahrzeug genügt meistens, zum Beispiel „DPD“ oder der Firmenname.</li>
+      <li>Bei Privatpersonen hole vorher das Einverständnis ein.</li></ul>`,
+  "Ich habe das gelesen und möchte trotzdem Kennzeichen eintragen", "Ignorieren");
+const HIDE_WARN = `<p>Alles im Bild wird dann ausgewertet, und Bilder davon werden gespeichert, auch von Passanten, Nachbarn und fremden Autos. Öffentlichen Raum zu filmen ist meist nicht oder nur eingeschränkt erlaubt. Dafür bist du selbst verantwortlich.</p>`;
+async function agree(what) {
+  const r = await api("save_consent", { what });
+  if (r.ok) D.config = r.config;
+  return r.ok;
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-ignore]");
+  if (!b) return;
+  const what = b.dataset.ignore, held = dirty;                // other fields of the page may still be unsaved
+  if (what === "hide") {
+    if (!(await askDialog("Ohne öffentliche Grenze fortfahren?", HIDE_WARN, "Ich habe das gelesen und möchte ohne Grenze fortfahren", "Ignorieren"))) return;
+    const r = await api("save_hide", { id: b.dataset.cam, areas: [] });
+    if (!r.ok) return;
+    D.config = r.config;
+  } else if (!(await (what === "unknown" ? askPlates() : askEntries())) || !(await agree(what))) return;
+  dirty = held;
+  toast("Gespeichert");
+  if (what === "plates") unlockPlates(); else b.closest(".kz-alert").remove();
+});
 async function unknownBox(el) {
   const r = await api("unknown");
   if (!r.ok) return;
@@ -588,6 +619,11 @@ function wasteInfo() {
   return `<p>${wasteText()}</p>${c.courier.own.some(isTruck) ? `<p>Hält ein Fahrzeug der Kategorie Müllabfuhr am Abholtag an und fährt wieder weg, meldet das Plugin „Tonne kann herein“. Kommen an einem Tag mehrere Müllautos, gilt das schon nach dem ersten.</p>`
     : `<div class="kz-alert">Das Plugin kennt dein Müllauto noch nicht: Die Erinnerung geht schon, „Tonne kann herein“ noch nicht. <button class="kz-btn small" id="s-wadd" type="button">Müllauto eintragen</button><br>Oder nach der nächsten Abholung bei <a href="index.php?tab=vehicles">Fahrzeuge</a> übernehmen und als Kategorie „Müllabfuhr“ wählen.</div>`}`;
 }
+const plateGate = () => `<div data-gate>${agreed("plates") ? "" : `<div class="kz-alert"><b>Datenschutz: Die Spalte „Kennzeichen“ ist gesperrt.</b> Fremde Kennzeichen sind personenbezogene Daten. Verwende wenn möglich nur den Text auf dem Fahrzeug. <button class="kz-btn small" type="button" data-ignore="plates">Ignorieren</button></div>`}</div>`;
+function unlockPlates() {
+  document.querySelectorAll("[data-gate]").forEach(g => { g.innerHTML = plateGate(); });
+  document.querySelectorAll("[data-o=plate]").forEach(i => { i.disabled = false; i.placeholder = "wenn bekannt"; });
+}
 function settingsTab() {
   const c = D.config, r = c.recognition, n = c.notify;
   const numf = (id, label, v, min, max, step, small) => `<label>${label}<input id="${id}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(v)}">${small ? `<small>${small}</small>` : ""}</label>`;
@@ -611,11 +647,13 @@ function settingsTab() {
   <div class="kz-card"><h3>Post und Paketdienste <a class="kz-helplink" href="index.php?tab=help#h-courier">Hilfe</a></h3>${(D.state || {}).installed && D.state.lettering === false ? `<div class="kz-alert">Die Texterkennung ist noch nicht geladen. Unten auf „Erkennung installieren“ klicken.</div>` : ""}<div class="kz-form">
     ${check("k-on", c.courier.enabled, "Fahrzeuge an Text oder Kennzeichen erkennen (auch die eigenen Einträge unten)")}</div>
     <p>Meldet nach dem Wegfahren „Zustellung erfolgt“, beim Vorbeifahren „nichts dabei“. Eingebaute Dienste kannst du um weitere Texte oder ein Kennzeichen ergänzen, fehlende fügst du hinzu.</p>
+    ${plateGate()}
     <table class="kz-table"><thead><tr><th>Nr.</th><th>Paketdienst</th><th>Text auf dem Fahrzeug</th><th>Kennzeichen</th><th></th></tr></thead><tbody id="k-couriers"></tbody></table><datalist id="k-known">${["Express One", "Gebrüder Weiss", "Gurkerl", "Schenker", "TNT", "Veloce"].map(n => `<option value="${n}">`).join("")}</datalist>
     <div class="kz-row"><button class="kz-btn small ghost" id="k-addc">Paketdienst hinzufügen</button></div>
     <div class="kz-row"><button class="kz-btn" data-ksave>Speichern</button></div></div>
   <div class="kz-card"><h3>Eigene Einträge</h3>
     <p>Für alle anderen Fahrzeuge: Müllabfuhr, Rauchfangkehrer, Handwerker … Meldet „ist da“ und „war da“, keine Zustellung. Die Kategorie wählst du aus oder schreibst eine neue hinein. Gelesene Fahrzeuge kannst du bei <a href="index.php?tab=vehicles">Fahrzeuge</a> übernehmen.</p>
+    ${plateGate()}
     <table class="kz-table"><thead><tr><th>Nr.</th><th>Name</th><th>Text auf dem Fahrzeug</th><th>Kennzeichen</th><th>Kategorie</th><th></th></tr></thead><tbody id="k-own"></tbody></table><datalist id="k-cats">${[...new Set(["Müllabfuhr", "Rauchfangkehrer", "Handwerker", "Besuch"].concat(c.courier.own.filter(o => !isCourier(o)).map(o => o.category)))].map(n => `<option value="${esc(n)}">`).join("")}</datalist>
     <div class="kz-row"><button class="kz-btn small ghost" id="k-add">Eintrag hinzufügen</button></div>
     <div class="kz-form">${check("k-text", c.courier.lettering, "Aufschriften unbekannter Fahrzeuge ins Protokoll schreiben (z. B. Firmenname)")}</div>
@@ -634,15 +672,16 @@ function settingsTab() {
     <div class="kz-row"><button class="kz-btn small ghost" id="s-setup" ${D.setup_running ? "disabled" : ""}>Erkennung installieren</button></div></div>
   <div class="kz-card"><h3>Protokoll</h3><div class="kz-row"><button class="kz-btn small ghost" id="s-log">Dienst</button><button class="kz-btn small ghost" id="s-slog">Installation</button></div><pre id="s-logtxt" class="kz-log">…</pre></div>`;
   const v = id => Number($(id).value), on = id => $(id).checked;
-  $("s-unknown").onchange = async e => { if (e.target.checked && !c.keep_unknown && !(await askPlates())) $("s-unknown").checked = false; };
+  let unknownOk = agreed("unknown");
+  $("s-unknown").onchange = async e => { if (e.target.checked && !unknownOk && !(unknownOk = await askPlates())) $("s-unknown").checked = false; };
   view.querySelectorAll("[data-ssave]").forEach(b => { b.onclick = async () => {              // each button saves all of these cards
     const a = await api("save_settings", { settings: { enabled: on("s-enabled"), seconds: v("s-seconds"), interval: v("s-interval"), min_hits: v("s-hits"), min_conf: v("s-conf"), threads: v("s-threads"),
-      hold_seconds: v("s-hold"), repeat_minutes: v("s-repeat"), tolerant: on("s-tolerant"), whole: on("s-whole"), keep_unknown: on("s-unknown"), notify_enabled: on("s-n"), notify_camera: on("s-ncam"), notify_worker: on("s-nwork"), notify_waste: on("s-nwaste"),
+      hold_seconds: v("s-hold"), repeat_minutes: v("s-repeat"), tolerant: on("s-tolerant"), whole: on("s-whole"), keep_unknown: on("s-unknown"), unknown_ok: unknownOk || agreed("unknown"), notify_enabled: on("s-n"), notify_camera: on("s-ncam"), notify_worker: on("s-nwork"), notify_waste: on("s-nwaste"),
       picture_days: v("s-pictures"), journal_days: v("s-journal"), waste_enabled: on("s-waste"), waste_place: $("s-wplace").value, waste_hour: v("s-whour") } });
     if (a.ok) { D.config = a.config; toast("Gespeichert"); }
   }; });
   if ($("s-wadd")) $("s-wadd").onclick = () => { const t = row({ name: "Müllabfuhr", category: "Müllabfuhr" }); t.scrollIntoView({ block: "center" }); t.querySelector("[data-o=text]").focus(); toast("Text vom Müllauto eintragen und speichern"); };
-  const texts = (o, hint) => `<td><input data-o="text" maxlength="400" style="width:100%" value="${esc((o.words || []).join(", "))}" placeholder="${hint}"></td><td><input data-o="plate" maxlength="15" size="10" value="${esc(o.plate || "")}" placeholder="wenn bekannt"></td>`;
+  const texts = (o, hint) => `<td><input data-o="text" maxlength="400" style="width:100%" value="${esc((o.words || []).join(", "))}" placeholder="${hint}"></td><td><input data-o="plate" maxlength="15" size="10" value="${esc(o.plate || "")}" ${agreed("plates") || o.plate ? 'placeholder="wenn bekannt"' : 'placeholder="gesperrt" disabled'}></td>`;
   const row = (o, courier) => {                             // courier: list of parcel services, otherwise the own entries
     const t = document.createElement("tr");
     t.dataset.no = o.no || 0;
@@ -670,6 +709,8 @@ function settingsTab() {
   }
   const get = (t, k) => t.querySelector(`[data-o=${k}]`).value, read = (t, category) => ({ no: Number(t.dataset.no), name: get(t, "name"), text: get(t, "text"), plate: get(t, "plate"), category: category || get(t, "category") });
   view.querySelectorAll("[data-ksave]").forEach(b => { b.onclick = async () => {              // both lists are saved together
+    const had = D.config.courier.own.concat(D.config.courier.more || []).map(o => o.plate), fresh = [...view.querySelectorAll("[data-o=plate]")].some(i => i.value.trim() && !had.includes(i.value.trim().toUpperCase()));
+    if (fresh && !agreed("plates")) { if (!(await askEntries()) || !(await agree("plates"))) return; unlockPlates(); }
     const a = await api("save_courier", { courier: { enabled: on("k-on"), lettering: on("k-text"), off: SERVICES.map((n, i) => i + 1).filter(i => !on("k-" + i)),
       more: [...$("k-couriers").querySelectorAll("[data-built]")].map(t => ({ no: Number(t.dataset.built), text: get(t, "text"), plate: get(t, "plate") })),
       own: [...$("k-couriers").querySelectorAll("[data-no]")].map(t => read(t, "Zusteller")).concat([...$("k-own").children].map(t => read(t))) } });

@@ -57,7 +57,7 @@ case 'save_camera':
     $n = array('id' => $id, 'name' => str_in($c, 'name', 60) ?: $id, 'url' => $url, 'user' => str_in($c, 'user', 100), 'password' => substr($pw, 0, 200),
                'roi' => $old && isset($old['roi']) ? $old['roi'] : null, 'zone' => $old && isset($old['zone']) ? $old['zone'] : null, 'ground' => $old && isset($old['ground']) ? $old['ground'] : null, 'video' => $old && isset($old['video']) ? $old['video'] : '',
                'hide' => $old && isset($old['hide']) ? $old['hide'] : array(), 'hide_views' => $old && isset($old['hide_views']) ? $old['hide_views'] : array(),
-               'hide_ask' => $old ? !empty($old['hide_ask']) : true);          // no pictures are kept until the user has answered
+               'hide_skip' => !empty($old['hide_skip']), 'hide_ask' => $old ? !empty($old['hide_ask']) : true);          // no pictures are kept until the user has answered
     $list = array();
     foreach ($cfg['cameras'] as $o) {
         if ($o['id'] === $orig) { $list[] = $n; continue; }
@@ -111,7 +111,7 @@ case 'save_hide':                                          // public areas as po
     if (count($view) !== 576) $view = null;
     foreach ($cfg['cameras'] as &$c) if ($c['id'] === $id) {
         $same = !empty($in['same']);                       // the border still fits, only the light is different: one more view
-        if (!$same) { $c['hide'] = $areas; $c['hide_ask'] = false; }
+        if (!$same) { $c['hide'] = $areas; $c['hide_ask'] = false; $c['hide_skip'] = !$areas; }
         $old = $same && isset($c['hide_views']) && is_array($c['hide_views']) ? $c['hide_views'] : array();
         $c['hide_views'] = $view && !empty($c['hide']) ? array_slice(array_merge($old, array($view)), -6) : $old;
         if (!$same) foreach (array('last', 'preview', 'flash', 'raw') as $k) @unlink(KZ_RAM . "/{$k}_{$c['id']}.jpg");
@@ -196,6 +196,8 @@ case 'save_settings':
         $cfg['hold_seconds'] = (int)num($s['hold_seconds'], 1, 600, 'Anzeigedauer');
         $cfg['repeat_minutes'] = (int)num($s['repeat_minutes'], 0, 1440, 'Wiederholsperre');
         $cfg['keep_unknown'] = !empty($s['keep_unknown']);
+        if (!$cfg['keep_unknown']) $cfg['consent']['unknown'] = 0;
+        elseif (!empty($s['unknown_ok']) && empty($cfg['consent']['unknown'])) $cfg['consent']['unknown'] = time();
         $cfg['notify'] = array('enabled' => !empty($s['notify_enabled']), 'camera' => !empty($s['notify_camera']), 'worker' => !empty($s['notify_worker']), 'waste' => !empty($s['notify_waste']));
         $cfg['pictures'] = array('days' => (int)num($s['picture_days'], 0, 30, 'Bilder im Protokoll'));
         $cfg['journal'] = array('days' => (int)num($s['journal_days'], 0, 3650, 'Protokoll'));
@@ -208,11 +210,14 @@ case 'save_settings':
 case 'save_courier':
     $s = isset($in['courier']) && is_array($in['courier']) ? $in['courier'] : fail('Keine Daten');
     $own = $used = $more = array();
-    $read = function ($o, $name) {                                      // texts and plate of one row
+    $had = array();
+    foreach (array_merge($cfg['courier']['own'], $cfg['courier']['more']) as $o) $had[] = isset($o['plate']) ? $o['plate'] : '';
+    $read = function ($o, $name) use ($cfg, $had) {                                      // texts and plate of one row
         $words = array_values(array_filter(array_map('trim', explode(',', str_in($o, 'text', 400))), 'strlen'));
         $plate = strtoupper(str_in($o, 'plate', 15));
         $norm = strlen(preg_replace('/[^A-Z0-9]/', '', strtr($plate, array('Ä' => 'A', 'Ö' => 'O', 'Ü' => 'U', 'ä' => 'A', 'ö' => 'O', 'ü' => 'U'))));
         if ($plate !== '' && ($norm < 4 || $norm > 10)) fail($name . ' – Kennzeichen: 4 bis 10 Buchstaben und Ziffern');
+        if ($plate !== '' && empty($cfg['consent']['plates']) && !in_array($plate, $had, true)) fail($name . ' – Kennzeichen: zuerst den Datenschutzhinweis bestätigen');
         if (count($words) > 10) fail($name . ': höchstens 10 Texte');
         foreach ($words as $w) if (mb_strlen($w) < 3 || mb_strlen($w) > 60 || !preg_match('/[\p{L}\p{N}]{2}/u', $w)) fail('Text „' . $w . '“: 3 bis 60 Zeichen');
         return array($words, $plate);
@@ -252,8 +257,15 @@ case 'unknown_clear':
     if (file_exists($p) && file_put_contents($p, '[]', LOCK_EX) === false) fail('Liste nicht löschbar');
     out(array('ok' => true));
 
-case 'save_unknown':
+case 'save_consent':                                       // a privacy warning was read and confirmed
+    $what = str_in($in, 'what', 20);
+    if (!in_array($what, array('plates', 'unknown'), true)) fail('Unbekannter Hinweis');
+    $cfg['consent'][$what] = time();
+    save($cfg);
+
+case 'save_unknown':                                       // the page has asked before switching on
     $cfg['keep_unknown'] = !empty($in['on']);
+    $cfg['consent']['unknown'] = $cfg['keep_unknown'] ? time() : 0;
     save($cfg);
 
 case 'journal':
