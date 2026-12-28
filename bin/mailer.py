@@ -4,8 +4,10 @@
 The recipient is always the address entered in LoxBerry; the plugin knows no login and offers no other address."""
 import email.message
 import email.utils
+import html
 import json
 import os
+import re
 import subprocess
 
 SENDMAIL = ("/usr/sbin/sendmail", "/usr/bin/msmtp", "/usr/local/bin/msmtp")
@@ -19,6 +21,14 @@ def settings(lbhome):
         smtp = {}
     on = str(smtp.get("ACTIVATE_MAIL", "")).lower() in ("1", "true", "on", "yes", "enabled")
     return {"active": on and bool(smtp.get("EMAIL")), "to": str(smtp.get("EMAIL") or ""), "from": str(smtp.get("EMAIL_FROM") or smtp.get("EMAIL") or "")}
+
+
+def plain(page):
+    """readable text out of the simple HTML of the privacy statement"""
+    page = re.sub(r"\s+", " ", page)
+    for a, b in ((r"<h4>", "\n\n"), (r"</h4>|</p>", "\n"), (r"<li>", "\n- "), (r"<[^>]+>", "")):
+        page = re.sub(a, b, page)
+    return html.unescape("\n".join(x.strip() for x in page.split("\n"))).strip() + "\n"
 
 
 def send(lbhome, subject, text, picture=None):

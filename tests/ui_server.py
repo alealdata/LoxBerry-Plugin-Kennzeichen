@@ -14,7 +14,7 @@ PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8766
 PIC = sys.argv[3] if len(sys.argv) > 3 else ""
 CFG = {"enabled": True, "mqtt": {"enabled": True, "prefix": "kennzeichen"}, "udp": {"enabled": True, "ms": "1", "port": 7072}, "trigger_key": "abc123",
        "recognition": {"seconds": 12, "interval": 1.0, "threads": 2, "min_hits": 2, "min_conf": 0.85, "tolerant": True}, "hold_seconds": 10, "repeat_minutes": 2,
-       "keep_unknown": False, "courier": {"enabled": True, "lettering": True, "off": [8], "own": [{"no": 21, "name": "Gurkerl", "words": ["gurkerl"], "category": "Zusteller"}, {"no": 24, "name": "Huber", "words": ["Müllabfuhr Huber"], "category": "Müllabfuhr"}]}, "notify": {"enabled": True, "camera": True, "worker": True, "waste": True}, "pictures": {"days": 7}, "journal": {"days": 0}, "waste": {"enabled": True, "place": "", "hour": 18},
+       "keep_unknown": False, "courier": {"enabled": True, "lettering": True, "off": [8], "own": [{"no": 21, "name": "Gurkerl", "words": ["gurkerl"], "category": "Zusteller"}, {"no": 24, "name": "Huber", "words": ["Müllabfuhr Huber"], "category": "Müllabfuhr"}]}, "notify": {"enabled": True, "camera": True, "worker": True, "waste": True}, "pictures": {"days": 7}, "journal": {"days": 0}, "consent": {"ask": EMPTY, "info": {"ts": 0 if EMPTY else 1798460000, "info_text": 1, "user": "<b>admin</b>", "version": "0.9.5"}, "plates": 0, "unknown": 0}, "waste": {"enabled": True, "place": "", "hour": 18},
        "cameras": [{"id": "einfahrt", "name": "Einfahrt", "url": "http://192.168.1.20/snap.cgi", "user": "x", "password": "********", "roi": None}],
        "vehicles": [{"id": 1, "name": "Enyaq", "plate": "RI-123AB", "enabled": True}, {"id": 2, "name": "Combo", "plate": "RI-456CD", "enabled": True}]}
 
@@ -62,7 +62,7 @@ class H(BaseHTTPRequestHandler):
         q = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         a, now, r = q.get("action"), int(time.time()), {"ok": True, "message": "ok"}
         if a == "get":
-            r = {"ok": True, "config": CFG, "running": True, "stopped_by_user": False, "setup_running": False, "now": now, "mail": True,
+            r = {"ok": True, "info": open(os.path.join(WEB, "datenschutz.html"), encoding="utf-8").read(), "info_ok": bool(CFG["consent"]["info"]["ts"]), "config": CFG, "running": True, "stopped_by_user": False, "setup_running": False, "now": now, "mail": True,
                  "state": {"ts": now, "installed": True, "worker_error": "", "mqtt": {"connected": True}, "udp": {}, "waste": {"places": [{"id": "", "name": "Zuhause"}, {"id": "arbeit", "name": "<b>Arbeit</b>"}], "today": ["Altpapier"], "tomorrow": ["Restabfall"], "next": "2027-01-21", "next_names": ["Restabfall"], "done": now - 3600}, "cameras": {"einfahrt": {
                      "values": {"known": 1, "busy": 0, "courier": 1, "courier_day_1": 2, "courier_day_3": 1, "courier_day_24": 2}, "texts": {"vehicle": "Enyaq", "courier_name": "GLS"}, "error": "", "presence": {"1": {"present": 1, "since": now - 700}, "2": {"present": 0, "since": now - 90000}}, "picture_ts": 0 if EMPTY else 1798458000, "last_scan": {"ts": now - 8, "frames": 2, "seconds": 2.9, "ms": 410, "result": "erkannt"}}}},
                  "events": [{"ts": now - 8, "camera": "einfahrt", "vehicle": "Enyaq", "conf": 99}, {"ts": now - 900, "camera": "einfahrt", "vehicle": "unbekannt", "conf": 93}]}
@@ -126,12 +126,15 @@ class H(BaseHTTPRequestHandler):
         elif a == "save_hide":
             print(json.dumps({k: v for k, v in q.items() if k != "view"}), len(q.get("view") or []), flush=True)
             if not q.get("same"):
-                CFG["cameras"][0].update(hide=q["areas"], hide_ask=False, hide_skip=not q["areas"])
+                CFG["cameras"][0].update(hide=q["areas"], hide_ask=False, hide_skip=0 if q["areas"] or q.get("undo") else now)
             r = {"ok": True, "config": CFG}
         elif a == "pictures_clear":
             r = {"ok": True, "n": 7}
         elif a == "save_consent":
-            CFG.setdefault("consent", {})[q["what"]] = 1
+            on = not q.get("off")
+            CFG["consent"][q["what"]] = {"ts": now * on, "info_text": 1, "user": "admin", "version": "0.9.5"} if q["what"] == "info" else now * on
+            if q["what"] == "info":
+                CFG["consent"]["ask"] = not on
             r = {"ok": True, "config": CFG}
         elif a == "save_unknown":
             CFG["keep_unknown"] = q["on"]

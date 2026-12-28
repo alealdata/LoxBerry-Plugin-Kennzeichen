@@ -607,6 +607,29 @@ class Pictures(unittest.TestCase):
         d.journal(c, CARS[0], "arrived", {})
         self.assertEqual(d.shots, [])
 
+    def test_consent(self):
+        """a new installation takes no picture before the privacy information is confirmed; one from before goes on"""
+        d, c = self.service(consent={"ask": True})
+        self.assertFalse(d.trigger("einfahrt", "HTTP"))
+        d.flash_test("einfahrt")
+        self.assertTrue(d.jobs.empty() and not self.asked)
+        told, old, mark = [], kz.notify, os.path.join(kz.DATADIR, "datenschutz_gemeldet")
+        kz.notify = lambda t, *a: told.append(t)
+        try:
+            if os.path.exists(mark):
+                os.remove(mark)
+            d.ask_consent()
+            d.ask_consent()
+            self.assertEqual(len(told), 1)
+            os.remove(mark)
+            d, c = self.service(consent={"ask": False, "info": {"ts": 5, "info_text": 1, "user": "x"}, "plates": 0})
+            d.ask_consent()
+            self.assertEqual(len(told), 1)
+        finally:
+            kz.notify = old
+        self.assertTrue(d.trigger("einfahrt", "HTTP"))
+        self.assertTrue(self.service()[0].trigger("einfahrt", "HTTP"))
+
     def test_journal_expires(self):
         d, c = self.service()
         rows = [{"ts": int(time.time() - n * 86400), "k": "0000000%d" % n, "event": "arrived"} for n in (1, 5, 9)]
@@ -767,6 +790,12 @@ class Access(unittest.TestCase):
         del me["mail"]
         d.start_mail(c, me)                                                         # not ticked: nothing
         self.assertEqual((len(sent), "mail" in me), (3, False))
+
+    def test_statement_as_text(self):
+        with open(os.path.join(HERE, "..", "webfrontend", "htmlauth", "datenschutz.html"), encoding="utf-8") as f:
+            t = kz.mailer.plain(f.read() + "<h4>A &amp; B</h4>")
+        self.assertIn("\n- Ein Hinweisschild gut sichtbar", t)
+        self.assertTrue(t.startswith("Was das Plugin verarbeitet\n") and t.endswith("A & B\n") and "<" not in t)
 
     def test_mail_settings(self):
         import shutil

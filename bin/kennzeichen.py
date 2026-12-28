@@ -39,7 +39,7 @@ import proofs
 import udp
 import waste
 
-VERSION = "0.9.4"
+VERSION = "0.9.5"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -94,6 +94,7 @@ DEFAULTS = {
     "pictures": {"days": 7},
     "journal": {"days": 0},                                    # 0 = no limit; new installations start with 90 (config/kennzeichen.json)
     "waste": {"enabled": True, "place": "", "hour": 18},
+    "consent": {"ask": False, "info": {"ts": 0}},              # ask: new installation, no picture is taken before the privacy information is confirmed in the plugin
     "cameras": [],
     "vehicles": [],
 }
@@ -544,6 +545,18 @@ class Daemon:
                 said.append((ts, "%s: %s %s" % (s[1], ("war da" if n == 2 else "vorbeigefahren") if s[3] == "visit" else "zugestellt" if n == 2 else "vorbeigefahren, nichts dabei", time.strftime("%H:%M", time.localtime(ts)))))
         c.texts["courier_today"] = "; ".join(t for _ts, t in sorted(said)) or "-"
 
+    def ask_consent(self):
+        """one LoxBerry notification per installed version until the privacy information is confirmed"""
+        mark = os.path.join(DATADIR, "datenschutz_gemeldet")
+        if self.cfg["consent"]["info"]["ts"] or os.path.exists(mark):
+            return
+        notify("Kennzeichenerkennung: Bitte das Plugin öffnen und die Datenschutzerklärung bestätigen."
+               + (" Vorher werden keine Kamerabilder geholt." if self.cfg["consent"]["ask"] else ""))
+        try:
+            open(mark, "w").close()
+        except OSError as e:
+            log("WARNING", "Merker nicht speicherbar: %s" % e)
+
     def first_look(self, cams):
         """who is there right now? At the start of the service and for a new camera (after an update the settings arrive a moment later)"""
         for cid in cams:
@@ -559,6 +572,9 @@ class Daemon:
             self.trigger(cid, "MQTT")
 
     def trigger(self, cid, source):
+        if self.cfg["consent"]["ask"]:
+            log("WARNING", "Keine Erkennung: Die Datenschutzerklärung im Plugin ist noch nicht bestätigt")
+            return False
         with self.lock:
             if not self.cfg["enabled"] or cid not in self.cams:
                 if cid not in self.cams:
@@ -725,7 +741,7 @@ class Daemon:
 
     def flash_test(self, cid, mail=False):
         cam, c = next((x for x in self.cfg["cameras"] if x["id"] == cid), None), self.cams.get(cid)
-        if cam and c:
+        if cam and c and not self.cfg["consent"]["ask"]:
             log("INFO", "%s: Lichthupen-Test gestartet" % cid)
             self.watch_flash(c, cam, FLASH_TEST_S, True, mail)
 
@@ -1245,6 +1261,7 @@ class Daemon:
         shutil.rmtree(os.path.join(MODEL_HOME, ".cache", "Microsoft"), ignore_errors=True)      # device id and event store of the ONNX telemetry of older versions
         signal.signal(signal.SIGTERM, lambda *a: setattr(self, "running", False))
         signal.signal(signal.SIGINT, lambda *a: setattr(self, "running", False))
+        self.ask_consent()
         self.first_look(self.apply_config())
         threading.Thread(target=self.scan_loop, daemon=True).start()
         last = 0
@@ -1421,6 +1438,7 @@ def main():
     ap.add_argument("--raw", default="0")
     ap.add_argument("--kind", default="udp")
     ap.add_argument("--base", default="")
+    ap.add_argument("--file", default="")
     a = ap.parse_args()
     if a.action == "daemon":
         os.makedirs(DATADIR, exist_ok=True)
@@ -1482,6 +1500,12 @@ def main():
             os.makedirs(QUEUE_DIR, exist_ok=True)
             open(os.path.join(QUEUE_DIR, {"trigger": "scan.", "flash-test": "flash.", "flash-mail": "flashmail."}[a.action] + a.camera), "w").close()
             out = {"ok": True}
+        elif a.action == "info-mail":
+            with open(a.file, encoding="utf-8") as f:
+                text = mailer.plain(f.read())
+            error = mailer.send(LBHOME, "Kennzeichenerkennung: Datenschutzerklärung", "Datenschutzerklärung zum LoxBerry-Plugin Kennzeichenerkennung\n\n" + text)
+            log("WARNING" if error else "INFO", "Datenschutzerklärung: %s" % (error or "bestätigt und per E-Mail gesendet"))
+            out = {"ok": not error, "error": error}
         elif a.action == "notify-test":
             notify("Testmeldung der Kennzeichenerkennung")
             time.sleep(3)

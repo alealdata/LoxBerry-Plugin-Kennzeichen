@@ -28,4 +28,16 @@ echo "<INFO> Erkennung einrichten (laedt beim ersten Mal rund 350 MB, dauert ein
 if ! LBHOMEDIR="$LBHOME" PYTHONUTF8=1 python3 "$BIN/kennzeichen.py" setup; then
     echo "<WARNING> Erkennung ist noch nicht einsatzbereit - im Plugin unter 'Einstellungen' erneut versuchen"
 fi
+
+# privacy information; it cannot be confirmed here (the installation takes no input), the plugin asks when it is opened
+if ! grep -q '"info_text"' "$KEEP/kennzeichen.json" 2>/dev/null; then
+    echo "<INFO> ---------------- Datenschutzerklaerung ----------------"
+    echo "<INFO> Das Plugin wertet Kamerabilder aus und erkennt Kennzeichen. Das sind personenbezogene Daten (DSGVO)."
+    echo "<INFO> Verantwortlich ist, wer das Plugin betreibt:"
+    echo "<INFO>  - Strasse, Gehsteig und Nachbargrund nicht erfassen (Werkzeug: Oeffentliche Grenze festlegen)"
+    echo "<INFO>  - Hinweisschild vor dem ueberwachten Bereich anbringen, Haushalt und Besuch informieren"
+    echo "<INFO>  - Bilder und Protokoll nur so lange wie noetig aufheben (Richtwert fuer Aufnahmen: 72 Stunden)"
+    echo "<INFO> Die Auswertung laeuft auf dem LoxBerry. Bilder verlassen ihn nur, wenn eine E-Mail mit Bild gewaehlt wird."
+    echo "<WARNING> Bitte jetzt das Plugin oeffnen und die Datenschutzerklaerung bestaetigen. Sie geht dabei per E-Mail an die im LoxBerry eingetragene Adresse (Mailserver muss eingerichtet sein). Bei einer neuen Installation holt es vorher keine Kamerabilder."
+fi
 exit 0

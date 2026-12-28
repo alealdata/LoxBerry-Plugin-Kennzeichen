@@ -5,6 +5,7 @@ require_once "loxberry_system.php";
 define('KZ_CFG', LBPCONFIGDIR . '/kennzeichen.json');
 define('KZ_PY', LBPBINDIR . '/kennzeichen.py');
 define('KZ_RAM', (is_dir('/dev/shm') ? '/dev/shm/' . basename(LBPBINDIR) : LBPLOGDIR));
+define('KZ_INFO', 1);                 // number of the privacy information; a higher one asks everybody again
 define('KZ_SH', LBPBINDIR . '/kennzeichen.sh');
 
 function kz_json($path, $default = array()) {
@@ -29,7 +30,7 @@ function kz_config() {
         'hold_seconds' => 10, 'repeat_minutes' => 2, 'keep_unknown' => false,
         'courier' => array('enabled' => true, 'lettering' => true, 'off' => array(), 'own' => array(), 'more' => array()),
         'notify' => array('enabled' => true, 'camera' => true, 'worker' => true, 'waste' => true),
-        'pictures' => array('days' => 7), 'journal' => array('days' => 0), 'consent' => array('plates' => 0, 'unknown' => 0), 'waste' => array('enabled' => true, 'place' => '', 'hour' => 18),
+        'pictures' => array('days' => 7), 'journal' => array('days' => 0), 'consent' => array('ask' => false, 'info' => array('ts' => 0), 'plates' => 0, 'unknown' => 0), 'waste' => array('enabled' => true, 'place' => '', 'hour' => 18),
         'cameras' => array(), 'vehicles' => array(),
     );
     foreach ($d as $k => $v) {
@@ -69,6 +70,13 @@ function kz_cli($action, $args = array(), $timeout = 40) {
 
 function kz_daemon($action) {
     return trim((string)shell_exec('LBHOMEDIR=' . escapeshellarg(LBHOMEDIR) . ' bash ' . escapeshellarg(KZ_SH) . ' ' . escapeshellarg($action) . ' 2>&1'));
+}
+
+// the privacy statement, for the page and for the e-mail
+function kz_info($cfg) {
+    $days = function ($n, $none) { return $n ? (int)$n . ' Tage' : $none; };
+    return strtr((string)@file_get_contents(__DIR__ . '/datenschutz.html'), array('{BILDER}' => $days($cfg['pictures']['days'], 'nicht'), '{PROTOKOLL}' => $days($cfg['journal']['days'], 'ohne Ablauf'),
+        '{FREMDE}' => $cfg['keep_unknown'] ? '. <b>Das ist gerade eingeschaltet.</b>' : '.'));
 }
 
 function h($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }

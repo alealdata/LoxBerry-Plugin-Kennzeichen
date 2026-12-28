@@ -7,6 +7,8 @@ Erkennt eigene Fahrzeuge am Kennzeichen aus dem Bild einer Kamera (z. B. INSTAR 
 ## Installation und Updates
 ZIP aus dem [neuesten Release](https://github.com/alealdata/LoxBerry-Plugin-Kennzeichen/releases/latest) in der LoxBerry-Plugin-Verwaltung installieren. Ab 0.3.0 findet der LoxBerry neue Versionen selbst (Onlineupdate).
 
+Die Installation zeigt im Protokoll eine Datenschutzerklärung. Bestätigt wird sie beim ersten Öffnen des Plugins, dabei geht sie verpflichtend per E-Mail an die im LoxBerry eingetragene Adresse (LoxBerry-Mailserver muss eingerichtet sein); bei einer Neuinstallation holt es vorher keine Kamerabilder. Die Bestätigung (Zeitpunkt, Version, LoxBerry-Benutzer) steht in der Konfiguration des Plugins und lässt sich unter „Einstellungen“ zurücknehmen.
+
 ## Einrichten
 Die ausführliche Hilfe steht im Plugin im Reiter **Hilfe**, mit Suche und Fehlersuche.
 

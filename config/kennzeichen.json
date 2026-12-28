@@ -5,6 +5,7 @@
  "trigger_key": "",
  "pictures": {"days": 3},
  "journal": {"days": 90},
+ "consent": {"ask": true},
  "cameras": [],
  "vehicles": []
 }

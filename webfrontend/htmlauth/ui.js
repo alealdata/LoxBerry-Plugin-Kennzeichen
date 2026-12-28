@@ -80,7 +80,7 @@ function overview() {
   const c = D.config, st = (D.state || {}).cameras || {};
   if (!c.cameras.length || !c.vehicles.length) {
     root.innerHTML = `<div class="kz-card kz-info"><h3>Willkommen</h3>
-      <p>Das Plugin liest Kennzeichen aus dem Bild einer Kamera und meldet dem Miniserver, welches deiner Fahrzeuge da ist. Alles läuft auf dem LoxBerry, kein Bild verlässt das Haus.</p>
+      <p>Das Plugin liest Kennzeichen aus dem Bild einer Kamera und meldet dem Miniserver, welches deiner Fahrzeuge da ist. Die Auswertung läuft auf dem LoxBerry.</p>
       <p><a class="kz-btn" href="index.php?tab=wizard">Assistent starten</a> Er führt Schritt für Schritt durch alles. Oder einzeln:</p>
       <ol><li>${c.cameras.length ? "✔ " : ""}<a href="index.php?tab=cameras">Kamera eintragen</a> und den Bereich markieren, in dem Autos stehen</li>
       <li>${c.vehicles.length ? "✔ " : ""}<a href="index.php?tab=vehicles">Eigene Fahrzeuge eintragen</a></li>
@@ -624,6 +624,23 @@ function unlockPlates() {
   document.querySelectorAll("[data-gate]").forEach(g => { g.innerHTML = plateGate(); });
   document.querySelectorAll("[data-o=plate]").forEach(i => { i.disabled = false; i.placeholder = "wenn bekannt"; });
 }
+function consentTable() {
+  const c = D.config, k = c.consent, when = t => t > 1 ? new Date(t * 1000).toLocaleString("de-AT") : "ja";
+  const rows = [["Datenschutzerklärung", k.info.ts, `${k.info.user ? `Benutzer ${esc(k.info.user)}` : ""}${k.info.version ? `${k.info.user ? ", " : ""}Version ${esc(k.info.version)}` : ""}${k.info.mail ? ", per E-Mail gesendet" : ""}`, "info"],
+    ["Fremde Kennzeichen speichern", k.unknown, "", "unknown"], ["Kennzeichen bei Paketdiensten und eigenen Einträgen", k.plates, "", "plates"]]
+    .concat(c.cameras.filter(x => x.hide_skip).map(x => [`Ohne öffentliche Grenze: ${esc(x.name)}`, Number(x.hide_skip), "", "hide", x.id]));
+  return `<p>Gespeichert auf diesem LoxBerry, bleibt bei Updates erhalten.</p><table class="kz-table"><tr><th>Hinweis</th><th>Bestätigt</th><th></th><th></th></tr>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1] ? when(r[1]) : "nein"}</td><td>${r[2]}</td><td>${r[1] ? `<button class="kz-btn small ghost" type="button" data-undo="${r[3]}" data-cam="${esc(r[4] || "")}">Zurücknehmen</button>` : ""}</td></tr>`).join("")}</table>`;
+}
+const UNDO = { info: "Datenschutzerklärung zurücknehmen? Das Plugin holt dann keine Kamerabilder mehr und erkennt nichts, bis du sie wieder bestätigst.",
+  unknown: "Zurücknehmen? Das Speichern fremder Kennzeichen wird ausgeschaltet, gespeicherte werden aus Liste und Verlauf gelöscht.",
+  plates: "Zurücknehmen? Neue Kennzeichen lassen sich dann nicht mehr eintragen. Schon eingetragene bleiben, bis du sie löschst.",
+  hide: "Zurücknehmen? Die Übersicht erinnert dich dann wieder an die fehlende öffentliche Grenze." };
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-undo]");
+  if (!b || !confirm(UNDO[b.dataset.undo] + (dirty ? "\n\nNicht gespeicherte Änderungen auf dieser Seite gehen verloren." : ""))) return;
+  const what = b.dataset.undo, r = what === "hide" ? await api("save_hide", { id: b.dataset.cam, areas: [], undo: true }) : await api("save_consent", { what, off: true });
+  if (r.ok) location.reload();
+});
 function settingsTab() {
   const c = D.config, r = c.recognition, n = c.notify;
   const numf = (id, label, v, min, max, step, small) => `<label>${label}<input id="${id}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(v)}">${small ? `<small>${small}</small>` : ""}</label>`;
@@ -670,6 +687,7 @@ function settingsTab() {
     <div class="kz-row"><button class="kz-btn" data-ssave>Speichern</button><button class="kz-btn small ghost" id="s-ntest">Testmeldung senden</button></div></div>
   <div class="kz-card"><h3>Erkennung installieren</h3><p>Lädt rund 350 MB aus dem Internet und dauert einige Minuten. Geschieht bei der Installation des Plugins von selbst; hier nur nötig, wenn oben „fehlt“ oder „Fehler“ steht.</p>
     <div class="kz-row"><button class="kz-btn small ghost" id="s-setup" ${D.setup_running ? "disabled" : ""}>Erkennung installieren</button></div></div>
+  <div class="kz-card"><h3>Datenschutz-Bestätigungen</h3>${consentTable()}</div>
   <div class="kz-card"><h3>Protokoll</h3><div class="kz-row"><button class="kz-btn small ghost" id="s-log">Dienst</button><button class="kz-btn small ghost" id="s-slog">Installation</button></div><pre id="s-logtxt" class="kz-log">…</pre></div>`;
   const v = id => Number($(id).value), on = id => $(id).checked;
   let unknownOk = agreed("unknown");
@@ -895,6 +913,20 @@ async function helpTab() {
   jump();
 }
 function render() { ({ overview, wizard, cameras: camerasTab, vehicles: vehiclesTab, journal: () => journalTab(), loxone: loxoneTab, settings: settingsTab, help: helpTab }[TAB] || overview)(); }
+// the privacy information comes before everything else; what was confirmed is kept in the plugin's configuration on the LoxBerry
+function infoGate() {
+  if ($("g-sure")) return;                                    // the overview is drawn again every few seconds
+  root.innerHTML = `<div class="kz-card"><h3>Datenschutzerklärung</h3>
+    <p>${D.config.consent.ask ? "Bitte lies das vor der ersten Verwendung. Bis zur Bestätigung holt das Plugin keine Kamerabilder." : "Bitte lies und bestätige das einmal. Die Erkennung läuft inzwischen weiter."}</p>
+    ${D.info}
+    <p><a href="index.php?tab=help#h-privacy">Mehr dazu in der Hilfe</a></p>
+    ${D.mail ? "" : `<div class="kz-alert"><b>Im LoxBerry ist noch kein E-Mail-Versand eingerichtet.</b> Die Datenschutzerklärung muss per E-Mail verschickt werden. Richte ihn zuerst im LoxBerry unter <a href="/admin/system/mailserver.cgi">Mailserver</a> ein und lade diese Seite dann neu.</div>`}
+    <div class="kz-alert" id="g-err" hidden></div>
+    ${check("g-sure", false, "Ich habe das gelesen und verstanden")}
+    <div class="kz-row"><button class="kz-btn" id="g-yes" disabled>Bestätigen und per E-Mail senden</button></div></div>`;
+  $("g-sure").onchange = e => { $("g-yes").disabled = !e.target.checked || !D.mail; };
+  $("g-yes").onclick = () => busy($("g-yes"), async () => { const r = await api("save_consent", { what: "info" }); if (r.ok) { toast("Bestätigt, E-Mail gesendet"); setTimeout(() => location.reload(), 1200); } else { $("g-err").textContent = r.error || "Keine Antwort vom LoxBerry"; $("g-err").hidden = false; } });
+}
 async function load() {
   const r = await api("get");
   if (!r.ok) { if (!D) root.textContent = "Fehler beim Laden."; return; }
@@ -902,7 +934,8 @@ async function load() {
   D = r;
   if (!first && TAB !== "overview") D.config = cfg;       // an open form keeps its data
   statusBar();
-  if (first || TAB === "overview") render();
+  if (!D.info_ok && TAB !== "help") infoGate();
+  else if (first || TAB === "overview") render();
   else if (TAB === "wizard" && W.step === 0) wInstall();          // shows the progress of the installation
 }
 load();

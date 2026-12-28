@@ -32,11 +32,13 @@ $action = str_in($in, 'action');
 if (!$post && !in_array($action, array('image', 'event_image', 'template', 'journal_csv'), true)) fail('Nur per POST');
 $cfg = kz_config();
 
+if (!empty($cfg['consent']['ask']) && in_array($action, array('picture', 'try', 'flash_test', 'trigger', 'discover'), true)) fail('Zuerst die Datenschutzerklärung bestätigen');
+
 switch ($action) {
 case 'get':
     $mail = kz_json(LBHOMEDIR . '/config/system/mail.json', array());
     $mail = isset($mail['SMTP']) && is_array($mail['SMTP']) ? $mail['SMTP'] : array();       // only whether it is set up, never the data
-    out(array('ok' => true, 'config' => masked($cfg), 'state' => kz_json(KZ_RAM . '/state.json', new stdClass()), 'running' => kz_daemon('status') === 'running',
+    out(array('ok' => true, 'info_ok' => !empty($cfg['consent']['info']['ts']) && $cfg['consent']['info']['info_text'] >= KZ_INFO, 'info' => kz_info($cfg), 'config' => masked($cfg), 'state' => kz_json(KZ_RAM . '/state.json', new stdClass()), 'running' => kz_daemon('status') === 'running',
               'stopped_by_user' => file_exists(LBPLOGDIR . '/stopped_by_user'), 'now' => time(),
               'mail' => !empty($mail['EMAIL']) && isset($mail['ACTIVATE_MAIL']) && in_array(strtolower((string)$mail['ACTIVATE_MAIL']), array('1', 'true', 'on', 'yes', 'enabled'), true),
               'setup_running' => file_exists(LBPLOGDIR . '/setup.running') && time() - filemtime(LBPLOGDIR . '/setup.running') < 1800,
@@ -57,7 +59,7 @@ case 'save_camera':
     $n = array('id' => $id, 'name' => str_in($c, 'name', 60) ?: $id, 'url' => $url, 'user' => str_in($c, 'user', 100), 'password' => substr($pw, 0, 200),
                'roi' => $old && isset($old['roi']) ? $old['roi'] : null, 'zone' => $old && isset($old['zone']) ? $old['zone'] : null, 'ground' => $old && isset($old['ground']) ? $old['ground'] : null, 'video' => $old && isset($old['video']) ? $old['video'] : '',
                'hide' => $old && isset($old['hide']) ? $old['hide'] : array(), 'hide_views' => $old && isset($old['hide_views']) ? $old['hide_views'] : array(),
-               'hide_skip' => !empty($old['hide_skip']), 'hide_ask' => $old ? !empty($old['hide_ask']) : true);          // no pictures are kept until the user has answered
+               'hide_skip' => !empty($old['hide_skip']) ? $old['hide_skip'] : 0, 'hide_ask' => $old ? !empty($old['hide_ask']) : true);          // no pictures are kept until the user has answered
     $list = array();
     foreach ($cfg['cameras'] as $o) {
         if ($o['id'] === $orig) { $list[] = $n; continue; }
@@ -111,7 +113,7 @@ case 'save_hide':                                          // public areas as po
     if (count($view) !== 576) $view = null;
     foreach ($cfg['cameras'] as &$c) if ($c['id'] === $id) {
         $same = !empty($in['same']);                       // the border still fits, only the light is different: one more view
-        if (!$same) { $c['hide'] = $areas; $c['hide_ask'] = false; $c['hide_skip'] = !$areas; }
+        if (!$same) { $c['hide'] = $areas; $c['hide_ask'] = false; $c['hide_skip'] = $areas || !empty($in['undo']) ? 0 : time(); }
         $old = $same && isset($c['hide_views']) && is_array($c['hide_views']) ? $c['hide_views'] : array();
         $c['hide_views'] = $view && !empty($c['hide']) ? array_slice(array_merge($old, array($view)), -6) : $old;
         if (!$same) foreach (array('last', 'preview', 'flash', 'raw') as $k) @unlink(KZ_RAM . "/{$k}_{$c['id']}.jpg");
@@ -259,8 +261,24 @@ case 'unknown_clear':
 
 case 'save_consent':                                       // a privacy warning was read and confirmed
     $what = str_in($in, 'what', 20);
-    if (!in_array($what, array('plates', 'unknown'), true)) fail('Unbekannter Hinweis');
-    $cfg['consent'][$what] = time();
+    if (!in_array($what, array('info', 'plates', 'unknown'), true)) fail('Unbekannter Hinweis');
+    $off = !empty($in['off']);                             // taken back
+    if ($what === 'info') {
+        $user = isset($_SERVER['PHP_AUTH_USER']) ? $_SERVER['PHP_AUTH_USER'] : (isset($_SERVER['REMOTE_USER']) ? $_SERVER['REMOTE_USER'] : '');
+        $pd = json_decode((string)@file_get_contents(LBHOMEDIR . '/data/system/plugindatabase.json'), true);
+        $version = '';
+        foreach (isset($pd['plugins']) && is_array($pd['plugins']) ? $pd['plugins'] : array() as $p) if (isset($p['folder'], $p['version']) && $p['folder'] === basename(LBPBINDIR)) $version = (string)$p['version'];
+        if (!$off) {                                         // the statement has to reach the user by e-mail, otherwise nothing is confirmed
+            $file = tempnam(sys_get_temp_dir(), 'kzinfo');
+            file_put_contents($file, kz_info($cfg) . '<h4>Bestätigt</h4><p>' . date('d.m.Y H:i') . ($user !== '' ? ', LoxBerry-Benutzer ' . h($user) : '') . ($version !== '' ? ', Plugin-Version ' . h($version) : '') . '</p>');
+            $r = kz_cli('info-mail', array('file' => $file), 70);
+            @unlink($file);
+            if (empty($r['ok'])) fail('Nicht bestätigt, die E-Mail ging nicht hinaus: ' . (isset($r['error']) ? $r['error'] : 'unbekannter Fehler'));
+        }
+        $cfg['consent']['ask'] = $off;
+        $cfg['consent']['info'] = $off ? array('ts' => 0) : array('ts' => time(), 'info_text' => KZ_INFO, 'user' => mb_substr((string)$user, 0, 60), 'version' => $version, 'mail' => true);
+    } else $cfg['consent'][$what] = $off ? 0 : time();
+    if ($what === 'unknown' && $off) $cfg['keep_unknown'] = false;
     save($cfg);
 
 case 'save_unknown':                                       // the page has asked before switching on
