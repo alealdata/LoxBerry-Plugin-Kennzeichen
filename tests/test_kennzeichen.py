@@ -658,6 +658,138 @@ class Pictures(unittest.TestCase):
         self.assertNotIn("waste_done", [k for k, _l in kz.output_list(d.cfg)])
 
 
+class Access(unittest.TestCase):
+    """headlight flash together with the plate and the second proofs"""
+    FOB = {"name": "Taster", "topic": "presence/aggregated/discovery/AA", "field": "is_online", "value": "1", "kind": "state"}
+    PRESS = {"name": "Taste", "topic": "shelly/t/button/0/event", "field": "", "value": "single_push", "kind": "event"}
+
+    def make(self, mode="all", used=None, output=True):
+        for p in (kz.JOURNAL_FILE, kz.PRESENCE_FILE, kz.WRONG_FILE):
+            if os.path.exists(p):
+                os.remove(p)
+        for x in (kz.CFGDIR, kz.DATADIR, kz.LOGDIR, kz.RAMDIR):
+            os.makedirs(x, exist_ok=True)
+        cars = [dict(CARS[0], access={"flash": True, "output": output, "mode": mode, "proofs": used if used is not None else [self.FOB, self.PRESS]}), CARS[1]]
+        kz.write_json(kz.CFG_FILE, {"cameras": [{"id": "einfahrt", "url": "http://10.1.1.1/snap.cgi?chn=11"}], "vehicles": cars, "mqtt": {"enabled": False}, "pictures": {"days": 0}, "waste": {"enabled": False}})
+        d = kz.Daemon()
+        d.apply_config()
+        return d, d.cams["einfahrt"]
+
+    def flash(self, d, c, ts):
+        c.flash = me = {"hits": []}
+        d.flash_event(c, me, {"type": "flash", "ts": ts, "n": 2, "grey": False, "pos": [.5, .5], "rise": 99})
+        return kz.read_json(kz.JOURNAL_FILE, []) or []
+
+    def test_match(self):
+        now = time.time()
+        d, c = self.make()
+        self.assertEqual(self.flash(d, c, now), [])                                 # no plate: nothing
+        d.plate_seen(c, 2)                                                          # not switched on for this one
+        self.assertEqual(kz.read_json(kz.JOURNAL_FILE, []) or [], [])
+        d.plate_seen(c, 1)                                                          # the flash came just before the plate was confirmed
+        row = kz.read_json(kz.JOURNAL_FILE)[0]
+        self.assertEqual((row["event"], row["vehicle"], row["allowed"], [p["ok"] for p in row["proofs"]]), ("flash", "Enyaq", False, [False, False]))
+        self.assertEqual(len(self.flash(d, c, now)), 1)                             # used up: needs the plate again
+        d.proofs.message(self.FOB["topic"], '{"is_online": 1, "timestamp": %d}' % now, True)
+        d.proofs.message(self.PRESS["topic"], "single_push", False)
+        c.near[1] = now - 20
+        self.assertTrue(self.flash(d, c, now + .1)[0]["allowed"])
+        c.near[1] = now - 40
+        self.assertEqual(len(self.flash(d, c, now + .2)), 2)                        # too late
+        self.assertEqual(c.vals["open_1"], 1)
+        c.opened[1] -= 4
+        d.release(c)
+        self.assertEqual(c.vals["open_1"], 0)
+        c.near[1] = time.time()                                                     # not twice within a minute
+        self.assertEqual([(e["allowed"], e["sent"]) for e in self.flash(d, c, time.time())[:1]], [(True, False)])
+        self.assertEqual(c.vals["open_1"], 0)
+
+    def test_output(self):
+        now = time.time()
+        d, c = self.make("plate", [], output=False)                                 # ab Werk: nothing leaves the plugin
+        c.near[1] = now
+        self.assertEqual([(e["allowed"], e["sent"]) for e in self.flash(d, c, now)], [(True, False)])
+        self.assertNotIn("open_1", c.vals)
+        self.assertNotIn("open_1", [k for k, _l in kz.output_list(d.cfg)])
+        d, c = self.make("plate", [])
+        self.assertIn("open_1", [k for k, _l in kz.output_list(d.cfg)])
+        c.near[1] = now
+        c.flash = me = {"hits": [], "test": True}                                   # the test never opens
+        d.flash_event(c, me, {"type": "flash", "ts": now, "n": 2, "grey": False, "pos": [.5, .5], "rise": 99})
+        self.assertEqual(c.vals["open_1"], 0)
+        c.near[1] = now
+        self.assertTrue(self.flash(d, c, now)[0]["sent"])
+        self.assertEqual(len(self.flash(d, c, now)), 2)                             # a flash without plate and proof: nothing
+
+    def test_without_plate(self):
+        now, on, off = time.time(), '{"is_online": 1}', '{"is_online": 0}'
+        for mode in ("one", "plate", "any", "all"):
+            d, c = self.make(mode, [self.FOB])
+            fob, topic = d.cfg["vehicles"][0]["access"]["proofs"][0], self.FOB["topic"]
+            d.proofs.message(topic, on, True)
+            d.proof_state(d.cfg["vehicles"][0])
+            self.assertEqual(self.flash(d, c, now), [], mode)                       # the fob in the parked car
+            c.lit = []
+            d.proofs.message(topic, off, False)
+            d.proofs.check(fob, now - 100)
+            d.proofs.message(topic, on, False)
+            d.proofs.check(fob, now - 50)
+            self.assertEqual(self.flash(d, c, now), [], mode)                       # only a gap in the signal
+            c.lit = []
+            d.proofs.message(topic, off, False)
+            d.proofs.check(fob, now - 900)
+            d.proofs.message(topic, on, False)
+            d.proofs.check(fob, now - 20)
+            rows = self.flash(d, c, now)
+            self.assertEqual([(e["plate"], e["sent"]) for e in rows], [(False, True)] if mode in ("one", "plate") else [], mode)
+
+    def test_mode(self):
+        now = time.time()
+        for mode, used, want in (("any", None, True), ("all", None, False), ("all", [], False), ("any", [], False), ("one", [], False), ("one", None, True), ("plate", [], True)):
+            d, c = self.make(mode, used)
+            d.proofs.message(self.FOB["topic"], '{"is_online": true}', False)
+            c.near[1] = now
+            self.assertEqual(self.flash(d, c, now + 1)[0]["allowed"], want)
+
+    def test_proofs(self):
+        P, now = kz.proofs.Proofs(), time.time()
+        say = lambda p, text, retained=False, at=None: (P.message(p["topic"], text, retained, at or now), P.check(p, now))[1][0]  # noqa: E731
+        self.assertFalse(P.check(self.FOB)[0])
+        self.assertTrue(say(self.FOB, '{"is_online": 1, "timestamp": %d}' % (now - 10), True))
+        self.assertEqual(P.check(self.FOB, now + 400), (False, "Meldung veraltet"))
+        for bad in ('{"is_online": 0}', "kaputt", "[1]", "{}", '{"is_online": null}', ""):
+            self.assertFalse(say(self.FOB, bad), bad)
+        self.assertTrue(say(self.PRESS, "single_push"))
+        self.assertFalse(P.check(self.PRESS, now + 61)[0])
+        self.assertFalse(say(self.PRESS, "single_push", True))                      # kept by the broker
+        self.assertFalse(say(self.PRESS, "long_push"))
+        home = {"name": "x", "topic": "a/at_home", "value": "1", "kind": "state"}
+        self.assertTrue(say(home, "home"))
+        self.assertFalse(say(home, "not_home"))
+        self.assertFalse(say(dict(home, value="garage"), "home"))
+        self.assertEqual(kz.proofs.clean({"access": {"proofs": [None, {"name": "x"}, self.FOB], "mode": "quatsch"}})["proofs"], [self.FOB])
+        self.assertEqual(kz.proofs.clean({"access": "kaputt"}), {"flash": False, "output": False, "mode": "all", "proofs": []})
+
+    def test_suggest(self):
+        fob = '{"alias": "Enyaq", "is_online": 1}'
+        r = kz.proofs.suggest({"presence/a1/discovery/AA": fob, "presence/aggregated/discovery/AA": fob, "presence/aggregated/events/AA": '{"alias": "Enyaq", "event": "press"}',
+                               "presence/aggregated/person/x": '{"name": "Alex", "anwesend": false}', "shelly/ble_taster_enyaq/button/0/event": "single_push", "stellantis/combo/at_home": "1",
+                               "stellantis/W0L00000000000001/at_home": "1", "zigbee/flur/occupancy": "true", "ble_presence_abruf/1": fob, "x/presence": "17", "kaputt/x": "{"})
+        self.assertEqual([(p["name"], p["kind"], p["now"]) for p in r], [("combo", "state", True), ("Alex", "state", False), ("Enyaq", "state", True), ("flur", "state", True), ("Enyaq", "event", False), ("taster enyaq (Shelly)", "event", False)])
+        self.assertIn("/aggregated/", r[2]["topic"])
+
+        now, off = time.time(), '{"alias": "Uhr", "is_online": 0, "timestamp": %d}' % (time.time() - 3 * 86400)
+        both = {"p/aggregated/discovery/a": off, "p/x/discovery/A": '{"alias": "Uhr", "is_online": 1}', "s/fern/channel/0/button/1/event": "single_push"}
+        r = kz.proofs.suggest(both, {t: now for t in both}, now)                    # the combined topic has fallen silent
+        self.assertEqual([(p["name"], p["topic"], p["now"]) for p in r], [("Uhr", "p/x/discovery/A", True), ("fern (Shelly, Taste 2)", "s/fern/channel/0/button/1/event", False)])
+        self.assertEqual([p["days"] for p in kz.proofs.suggest({"p/aggregated/discovery/a": off})], [3])
+
+    def test_video_url(self):
+        for cam, want in (({"url": "http://10.1.1.1/snap.cgi?chn=11"}, "rtsp://10.1.1.1:554/livestream/12"), ({"url": "rtsp://a/b"}, "rtsp://a/b"), ({"url": "http://a/x.jpg"}, ""),
+                          ({"url": "http://a/x.jpg", "video": "rtsp://c/d"}, "rtsp://c/d"), ({"url": "rtsp://a/b", "video": "http://c"}, "")):
+            self.assertEqual(kz.video_url(cam), want)
+
+
 class Unknown(unittest.TestCase):
     def setUp(self):
         for d in (kz.CFGDIR, kz.DATADIR, kz.LOGDIR, kz.RAMDIR):

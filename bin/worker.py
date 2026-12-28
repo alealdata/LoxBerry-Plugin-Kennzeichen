@@ -6,6 +6,7 @@ One JSON request per line on stdin (so that camera passwords never appear in the
   {"cmd": "ping"}                                                     -> {"type": "done", "ok": true, ...}
   {"cmd": "scan", "camera": {...}, "seconds": 12, "interval": 1}      -> {"type": "frame", ...} per picture, then "done"
   {"cmd": "stop"}            during a scan: finish early
+  {"cmd": "shot", "what": vehicle id | "scene" | "end", "out": path}  -> picture of the last scan for the journal, foreign plates unreadable
   {"cmd": "picture", "camera": {...}, "out": path, "recognize": bool} -> one picture (JPEG, optionally with boxes)
 
 ANALYZERS is the place where further recognitions (step 2: objects) are added.
@@ -219,23 +220,37 @@ class Ahead:
 
 
 class RtspCamera:
-    """keeps only the newest picture, so that slow recognition never works on old ones"""
+    """keeps only the newest picture, so that slow recognition never works on old ones. every=True: the caller takes each picture himself with next()"""
 
-    def __init__(self, cam):
+    def __init__(self, cam, every=False):
         import cv2
         u = urllib.parse.urlsplit(cam["url"])
         url = cam["url"]
         if cam.get("user") and "@" not in u.netloc:
             cred = "%s:%s@" % (urllib.parse.quote(cam["user"], safe=""), urllib.parse.quote(cam.get("password") or "", safe=""))
             url = urllib.parse.urlunsplit((u.scheme, cred + u.netloc, u.path, u.query, ""))
-        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp" + ("|analyzeduration;1500000" if every else "")      # a flash does not wait
         self.cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG, [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000])
         if not self.cap.isOpened():
             raise CameraError("Videostrom lässt sich nicht öffnen (Adresse, Benutzer oder Passwort prüfen)")
         self.frame, self.no, self.taken, self.end = None, 0, 0, False
+        self.start_pos = None
         self.cond = threading.Condition()
         self.thread = threading.Thread(target=self._read, daemon=True)
-        self.thread.start()
+        if not every:
+            self.thread.start()
+
+    def next(self):
+        """-> (time the picture was taken, picture) or None. The network delivers in bursts, the time stamps of the stream do not"""
+        import cv2
+        ok, img = self.cap.read()
+        if not ok:
+            return None
+        now, pos = time.time(), self.cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+        if self.start_pos is None or pos <= 0 or abs(self.start_pos + pos - now) > 3:
+            self.start_pos = now - pos
+        self.start_pos = min(self.start_pos, now - pos)
+        return self.start_pos + pos, img
 
     def _read(self):
         while not self.end:
@@ -625,7 +640,10 @@ def shrink(img, width=1280):
 def shot(req, _requests):
     """picture for the journal. Every plate that is not an own one is made unreadable, even if it could only be found and not read"""
     import cv2
-    img = next((SHOTS[k] for k in [req.get("what"), "scene", "end"] if k in SHOTS), None)
+    if req.get("file"):                                        # headlight flash: a picture of the video
+        img = cv2.imread(req["file"])
+    else:
+        img = next((SHOTS[k] for k in [req.get("what"), "scene", "end"] if k in SHOTS), None)
     if img is None:
         raise CameraError("Kein Bild vorhanden")
     a, img = analyzer("plates", int(req.get("threads") or 2)), img.copy()

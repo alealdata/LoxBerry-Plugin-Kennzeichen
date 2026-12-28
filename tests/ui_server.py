@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 WRONG = {}
+FL = {"ts": 0}
 EMPTY = "--empty" in sys.argv
 if EMPTY:
     sys.argv.remove("--empty")
@@ -65,6 +66,10 @@ class H(BaseHTTPRequestHandler):
                  "state": {"ts": now, "installed": True, "worker_error": "", "mqtt": {"connected": True}, "udp": {}, "waste": {"places": [{"id": "", "name": "Zuhause"}, {"id": "arbeit", "name": "<b>Arbeit</b>"}], "today": ["Altpapier"], "tomorrow": ["Restabfall"], "next": "2027-01-21", "next_names": ["Restabfall"], "done": now - 3600}, "cameras": {"einfahrt": {
                      "values": {"known": 1, "busy": 0, "courier": 1, "courier_day_1": 2, "courier_day_3": 1, "courier_day_24": 2}, "texts": {"vehicle": "Enyaq", "courier_name": "GLS"}, "error": "", "presence": {"1": {"present": 1, "since": now - 700}, "2": {"present": 0, "since": now - 90000}}, "picture_ts": 0 if EMPTY else 1798458000, "last_scan": {"ts": now - 8, "frames": 2, "seconds": 2.9, "ms": 410, "result": "erkannt"}}}},
                  "events": [{"ts": now - 8, "camera": "einfahrt", "vehicle": "Enyaq", "conf": 99}, {"ts": now - 900, "camera": "einfahrt", "vehicle": "unbekannt", "conf": 93}]}
+            r["state"]["proofs"] = {"1": [{"name": p["name"], "ok": p["kind"] == "state", "why": "" if p["kind"] == "state" else "nicht gedrückt"} for p in CFG["vehicles"][0].get("access", {}).get("proofs", [])]} if CFG["vehicles"] else {}
+            if FL["ts"]:
+                age = now - FL["ts"]
+                r["state"]["cameras"]["einfahrt"]["flash"] = {"running": age < 5, "ready": age > 1, "test": True, "ts": FL["ts"], "hits": [{"ts": now, "n": 2, "grey": False}] if age > 2 else [], "fps": 14.8, "error": ""}
             if EMPTY:
                 r["events"] = []
                 s = r["state"]["cameras"]["einfahrt"]
@@ -93,6 +98,16 @@ class H(BaseHTTPRequestHandler):
         elif a == "save_roi":
             CFG["cameras"][0]["zone" if q.get("what") == "zone" else "roi"] = q["roi"]
             r = {"ok": True, "config": CFG}
+        elif a == "proofs":
+            r = {"ok": True, "list": [{"group": "Schlüsselanhänger oder Gerät in der Nähe", "name": "Enyaq", "topic": "presence/aggregated/discovery/AA", "field": "is_online", "value": "1", "kind": "state", "now": True},
+                                      {"group": "Taste gedrückt", "name": "Enyaq", "topic": "presence/aggregated/events/AA", "field": "event", "value": "press", "kind": "event", "now": False},
+                                      {"group": "Person anwesend", "name": "<b>Alex</b>", "topic": "p/alex", "field": "anwesend", "value": "1", "kind": "state", "now": False}]}
+        elif a == "save_access":
+            print(json.dumps(q, ensure_ascii=False), flush=True)
+            CFG["vehicles"][0]["access"] = {k: q[k] for k in ("flash", "output", "mode", "proofs")}
+            r = {"ok": True, "config": CFG}
+        elif a == "flash_test":
+            FL.update(ts=now)
         elif a == "journal_wrong":
             WRONG.pop(q["k"], None)
             if q["on"]:
@@ -113,7 +128,7 @@ class H(BaseHTTPRequestHandler):
         elif a.startswith(("save", "delete")):
             r = {"ok": True, "config": CFG}
         elif a == "journal":
-            r = {"ok": True, "now": now, "wrong": WRONG, "journal": [{"k": "0000000a", "pic": "1_0000000a.jpg", "ts": now - 30, "camera": "einfahrt", "id": 0, "service": 24, "vehicle": "Huber", "category": "Müllabfuhr", "event": "gone", "seconds": 120, "text": "Müllabfuhr, Huber"}, {"k": "0000000b", "pic": "1_ffffffff.jpg", "ts": now - 60, "camera": "einfahrt", "id": 0, "service": 1, "vehicle": "Post", "event": "delivered", "seconds": 240, "text": "Post, post.at"}, {"ts": now - 400, "camera": "einfahrt", "id": 0, "service": 3, "vehicle": "DPD", "event": "passed", "text": "dpd"}, {"ts": now - 500, "camera": "einfahrt", "id": 0, "vehicle": "fremdes Fahrzeug", "event": "lettering", "text": "<img src=x onerror=alert(1)>"}, {"ts": now - 700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "arrived", "seconds": 30000}, {"ts": now - 30700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "left", "seconds": 200000},
+            r = {"ok": True, "now": now, "wrong": WRONG, "journal": [{"k": "0000000c", "ts": now - 5, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "flash", "n": 2, "grey": False, "plate": True, "allowed": True, "sent": True, "proofs": [{"name": "Enyaq", "ok": True}, {"name": "<i>Taste</i>", "ok": False}]}, {"k": "0000000a", "pic": "1_0000000a.jpg", "ts": now - 30, "camera": "einfahrt", "id": 0, "service": 24, "vehicle": "Huber", "category": "Müllabfuhr", "event": "gone", "seconds": 120, "text": "Müllabfuhr, Huber"}, {"k": "0000000b", "pic": "1_ffffffff.jpg", "ts": now - 60, "camera": "einfahrt", "id": 0, "service": 1, "vehicle": "Post", "event": "delivered", "seconds": 240, "text": "Post, post.at"}, {"ts": now - 400, "camera": "einfahrt", "id": 0, "service": 3, "vehicle": "DPD", "event": "passed", "text": "dpd"}, {"ts": now - 500, "camera": "einfahrt", "id": 0, "vehicle": "fremdes Fahrzeug", "event": "lettering", "text": "<img src=x onerror=alert(1)>"}, {"ts": now - 700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "arrived", "seconds": 30000}, {"ts": now - 30700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "left", "seconds": 200000},
                                        {"ts": now - 90000, "camera": "einfahrt", "id": 2, "vehicle": "<b>Combo</b>", "event": "left"}]}
         elif a == "udp_ports":
             r = {"ok": True, "known": [{"port": 7072, "side": "miniserver", "source": "Plugin x", "what": "udp_port"}], "suggest": 7073}

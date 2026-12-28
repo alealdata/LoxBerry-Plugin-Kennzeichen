@@ -52,7 +52,7 @@ case 'save_camera':
     $pw = isset($c['password']) ? (string)$c['password'] : '';
     if ($pw === '********') $pw = $old && isset($old['password']) ? $old['password'] : '';
     $n = array('id' => $id, 'name' => str_in($c, 'name', 60) ?: $id, 'url' => $url, 'user' => str_in($c, 'user', 100), 'password' => substr($pw, 0, 200),
-               'roi' => $old && isset($old['roi']) ? $old['roi'] : null, 'zone' => $old && isset($old['zone']) ? $old['zone'] : null, 'ground' => $old && isset($old['ground']) ? $old['ground'] : null);
+               'roi' => $old && isset($old['roi']) ? $old['roi'] : null, 'zone' => $old && isset($old['zone']) ? $old['zone'] : null, 'ground' => $old && isset($old['ground']) ? $old['ground'] : null, 'video' => $old && isset($old['video']) ? $old['video'] : '');
     $list = array();
     foreach ($cfg['cameras'] as $o) {
         if ($o['id'] === $orig) { $list[] = $n; continue; }
@@ -101,11 +101,45 @@ case 'save_vehicle':
     $max = 0; $found = false;
     foreach ($cfg['vehicles'] as $o) $max = max($max, (int)$o['id']);
     $n = array('id' => $id ?: $max + 1, 'name' => $name, 'plate' => $plate, 'enabled' => !empty($v['enabled']));
-    foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $n['id']) { $o = $n; $found = true; }
+    foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $n['id']) { if (isset($o['access'])) $n['access'] = $o['access']; $o = $n; $found = true; }
     unset($o);
     if (!$found) $cfg['vehicles'][] = $n;
     if (count($cfg['vehicles']) > 30) fail('Höchstens 30 Fahrzeuge');
     save($cfg);
+
+case 'save_access':                                        // headlight flash and proofs of one vehicle
+    $id = (int)(isset($in['id']) ? $in['id'] : 0);
+    $list = array();
+    foreach (isset($in['proofs']) && is_array($in['proofs']) ? $in['proofs'] : array() as $p) {
+        if (!is_array($p)) fail('Keine Daten');
+        $topic = str_in($p, 'topic', 200);
+        $name = str_in($p, 'name', 60);
+        if ($name === '' || $topic === '' || preg_match('/[+#\x00-\x1f]/', $topic)) fail('Nachweis: Name und MQTT-Thema ohne + und # angeben');
+        $value = str_in($p, 'value', 60);
+        $list[] = array('name' => $name, 'topic' => $topic, 'field' => str_in($p, 'field', 60), 'value' => $value === '' ? '1' : $value, 'kind' => str_in($p, 'kind') === 'event' ? 'event' : 'state');
+    }
+    if (count($list) > 6) fail('Höchstens 6 Nachweise je Fahrzeug');
+    $mode = str_in($in, 'mode');
+    if (!in_array($mode, array('all', 'any', 'one', 'plate'), true)) $mode = 'all';
+    if ($mode !== 'plate' && !$list && !empty($in['output'])) fail('Für diese Freigabe mindestens einen Nachweis wählen');
+    $found = false;
+    foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $id) { $o['access'] = array('flash' => !empty($in['flash']), 'output' => !empty($in['output']), 'mode' => $mode, 'proofs' => $list); $found = true; }
+    unset($o);
+    if (!$found) fail('Fahrzeug nicht gefunden');
+    save($cfg);
+
+case 'save_video':
+    $url = str_in($in, 'video', 500);
+    if ($url !== '' && !preg_match('#^rtsp://[^\s"\'<>@]+$#i', $url)) fail('Videostrom: Adresse muss mit rtsp:// beginnen, ohne Benutzer und Passwort darin');
+    foreach ($cfg['cameras'] as &$o) if ($o['id'] === str_in($in, 'id', 20)) $o['video'] = $url;
+    unset($o);
+    save($cfg);
+
+case 'proofs':
+    out(kz_cli('proofs', array(), 20));
+
+case 'flash_test':
+    out(kz_cli('flash-test', array('camera' => str_in($in, 'id', 20)), 10));
 
 case 'delete_vehicle':
     $id = (int)$in['id'];
@@ -221,9 +255,9 @@ case 'journal_csv':
             $t = str_replace('"', '""', (string)$t);
             return '"' . (preg_match('/^[=+\-@\t]/', $t) ? "'" : '') . $t . '"';       // no formulas in the spreadsheet
         };
-        $what = array('arrived' => 'eingetroffen', 'left' => 'weggefahren', 'stopped' => 'Zusteller ist da', 'delivered' => 'Zustellung erfolgt', 'passed' => 'vorbeigefahren, nichts dabei', 'here' => 'ist da', 'gone' => 'war da', 'by' => 'vorbeigefahren', 'lettering' => 'Aufschrift gelesen');
+        $what = array('arrived' => 'eingetroffen', 'left' => 'weggefahren', 'stopped' => 'Zusteller ist da', 'delivered' => 'Zustellung erfolgt', 'passed' => 'vorbeigefahren, nichts dabei', 'here' => 'ist da', 'gone' => 'war da', 'by' => 'vorbeigefahren', 'lettering' => 'Aufschrift gelesen', 'flash' => 'Lichthupe erkannt');
         echo date('d.m.Y;H:i:s', (int)$e['ts']) . ';' . $e['camera'] . ';' . $cell($e['vehicle']) . ';' . (isset($what[$e['event']]) ? $what[$e['event']] : '') . ';'
-            . (isset($e['seconds']) ? (int)round($e['seconds'] / 60) : '') . ';' . $cell(isset($e['text']) ? $e['text'] : '') . ';' . $cell(isset($e['category']) ? $e['category'] : ($e['id'] ? 'eigenes Fahrzeug' : '')) . "\r\n";
+            . (isset($e['seconds']) ? (int)round($e['seconds'] / 60) : '') . ';' . $cell(isset($e['text']) ? $e['text'] : (isset($e['proofs']) ? implode(', ', array_map(function ($p) { return $p['name'] . ($p['ok'] ? ': ja' : ': nein'); }, $e['proofs'])) : '')) . ';' . $cell(isset($e['category']) ? $e['category'] : ($e['id'] ? 'eigenes Fahrzeug' : '')) . "\r\n";
     }
     exit;
 

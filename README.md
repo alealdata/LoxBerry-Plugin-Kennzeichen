@@ -47,6 +47,8 @@ Die Liste ist erweiterbar: Eingebaute Dienste bekommen weitere Texte oder ein Ke
 
 **Protokoll:** Zu jedem Eintrag gehört ein kleines Bild (Standard 7 Tage, einstellbar, 0 = aus). Gefundene fremde Kennzeichen sind darauf unkenntlich, Personen nicht. „Falsch erkannt“ nimmt den Eintrag aus dem Tagesstand und berichtigt die Anwesenheit.
 
+**Garagentor mit der Lichthupe (Beta, ab 0.9.0):** Bei „Fahrzeuge“ lässt sich je Fahrzeug einschalten, dass das Plugin nach dem Lesen des Kennzeichens 30 s lang im Videostrom auf zwei- bis dreimaliges Aufblenden achtet. Das Ergebnis steht mit Bild im Protokoll, zusammen mit gewählten Nachweisen aus MQTT (BLE-Anhänger in der Nähe, Tastendruck, Person, Fahrzeugstandort oder ein eigenes Thema). Ist „Auslöser an Loxone senden“ eingeschaltet (ab Werk aus) und stimmt die gewählte Freigabe, geht `open_N` für 3 s auf 1, höchstens einmal je Minute. In Loxone nur „Auf“ ansteuern, nie umschalten, und nur bei geschlossenem Tor und unscharfer Alarmanlage. Kennzeichen allein ist unsicher: Es lässt sich ausdrucken, und aufblenden kann jeder. Der Videostrom braucht mindestens 8, besser 15 Bilder je Sekunde. Auf grauen Nachtbildern ist zweimaliges Warnblinken (Aufsperren) nicht von der Lichthupe zu unterscheiden.
+
 **Unbekannte Fahrzeuge** (Reiter Fahrzeuge): Beschriftung und, nur wenn eingeschaltet, Kennzeichen der letzten 7 Tage, zum Übernehmen als eigener Eintrag.
 
 Dass etwas abgegeben wurde, sieht das Plugin nicht; es schließt aus dem Anhalten darauf. Andere Aufschriften (Firmennamen) kommen ohne Telefonnummern und Kennzeichen ins Protokoll, abschaltbar.

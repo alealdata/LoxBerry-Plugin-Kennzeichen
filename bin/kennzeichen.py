@@ -33,10 +33,11 @@ import discover  # noqa: E402
 import lettering
 import plates
 import presence
+import proofs
 import udp
 import waste
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -72,6 +73,9 @@ GENERAL_JSON = os.path.join(LBHOME, "config", "system", "general.json")
 
 FULL_S = 60                  # resend everything every minute
 MAX_RSS_MB = 900             # restart the worker above this
+FLASH_S, FLASH_BEFORE_S = 30, 4                # a headlight flash counts this long after the plate, and a little before it was confirmed
+FLASH_TEST_S = 60
+OPEN_S, OPEN_PAUSE_S = 3, 60                    # length of the trigger for the gate, and the time until the next one
 START_LIMIT, START_WINDOW = 4, 1800      # give up after 4 crashes within 30 min (until a new trigger 30 min later)
 
 DEFAULTS = {
@@ -125,6 +129,8 @@ def load_config():
     cfg = merge(DEFAULTS, read_json(CFG_FILE, {}) or {})
     cfg["cameras"] = [c for c in cfg["cameras"] if isinstance(c, dict) and c.get("id") and c.get("url")]
     cfg["vehicles"] = [v for v in cfg["vehicles"] if isinstance(v, dict) and v.get("id") and plates.normalize(v.get("plate"))]
+    for v in cfg["vehicles"]:
+        v["access"] = proofs.clean(v)
     r = cfg["recognition"]
     r["seconds"], r["interval"] = max(2, min(60, r["seconds"])), max(0.3, min(10, r["interval"]))
     cfg["pictures"]["days"], cfg["waste"]["hour"] = max(0, min(30, int(cfg["pictures"]["days"]))), max(0, min(23, int(cfg["waste"]["hour"])))
@@ -201,6 +207,7 @@ class Mqtt:
         self.prefix, self.on_command = prefix, on_command
         self.client, self.connected, self.error = None, False, ""
         self.on_connect_cb = None
+        self.topics, self.on_value = set(), None              # proofs: topics of other plugins
 
     def start(self):
         try:
@@ -238,6 +245,8 @@ class Mqtt:
         self.connected, self.error = True, ""
         c.publish(self.prefix + "/service/online", "1", qos=1, retain=True)
         c.subscribe(self.prefix + "/+/cmd/#", qos=1)
+        for t in list(self.topics):
+            c.subscribe(t, qos=0)
         log("INFO", "MQTT verbunden")
         if self.on_connect_cb:
             self.on_connect_cb()
@@ -247,7 +256,17 @@ class Mqtt:
             log("WARNING", "MQTT getrennt (%s)" % getattr(rc, "value", rc))
         self.connected = False
 
+    def watch(self, topics):
+        old, self.topics = self.topics, set(topics)
+        if self.client and self.connected:
+            for t in old - self.topics:
+                self.client.unsubscribe(t)
+            for t in self.topics - old:
+                self.client.subscribe(t, qos=0)
+
     def _on_message(self, c, userdata, msg):
+        if msg.topic in self.topics and self.on_value:
+            self.on_value(msg.topic, msg.payload.decode("utf-8", "replace"), msg.retain)
         parts = msg.topic[len(self.prefix) + 1:].split("/")
         if len(parts) >= 3 and parts[1] == "cmd":
             payload = msg.payload.decode("utf-8", "replace").strip()
@@ -273,6 +292,55 @@ class Mqtt:
 
 class WorkerError(Exception):
     pass
+
+
+class Watcher:
+    """bin/flash.py for one camera: looks for a headlight flash while a vehicle arrives"""
+
+    def __init__(self, cam, seconds, out, on_event):
+        self.on_event, self.end = on_event, time.time() + seconds + 12
+        env = dict(os.environ, HOME=MODEL_HOME, USERPROFILE=MODEL_HOME, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+        self.p = subprocess.Popen([VENV_PY, os.path.join(BINDIR, "flash.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=DATADIR)
+        self.p.stdin.write((json.dumps({"camera": cam, "seconds": seconds, "out": out}) + "\n").encode("utf-8"))      # never as argument: it holds the password
+        self.p.stdin.flush()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        done = False
+        for raw in self.p.stdout:
+            try:
+                m = json.loads(raw.decode("utf-8"))
+            except ValueError:
+                continue
+            done = done or m.get("type") == "end"
+            self.on_event(m)
+        if not done:
+            self.on_event({"type": "end", "error": "Videoauswertung abgebrochen", "fps": 0})
+
+    def alive(self):
+        if self.p.poll() is None and time.time() > self.end:
+            self.stop()
+        return self.p.poll() is None
+
+    def stop(self):
+        if self.p.poll() is None:
+            self.p.kill()
+
+
+def video_url(cam):
+    """the video for the headlight flash: entered by the user, the camera address itself, or the small stream of an INSTAR"""
+    url = str(cam.get("video") or "").strip()
+    if url:
+        return url if url.startswith("rtsp://") else ""
+    url = str(cam.get("url") or "")
+    if url.startswith("rtsp://"):
+        return url
+    u = urlsplit(url)
+    if u.path.endswith("/snap.cgi") and "chn=" in u.query:
+        return "rtsp://%s:554/livestream/12" % u.hostname
+    if u.path == "/camera/0/snapshot":
+        return "rtsp://%s:554/stream/0" % u.hostname
+    return ""
 
 
 class Worker:
@@ -374,11 +442,14 @@ class Camera:
         self.error, self.last_scan = "", {}
         self.presence, self.recheck = {}, []
         self.sent, self.full = {}, 0
+        self.watcher, self.flash = None, {}                    # headlight flash: process and what the page shows
+        self.opened = {}
+        self.near, self.lit = {}, []                           # plates just confirmed {id: ts}, flashes not used yet
 
 
 EVENT_TEXT = {"arrived": "eingetroffen", "left": "weggefahren", "stopped": "ist da (Zusteller)", "delivered": "Zustellung erfolgt",
               "passed": "vorbeigefahren",
-              "here": "ist da", "gone": "war da", "by": "vorbeigefahren", "lettering": "Aufschrift gelesen"}
+              "here": "ist da", "gone": "war da", "by": "vorbeigefahren", "lettering": "Aufschrift gelesen", "flash": "Lichthupe erkannt"}
 
 
 def ocr_ready():
@@ -396,6 +467,7 @@ class Daemon:
         self.shots, self.waste, self.waste_ts = [], {}, 0
         self.wrong, self.wrong_mtime = read_json(WRONG_FILE, {}) or {}, self._mtime(WRONG_FILE)
         self.worker_error, self.warned = "", {}
+        self.proofs = proofs.Proofs()
 
     def _mtime(self, path=None):
         try:
@@ -412,13 +484,14 @@ class Daemon:
                 c.sent, c.full = {}, 0
                 saved = (read_json(PRESENCE_FILE, {}) or {}).get(c.id) or {}
                 known = {"%s_%d" % (p, v["id"]) for v in self.cfg["vehicles"] for p in ("vehicle", "arrived", "left", "present")}
+                known |= {"open_%d" % v["id"] for v in self.cfg["vehicles"] if v["access"]["flash"] and v["access"]["output"]}
                 known |= {"%s_%d" % (p, s[0]) for s in self.services() for p in ("courier_day", "seen")}
                 for k in known:
                     c.vals.setdefault(k, 0)
                 for v in self.cfg["vehicles"]:
                     c.presence.setdefault(v["id"], saved.get(str(v["id"])) or {"present": None})
                     c.vals["present_%d" % v["id"]] = 1 if c.presence[v["id"]].get("present") else 0
-                for k in [k for k in c.vals if re.match(r"(vehicle|arrived|left|present|courier_day|seen)_\d+$", k) and k not in known]:
+                for k in [k for k in c.vals if re.match(r"(vehicle|arrived|left|present|courier_day|seen|open)_\d+$", k) and k not in known]:
                     del c.vals[k]
                 for i in [i for i in c.presence if "present_%d" % i not in known]:
                     del c.presence[i]
@@ -433,7 +506,13 @@ class Daemon:
         if want and not self.mqtt:
             self.mqtt = Mqtt(want, self.on_command)
             self.mqtt.on_connect_cb = self.resend
+            self.mqtt.on_value = self.proofs.message
             self.mqtt.start()
+        topics = {p["topic"] for v in self.cfg["vehicles"] for p in v["access"]["proofs"]}
+        for t in [t for t in list(self.proofs.last) if t not in topics]:
+            self.proofs.last.pop(t, None)
+        if self.mqtt:
+            self.mqtt.watch(topics)
         return fresh
 
     def services(self):
@@ -492,7 +571,7 @@ class Daemon:
         except OSError:
             return
         for n in names:
-            m = re.match(r"^scan\.([a-z0-9_]{1,20})$", n)
+            m = re.match(r"^(?:scan|flash)\.([a-z0-9_]{1,20})$", n)
             path = os.path.join(QUEUE_DIR, n)
             try:
                 age = time.time() - os.path.getmtime(path)
@@ -500,13 +579,18 @@ class Daemon:
             except OSError:
                 continue
             if m and age < 20:                            # nothing from the time before a restart
-                self.trigger(m.group(1), "HTTP")
+                if n.startswith("flash."):
+                    self.flash_test(m.group(1))
+                else:
+                    self.trigger(m.group(1), "HTTP")
 
     def scan_loop(self):
         while self.running:
             try:
                 cid, source = self.jobs.get(timeout=0.5)
             except queue.Empty:
+                if self.shots and self.cams:                   # a headlight flash after the end of the recognition
+                    self.take_shots(next(iter(self.cams.values())))
                 continue
             try:
                 self.scan(cid, source)
@@ -529,6 +613,8 @@ class Daemon:
         tracks, view, r_min, final, spots = {}, [], r["min_conf"], set(), {}
         c.vals["busy"] = 1
         self.publish(c)
+        if source in ("HTTP", "MQTT") and any(v.get("enabled", True) and v["access"]["flash"] for v in self.cfg["vehicles"]):
+            self.watch_flash(c, cam, r["seconds"] + FLASH_S)
 
         def on_frame(f):
             times.append(f["ms"])
@@ -555,6 +641,7 @@ class Daemon:
                 if source == "Nachkontrolle" or t and was.get("present") and not t.moved and not presence.moved(was.get("pos"), t.last, t.width):
                     continue                              # simply stands where it stood: not worth a message
                 reported.add(vid)
+                self.plate_seen(c, vid)
                 fresh = time.time() - c.last_seen.get(vid, 0) > repeat
                 c.last_seen[vid] = time.time()
                 if fresh:                                 # a car that is simply parked there is not reported again and again
@@ -600,6 +687,85 @@ class Daemon:
         if not c.error and not self.worker_error:
             self.look_for_courier(c, res.get("foreign", 0), foreign, final, source, spots)
         self.take_shots(c)                                     # last, so that no message has to wait for it
+
+    # ---- headlight flash: the trigger for a gate, if plate or proofs of the vehicle allow it. The test sends nothing
+    def watch_flash(self, c, cam, seconds, test=False):
+        if c.watcher and c.watcher.alive():
+            if not test:
+                return
+            c.watcher.stop()
+        url = video_url(cam)
+        c.flash = {"running": bool(url), "test": test, "ts": int(time.time()), "hits": [], "fps": 0, "error": "" if url else "Adresse des Videostroms fehlt"}
+        if not url or not self.worker.installed():
+            c.flash.update(running=False, error=c.flash["error"] or "Erkennung ist nicht installiert")
+            log("WARNING", "%s: Lichthupe: %s" % (c.id, c.flash["error"]))
+            return
+        me = c.flash                                           # a late answer of an earlier process must not change this one
+        try:
+            c.watcher = Watcher(dict(cam, url=url), seconds, os.path.join(RAMDIR, "flash_%s.jpg" % c.id), lambda m: self.flash_event(c, me, m))
+        except OSError as e:
+            c.flash.update(running=False, error=str(e))
+
+    def flash_test(self, cid):
+        cam, c = next((x for x in self.cfg["cameras"] if x["id"] == cid), None), self.cams.get(cid)
+        if cam and c:
+            log("INFO", "%s: Lichthupen-Test gestartet" % cid)
+            self.watch_flash(c, cam, FLASH_TEST_S, True)
+
+    def flash_event(self, c, me, m):
+        if me is not c.flash:
+            return
+        if m["type"] == "ready":
+            me["ready"] = True
+        elif m["type"] == "end":
+            me.update(running=False, fps=m.get("fps") or 0, error=m.get("error") or "")
+            if me["error"]:
+                log("WARNING", "%s: Lichthupe: %s" % (c.id, me["error"]))
+            elif not me["hits"]:
+                log("INFO", "%s: keine Lichthupe gesehen (%s Bilder/s)" % (c.id, me["fps"]))
+        elif m["type"] == "flash":
+            me["hits"] = me["hits"][-9:] + [{"ts": int(m["ts"]), "n": m["n"], "grey": m["grey"]}]
+            log("INFO", "%s: Lichthupe: %d-mal aufgeblendet (Stelle %s, %d heller%s)" % (c.id, m["n"], m["pos"], m["rise"], ", Graubild" if m["grey"] else ""))
+            with self.lock:
+                c.lit = c.lit[-4:] + [m]
+            self.match_flash(c)
+
+    def plate_seen(self, c, vid):
+        v = next((x for x in self.cfg["vehicles"] if x["id"] == vid), None)
+        if v and v["access"]["flash"]:
+            with self.lock:
+                c.near[vid] = time.time()
+            self.match_flash(c)
+
+    def match_flash(self, c):
+        """Who flashed? First a vehicle whose plate was just read, then one that needs no plate and has just come. One entry, and the trigger if allowed"""
+        with self.lock:
+            for m in list(c.lit):
+                cars = [v for v in self.cfg["vehicles"] if v.get("enabled", True) and v["access"]["flash"]]
+                near = [v for v in cars if v["id"] in c.near and -FLASH_BEFORE_S <= m["ts"] - c.near[v["id"]] <= FLASH_S]
+                come = [v for v in cars if v["access"]["mode"] in ("one", "plate") and any(self.proofs.fresh(p) for p in v["access"]["proofs"])]
+                v = max(near, key=lambda x: c.near[x["id"]]) if near else come[0] if come else None
+                if not v or time.time() - m["ts"] > FLASH_S:
+                    continue
+                c.lit.remove(m)
+                plate = c.near.pop(v["id"], None) is not None and bool(near)
+                res, a = self.proof_state(v), v["access"]
+                ok = [p["ok"] for p in res]
+                allowed = {"all": plate and bool(ok) and all(ok), "any": plate and any(ok), "one": any(ok) if plate else True, "plate": True}[a["mode"]]
+                sent = allowed and a["output"] and not c.flash.get("test") and time.time() - c.opened.get(v["id"], 0) > OPEN_PAUSE_S
+                if sent:                                       # before everything else: somebody is waiting at the gate
+                    c.opened[v["id"]] = time.time()
+                    c.vals["open_%d" % v["id"]] = 1
+                    self.publish(c)
+                self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": "flash", "n": m["n"], "grey": m["grey"], "plate": plate, "proofs": [{"name": p["name"], "ok": p["ok"]} for p in res],
+                               "allowed": bool(allowed), "sent": bool(sent)}, None, {"file": os.path.join(RAMDIR, "flash_%s.jpg" % c.id)})
+
+    def proof_state(self, v):
+        out = []
+        for p in v["access"]["proofs"]:
+            ok, why = self.proofs.check(p)
+            out.append({"name": p["name"], "ok": ok, "why": why})
+        return out
 
     def service_of(self, texts):
         """the user's own entry with one of these plates, like the result of find_service"""
@@ -768,7 +934,7 @@ class Daemon:
     def entry(self, c, ev, seconds, shot=""):
         """shot: which picture belongs to it; a dict = the stay that ends here, it has already got one"""
         ev = dict({"ts": int(time.time()), "camera": c.id, "k": secrets.token_hex(4)}, **ev)
-        if isinstance(shot, dict):
+        if isinstance(shot, dict) and "file" not in shot:
             if shot.get("pic"):
                 ev["pic"] = shot["pic"]
         elif shot and self.cfg["pictures"]["days"]:
@@ -777,7 +943,8 @@ class Daemon:
             ev["seconds"] = seconds
         log("INFO", "%s: %s %s" % (c.id, ev["vehicle"], EVENT_TEXT[ev["event"]]))
         try:
-            write_json(JOURNAL_FILE, ([ev] + (read_json(JOURNAL_FILE, []) or []))[:JOURNAL_MAX], 0o600)
+            with self.lock:                                    # a flash and the recognition may write at the same time
+                write_json(JOURNAL_FILE, ([ev] + (read_json(JOURNAL_FILE, []) or []))[:JOURNAL_MAX], 0o600)
         except OSError as e:
             log("ERROR", "Protokoll nicht speicherbar: %s" % e)
         if waste.TRUCK.search(str(ev.get("category") or "")):
@@ -790,7 +957,7 @@ class Daemon:
             name = "%d_%s.jpg" % (ts, k)
             try:
                 os.makedirs(PICTURE_DIR, mode=0o700, exist_ok=True)
-                res = self.worker.call({"cmd": "shot", "what": what, "out": os.path.join(PICTURE_DIR, name), "vehicles": self.cfg["vehicles"],
+                res = self.worker.call({"cmd": "shot", "what": what if not isinstance(what, dict) else None, "file": what["file"] if isinstance(what, dict) else "", "out": os.path.join(PICTURE_DIR, name), "vehicles": self.cfg["vehicles"],
                                         "tolerant": self.cfg["recognition"]["tolerant"], "threads": self.cfg["recognition"]["threads"]}, 60)
                 if res.get("ok"):
                     done[k] = name
@@ -800,16 +967,17 @@ class Daemon:
                 log("WARNING", "%s: kein Bild zum Ereignis: %s" % (c.id, e))
         if not done:
             return
-        rows = read_json(JOURNAL_FILE, []) or []
-        for e in rows[:200]:
-            if e.get("k") in done:
-                e["pic"] = done[e["k"]]
-                if c.courier and e["event"] in ("stopped", "here"):
-                    c.courier["pic"] = e["pic"]                # also for the entry when it leaves
-        try:
-            write_json(JOURNAL_FILE, rows, 0o600)
-        except OSError as e:
-            log("ERROR", "Protokoll nicht speicherbar: %s" % e)
+        with self.lock:
+            rows = read_json(JOURNAL_FILE, []) or []
+            for e in rows[:200]:
+                if e.get("k") in done:
+                    e["pic"] = done[e["k"]]
+                    if c.courier and e["event"] in ("stopped", "here"):
+                        c.courier["pic"] = e["pic"]            # also for the entry when it leaves
+            try:
+                write_json(JOURNAL_FILE, rows, 0o600)
+            except OSError as e:
+                log("ERROR", "Protokoll nicht speicherbar: %s" % e)
         self.tidy_pictures()
 
     def tidy_pictures(self):
@@ -968,6 +1136,9 @@ class Daemon:
                 c.full = now
 
     def release(self, c):
+        for i, ts in list(c.opened.items()):
+            if c.vals.get("open_%d" % i) and time.time() - ts >= OPEN_S:
+                c.vals["open_%d" % i] = 0
         if c.hold_until and time.time() >= c.hold_until:
             c.hold_until = 0
             for k in c.vals:
@@ -980,9 +1151,10 @@ class Daemon:
         st = {"ts": int(time.time()), "version": VERSION, "pid": os.getpid(), "started": int(self.started),
               "installed": self.worker.installed(), "lettering": ocr_ready(), "worker_running": self.worker.alive(), "worker_error": self.worker_error,
               "mqtt": {"connected": bool(self.mqtt and self.mqtt.connected), "error": self.mqtt.error if self.mqtt else ""},
-              "udp": {"error": self.udp_error}, "waste": self.waste, "cameras": {}}
+              "udp": {"error": self.udp_error}, "waste": self.waste, "cameras": {},
+              "proofs": {str(v["id"]): self.proof_state(v) for v in self.cfg["vehicles"] if v["access"]["proofs"]}}
         for c in list(self.cams.values()):
-            st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan,
+            st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan, "flash": c.flash,
                                    "picture_ts": picture_time(c.id),
                                    "presence": {str(i): {"present": p.get("present"), "since": p.get("since", 0)} for i, p in c.presence.items()}}
         write_json(STATE_FILE, st)
@@ -1029,6 +1201,9 @@ class Daemon:
                     log("ERROR", "Zustand nicht schreibbar: %s" % e)
             time.sleep(0.2)
         self.worker.stop()
+        for c in self.cams.values():
+            if c.watcher:
+                c.watcher.stop()
         if self.mqtt:
             self.mqtt.stop()
         log("INFO", "Dienst beendet")
@@ -1122,6 +1297,7 @@ def output_list(cfg):
         out += [("seen_%d" % s[0], "%s erkannt" % s[1]) for s in lettering.service_list(cfg["courier"])]
     if cfg["waste"]["enabled"] and waste.places(LBHOME):
         out += [("waste_tomorrow", "Müllabfuhr morgen"), ("waste_today", "Müllabfuhr heute"), ("waste_done", "Müllabfuhr war da")]
+    out += [("open_%d" % v["id"], "%s Lichthupe mit Freigabe (Tor auf)" % v["name"]) for v in cfg["vehicles"] if v["access"]["flash"] and v["access"]["output"]]
     return out + [("%s_%d" % (k, v["id"]), "%s %s" % (v["name"], t)) for v in cfg["vehicles"]
                   for k, t in (("vehicle", "erkannt"), ("arrived", "eingetroffen"), ("left", "weggefahren"), ("present", "anwesend"))]
 
@@ -1210,11 +1386,13 @@ def main():
             own = {urlsplit(c["url"]).hostname: c["id"] for c in cfg["cameras"]}
             for c in out.get("cameras", []):
                 c["known"] = own.get(c["ip"], "")
-        elif a.action == "trigger":
+        elif a.action == "proofs":
+            out = {"ok": True, "list": proofs.suggest(*proofs.known())}
+        elif a.action in ("trigger", "flash-test"):
             if not re.match(r"^[a-z0-9_]{1,20}$", a.camera):
                 raise ValueError("Kamera fehlt")
             os.makedirs(QUEUE_DIR, exist_ok=True)
-            open(os.path.join(QUEUE_DIR, "scan." + a.camera), "w").close()
+            open(os.path.join(QUEUE_DIR, ("scan." if a.action == "trigger" else "flash.") + a.camera), "w").close()
             out = {"ok": True}
         elif a.action == "notify-test":
             notify("Testmeldung der Kennzeichenerkennung")

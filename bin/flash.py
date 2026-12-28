@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Watches the video of a camera for a headlight flash (two or three short flashes, then rest). Own process in the plugin's environment.
+
+One JSON request on stdin (camera, seconds, out), JSON lines on stdout:
+  {"type": "ready", "size": [w, h]}   {"type": "flash", "n": 2, "ts": ..., "pos": [x, y], "grey": false}   {"type": "end", "fps": 14.2}
+It decides nothing: a flash can be imitated by everybody.
+
+Told apart from
+  indicator / hazard lights: orange, or they go on blinking     garage light, sun, camera exposure: one step, not two short pulses
+In grey night pictures there is no colour: two blinks of the hazard lights (unlocking) look the same there -> "grey".
+"""
+import json
+import os
+import sys
+import time
+
+import numpy as np
+
+W, H = 96, 54                  # the picture is reduced to these cells
+WINDOW_S, QUIET_S = 4.5, 0.9   # what is looked at, and how long it has to be quiet afterwards
+ON_S, GAP_S = (0.05, 1.1), (0.08, 1.2)
+RISE = 28                      # brighter by this much (0-255) counts as "on"
+MIN_CELLS = 5
+
+
+class Flash:
+    """feed(time, small BGR picture W x H) -> None or a dict"""
+
+    def __init__(self):
+        self.t, self.f, self.checked, self.block = [], [], 0, 0
+
+    def feed(self, t, bgr):
+        self.t.append(t)
+        self.f.append(np.asarray(bgr, dtype=np.uint8))
+        while self.t[0] < t - WINDOW_S:
+            self.t.pop(0)
+            self.f.pop(0)
+        if t - self.checked < 0.15 or t < self.block or len(self.t) < 10 or t - self.t[0] < 1.6:
+            return None
+        self.checked = t
+        hit = self.look()
+        if hit:
+            self.block = t + 2.5                                # the same flash is reported once
+            self.t, self.f = [], []
+        return hit
+
+    def look(self):
+        t, f = np.array(self.t), np.stack(self.f).astype(np.int16)
+        grey = f.max(axis=3)                                   # orange and blue light count as bright, too
+        grey = grey - np.median(grey, axis=(1, 2)).astype(np.int16)[:, None, None]       # the camera adjusts its exposure
+        g = grey.copy()                                        # neighbours: the car rolls on between two flashes
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                g = np.maximum(g, np.roll(np.roll(grey, dy, 1), dx, 2))
+        low = np.percentile(g, 35, axis=0)
+        on = g > low + np.maximum(RISE, 0.45 * (g.max(axis=0) - low))
+        step = np.diff(on.astype(np.int8), axis=0)
+        ups = (step == 1).sum(axis=0)
+        cells = (ups >= 2) & (ups <= 8) & ~on[0] & ~on[-1]
+        if cells.sum() < MIN_CELLS:
+            return None
+        # the cells that blink together
+        groups = {}
+        for y, x in zip(*np.nonzero(cells)):
+            groups.setdefault(on[:, y, x].tobytes(), []).append((y, x))
+        best = max(groups.values(), key=len)
+        ref = on[:, best[0][0], best[0][1]]
+        same = cells & ((on != ref[:, None, None]).mean(axis=0) < 0.07)
+        if same.sum() < MIN_CELLS:
+            return None
+        s = on[:, same].mean(axis=1) > 0.5
+        edge = np.diff(s.astype(np.int8))
+        up, down = np.nonzero(edge == 1)[0] + 1, np.nonzero(edge == -1)[0] + 1
+        if s[0] or s[-1] or not 2 <= len(up) <= 3 or len(up) != len(down):
+            return None                                        # one step, or it goes on blinking
+        lasts, gaps = t[down] - t[up], t[up[1:]] - t[down[:-1]]
+        if lasts.min() < ON_S[0] or lasts.max() > ON_S[1] or gaps.min() < GAP_S[0] or gaps.max() > GAP_S[1]:
+            return None
+        if t[-1] - t[down[-1]] < QUIET_S or t[up[0]] - t[0] < 0.3:
+            return None
+        plain = grey - np.percentile(grey, 35, axis=0)         # every flash is a patch of light, not one noisy cell
+        if min(int((plain[a:b][:, same].mean(axis=0) > 0.6 * RISE).sum()) for a, b in zip(up, down)) < MIN_CELLS - 1:
+            return None
+        ys, xs = np.nonzero(same)
+        # colour of the added light, only where the picture is not simply white
+        add = f[s][:, same].mean(axis=0) - f[~s][:, same].mean(axis=0)
+        full = f[s][:, same].max(axis=2).mean(axis=0) > 245
+        part = add[~full] if (~full).sum() >= 3 else add
+        blue, green, red = [float(v) for v in part.mean(axis=0)]
+        colourless = float(np.abs(f[:, :, :, 2] - f[:, :, :, 0]).mean()) < 1.5
+        if not colourless and (blue < 0.45 * red or green < 0.75 * red and blue < 0.6 * red):
+            return None                                        # orange: indicator
+        return {"n": int(len(up)), "ago": float(t[-1] - t[up[0]]), "at": int(up[0]), "pos": [round(float(xs.mean()) / W, 3), round(float(ys.mean()) / H, 3)],
+                "cells": int(same.sum()), "grey": bool(colourless), "rise": int(np.median((g.max(axis=0) - low)[same]))}
+
+
+def say(**kw):
+    sys.__stdout__.write(json.dumps(kw) + "\n")
+    sys.__stdout__.flush()
+
+
+def main():
+    req = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import cv2
+    import worker
+    if hasattr(os, "nice"):
+        os.nice(5)                                             # before the recognition: a missed picture cannot be read again
+    cv2.setNumThreads(1)
+    try:
+        src = worker.RtspCamera(req["camera"], every=True)
+    except worker.CameraError as e:
+        say(type="end", error=worker.mask(e, req["camera"]), fps=0)
+        return 1
+    look, n, begin, error = Flash(), 0, time.time(), ""
+    keep = []                                                  # (time, picture): the one with the light on is shown in the journal
+    try:
+        while time.time() - begin < float(req["seconds"]):
+            got = src.next()
+            if got is None:
+                error = "Videostrom abgebrochen"
+                break
+            t, img = got
+            n += 1
+            if n == 1:
+                begin = time.time()
+                say(type="ready", size=[img.shape[1], img.shape[0]])
+            keep.append((t, img))
+            while keep[0][0] < t - WINDOW_S or len(keep) > 160:
+                keep.pop(0)
+            hit = look.feed(t, cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA))
+            if hit:
+                on = t - hit["ago"] + 0.08
+                best = min(keep, key=lambda k: abs(k[0] - on))[1]
+                try:
+                    if req.get("out"):
+                        worker.write_jpeg(best, req["out"], 88)
+                except (OSError, worker.CameraError):
+                    pass
+                say(type="flash", ts=t - hit["ago"], **hit)
+    finally:
+        say(type="end", error=error, fps=round(n / max(0.1, time.time() - begin), 1))
+        os._exit(0)                                            # a hanging video thread must not keep the process alive
+
+
+if __name__ == "__main__":
+    sys.exit(main())

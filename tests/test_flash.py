@@ -1,0 +1,72 @@
+# -*- coding: utf-8 -*-
+"""Headlight flash with drawn videos: car rolls in, two or three flashes, and everything that must not count."""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
+try:
+    import numpy as np
+    import flash
+except ImportError:
+    np = None
+
+WHITE, ORANGE = (235, 240, 245), (20, 120, 240)
+
+
+def video(light, fps=15, seconds=8, base=70, colour=WHITE, spot=False, grey=False, noise=3, roll=0.0, exposure=0, seed=1, size=2.2):
+    """light(t) -> 0..1; spot: also a bright patch on the garage door"""
+    r = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:flash.H, 0:flash.W]
+    back = base + 25 * np.sin(xx / 9.0) + 15 * np.cos(yy / 7.0)
+    back = np.stack([back, back + 4, back + 10], axis=2)
+    for i in range(int(seconds * fps)):
+        t = i / float(fps)
+        x, on, img = 60 + roll * t, light(t), back.copy()
+        img[26:40, int(x) - 9:int(x) + 9] = (60, 40, 30)
+        lamps = sum(np.exp(-((xx - x - d) ** 2 + (yy - 33) ** 2) / (2 * size ** 2)) for d in (-6, 6))
+        if spot:
+            lamps = lamps + 0.35 * np.exp(-((xx - 80) ** 2 + (yy - 14) ** 2) / 60.0)
+        img = img + on * lamps[:, :, None] * np.array(colour) * 1.4 - exposure * on
+        img = np.clip(img + r.normal(0, noise, img.shape), 0, 255)
+        if grey:
+            img[:] = img.mean(axis=2)[:, :, None]
+        yield 1000 + t, img.astype(np.uint8)
+
+
+def pulses(times, last=0.3):
+    return lambda t: 1.0 if any(a <= t < a + last for a in times) else 0.0
+
+
+@unittest.skipIf(np is None, "numpy fehlt")
+class FlashTest(unittest.TestCase):
+    def hits(self, *a, **kw):
+        f = flash.Flash()
+        return [h for h in (f.feed(t, i) for t, i in video(*a, **kw)) if h]
+
+    def test_flash(self):
+        two = pulses([3, 3.6])
+        for name, kw in {"Tag": {}, "Nacht": {"base": 25}, "hell": {"base": 140, "size": 2.8}, "grau": {"grey": True, "base": 30}, "rollt": {"roll": 1.5}, "Belichtung": {"exposure": 25},
+                         "Fleck am Tor": {"spot": True}, "8 Bilder/s": {"fps": 8}, "25 Bilder/s": {"fps": 25}, "Rauschen": {"noise": 8}}.items():
+            with self.subTest(name):
+                h = self.hits(two, **kw)
+                self.assertEqual([x["n"] for x in h], [2])
+                self.assertEqual(h[0]["grey"], name == "grau")
+        self.assertEqual([x["n"] for x in self.hits(pulses([3, 3.5, 4.0], 0.25))], [3])
+        self.assertEqual([x["n"] for x in self.hits(pulses([3, 3.9], 0.6))], [2])          # slowly
+        low = lambda t: 0.25 + 0.75 * two(t)  # noqa: E731                                    low beam is on already
+        self.assertEqual(len(self.hits(low)), 1)
+
+    def test_no_flash(self):
+        blink = lambda t: 1.0 if t > 2 and (t % 0.7) < 0.35 else 0.0  # noqa: E731
+        for name, (light, kw) in {
+            "nichts": (lambda t: 0, {}), "Rauschen": (lambda t: 0, {"noise": 12}), "einmal": (pulses([3]), {}), "Licht geht an": (lambda t: float(t > 3), {}),
+            "Blinker": (blink, {"colour": ORANGE}), "Blinker weiß": (blink, {}), "Blinker grau": (blink, {"grey": True}),
+            "Aufsperren": (pulses([3, 3.7], 0.35), {"colour": ORANGE}), "Spurwechsel": (pulses([3, 3.7, 4.4], 0.35), {"colour": ORANGE}),
+            "langsam": (pulses([2.5, 5], 1.5), {}), "fährt vorbei": (lambda t: 0.6, {"roll": 4}), "fährt mit Licht": (lambda t: 1, {"roll": -5})}.items():
+            with self.subTest(name):
+                self.assertEqual(self.hits(light, **kw), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
