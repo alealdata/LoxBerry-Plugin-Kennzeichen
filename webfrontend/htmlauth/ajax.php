@@ -1,0 +1,180 @@
+<?php
+// JSON endpoint for the web frontend
+require_once "common.php";
+ini_set('display_errors', '0');
+
+function out($d) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo json_encode($d, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+function fail($msg) { out(array('ok' => false, 'error' => $msg)); }
+function num($v, $min, $max, $name) {
+    if (!is_numeric($v) || $v < $min || $v > $max) fail("$name: Wert $min–$max erwartet");
+    return $v + 0;
+}
+function str_in($a, $k, $max = 200) { return isset($a[$k]) && is_scalar($a[$k]) ? mb_substr(trim((string)$a[$k]), 0, $max) : ''; }
+function masked($cfg) {
+    foreach ($cfg['cameras'] as &$c) $c['password'] = !empty($c['password']) ? '********' : '';
+    return $cfg;
+}
+function save($cfg) {
+    if (!kz_save_config($cfg)) fail('Einstellungen nicht speicherbar');
+    out(array('ok' => true, 'config' => masked($cfg)));
+}
+
+// changes only as POST with JSON: another web page cannot send that without asking (CSRF)
+$post = $_SERVER['REQUEST_METHOD'] === 'POST' && stripos(isset($_SERVER['CONTENT_TYPE']) ? $_SERVER['CONTENT_TYPE'] : '', 'application/json') === 0;
+$in = $post ? json_decode((string)file_get_contents('php://input'), true) : $_GET;
+if (!is_array($in)) $in = array();
+$action = str_in($in, 'action');
+if (!$post && !in_array($action, array('image', 'template'), true)) fail('Nur per POST');
+$cfg = kz_config();
+
+switch ($action) {
+case 'get':
+    out(array('ok' => true, 'config' => masked($cfg), 'state' => kz_json(KZ_RAM . '/state.json', new stdClass()), 'running' => kz_daemon('status') === 'running',
+              'stopped_by_user' => file_exists(LBPLOGDIR . '/stopped_by_user'), 'now' => time(),
+              'setup_running' => file_exists(LBPLOGDIR . '/setup.running') && time() - filemtime(LBPLOGDIR . '/setup.running') < 1800,
+              'events' => array_slice(kz_json(LBPDATADIR . '/events.json', array()), 0, 50)));
+
+case 'save_camera':
+    $c = isset($in['camera']) && is_array($in['camera']) ? $in['camera'] : fail('Keine Daten');
+    $orig = str_in($c, 'orig_id');
+    $id = strtolower(str_in($c, 'id'));
+    if (!preg_match('/^[a-z0-9_]{1,20}$/', $id) || $id === 'status' || $id === 'service') fail('Kennung: 1–20 Zeichen a–z, 0–9, _ (wird Teil der MQTT-Themen)');
+    $url = str_in($c, 'url', 500);
+    if (!preg_match('#^(https?|rtsp)://[^\s"\'<>]+$#i', $url)) fail('Adresse muss mit http://, https:// oder rtsp:// beginnen');
+    if (preg_match('#^[a-z]+://[^/]*@#i', $url)) fail('Bitte Benutzer und Passwort in die eigenen Felder eintragen, nicht in die Adresse');
+    $old = null;
+    foreach ($cfg['cameras'] as $o) if ($o['id'] === $orig) $old = $o;
+    $pw = isset($c['password']) ? (string)$c['password'] : '';
+    if ($pw === '********') $pw = $old && isset($old['password']) ? $old['password'] : '';
+    $n = array('id' => $id, 'name' => str_in($c, 'name', 60) ?: $id, 'url' => $url, 'user' => str_in($c, 'user', 100), 'password' => substr($pw, 0, 200),
+               'roi' => $old && isset($old['roi']) ? $old['roi'] : null);
+    $list = array();
+    foreach ($cfg['cameras'] as $o) {
+        if ($o['id'] === $orig) { $list[] = $n; continue; }
+        if ($o['id'] === $id) fail("Kennung $id ist schon vergeben");
+        $list[] = $o;
+    }
+    if (!$old) $list[] = $n;
+    if (count($list) > 8) fail('Höchstens 8 Kameras');
+    $cfg['cameras'] = $list;
+    save($cfg);
+
+case 'delete_camera':
+    $id = str_in($in, 'id');
+    $cfg['cameras'] = array_values(array_filter($cfg['cameras'], function ($o) use ($id) { return $o['id'] !== $id; }));
+    if (preg_match('/^[a-z0-9_]{1,20}$/', $id)) { @unlink(KZ_RAM . "/preview_$id.jpg"); @unlink(KZ_RAM . "/last_$id.jpg"); }
+    save($cfg);
+
+case 'save_roi':
+    $r = isset($in['roi']) && is_array($in['roi']) ? $in['roi'] : null;
+    if ($r) {
+        $roi = array();
+        foreach (array('x', 'y', 'w', 'h') as $k) $roi[$k] = round((float)num(isset($r[$k]) ? $r[$k] : null, 0, 1, 'Bereich'), 4);
+        $r = $roi['w'] >= 0.02 && $roi['h'] >= 0.02 ? $roi : null;
+    }
+    foreach ($cfg['cameras'] as &$c) if ($c['id'] === str_in($in, 'id')) $c['roi'] = $r;
+    unset($c);
+    save($cfg);
+
+case 'save_vehicle':
+    $v = isset($in['vehicle']) && is_array($in['vehicle']) ? $in['vehicle'] : fail('Keine Daten');
+    $id = (int)(isset($v['id']) ? $v['id'] : 0);
+    $plate = strtoupper(str_in($v, 'plate', 15));
+    $norm = preg_replace('/[^A-Z0-9]/', '', strtr($plate, array('Ä' => 'A', 'Ö' => 'O', 'Ü' => 'U', 'ä' => 'A', 'ö' => 'O', 'ü' => 'U')));
+    if (strlen($norm) < 4 || strlen($norm) > 10) fail('Kennzeichen: 4 bis 10 Buchstaben und Ziffern');
+    $name = str_in($v, 'name', 40);
+    if ($name === '') fail('Name fehlt');
+    $max = 0; $found = false;
+    foreach ($cfg['vehicles'] as $o) $max = max($max, (int)$o['id']);
+    $n = array('id' => $id ?: $max + 1, 'name' => $name, 'plate' => $plate, 'enabled' => !empty($v['enabled']));
+    foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $n['id']) { $o = $n; $found = true; }
+    unset($o);
+    if (!$found) $cfg['vehicles'][] = $n;
+    if (count($cfg['vehicles']) > 30) fail('Höchstens 30 Fahrzeuge');
+    save($cfg);
+
+case 'delete_vehicle':
+    $id = (int)$in['id'];
+    $cfg['vehicles'] = array_values(array_filter($cfg['vehicles'], function ($o) use ($id) { return (int)$o['id'] !== $id; }));
+    save($cfg);
+
+case 'save_settings':
+    $s = isset($in['settings']) && is_array($in['settings']) ? $in['settings'] : fail('Keine Daten');
+    if (isset($s['mqtt_prefix'])) {
+        $p = str_in($s, 'mqtt_prefix', 60);
+        if (!preg_match('#^[A-Za-z0-9_\-]+(/[A-Za-z0-9_\-]+)*$#', $p)) fail('MQTT-Präfix: Buchstaben, Ziffern, _ - und / (nicht am Rand)');
+        $cfg['mqtt'] = array('enabled' => !empty($s['mqtt_enabled']), 'prefix' => $p);
+        $cfg['udp'] = array('enabled' => !empty($s['udp_enabled']), 'ms' => str_in($s, 'udp_ms', 60), 'port' => (int)num($s['udp_port'], 1, 65535, 'UDP-Port'));
+        if (!empty($s['new_key'])) $cfg['trigger_key'] = bin2hex(random_bytes(12));
+    } else {
+        $cfg['enabled'] = !empty($s['enabled']);
+        $cfg['recognition'] = array('seconds' => (int)num($s['seconds'], 2, 60, 'Dauer'), 'interval' => (float)num($s['interval'], 0.3, 10, 'Abstand'),
+            'threads' => (int)num($s['threads'], 1, 4, 'Prozessorkerne'), 'min_hits' => (int)num($s['min_hits'], 1, 10, 'Übereinstimmungen'),
+            'min_conf' => round(num($s['min_conf'], 50, 100, 'Sicherheit') / 100, 2), 'tolerant' => !empty($s['tolerant']), 'whole' => !empty($s['whole']));
+        $cfg['hold_seconds'] = (int)num($s['hold_seconds'], 1, 600, 'Anzeigedauer');
+        $cfg['repeat_minutes'] = (int)num($s['repeat_minutes'], 0, 1440, 'Wiederholsperre');
+        $cfg['keep_unknown'] = !empty($s['keep_unknown']);
+        $cfg['notify'] = array('enabled' => !empty($s['notify_enabled']), 'camera' => !empty($s['notify_camera']), 'worker' => !empty($s['notify_worker']));
+    }
+    save($cfg);
+
+case 'picture':
+    out(kz_cli('picture', array('camera' => str_in($in, 'id', 20), 'recognize' => empty($in['recognize']) ? '0' : '1'), 75));
+
+case 'image':
+    $id = str_in($in, 'id', 20);
+    $p = KZ_RAM . (str_in($in, 'kind') === 'last' ? '/last_' : '/preview_') . "$id.jpg";
+    if (!preg_match('/^[a-z0-9_]{1,20}$/', $id) || !is_file($p)) { http_response_code(404); exit; }
+    header('Content-Type: image/jpeg');
+    header('Cache-Control: no-store');
+    readfile($p);
+    exit;
+
+case 'discover':
+    out(kz_cli('discover', array(), 30));
+
+case 'trigger':
+    out(kz_cli('trigger', array('camera' => str_in($in, 'id', 20)), 10));
+
+case 'notify_test':
+    out(kz_cli('notify-test', array(), 20));
+
+case 'udp_ports':
+    out(kz_cli('udp-ports', array(), 20));
+
+case 'template':
+    $kind = in_array(str_in($in, 'kind'), array('udp', 'mqtt', 'out'), true) ? str_in($in, 'kind') : 'udp';
+    $names = array('udp' => 'VIU_Kennzeichen.xml', 'mqtt' => 'VIU_Kennzeichen_MQTT.xml', 'out' => 'VO_Kennzeichen.xml');
+    header('Content-Type: application/xml; charset=utf-8');
+    header('Content-Disposition: attachment; filename="' . $names[$kind] . '"');
+    header('Cache-Control: no-store');
+    echo shell_exec(kz_cmd('template', array('kind' => $kind, 'base' => 'http://' . LBSystem::get_localip()), 20) . ' 2>/dev/null');
+    exit;
+
+case 'setup':
+    $flag = LBPLOGDIR . '/setup.running';
+    if (file_exists($flag) && time() - filemtime($flag) < 1800) fail('Die Einrichtung läuft schon');
+    @touch($flag);
+    $log = LBPLOGDIR . '/setup.log';
+    shell_exec('(' . kz_cmd('setup', array(), 1700) . ' > ' . escapeshellarg($log) . ' 2>&1; rm -f ' . escapeshellarg($flag) . ') > /dev/null 2>&1 &');
+    out(array('ok' => true));
+
+case 'log':
+    $name = str_in($in, 'name') === 'setup' ? '/setup.log' : '/kennzeichen.log';
+    $lines = explode("\n", rtrim((string)@file_get_contents(LBPLOGDIR . $name)));
+    out(array('ok' => true, 'log' => implode("\n", array_slice($lines, -300))));
+
+case 'daemon':
+    $what = str_in($in, 'what');
+    if (!in_array($what, array('restart', 'stop'), true)) fail('Unbekannt');
+    if ($what === 'stop') @touch(LBPLOGDIR . '/stopped_by_user'); else @unlink(LBPLOGDIR . '/stopped_by_user');
+    out(array('ok' => true, 'message' => kz_daemon($what)));
+
+default:
+    fail('Unbekannte Aktion');
+}

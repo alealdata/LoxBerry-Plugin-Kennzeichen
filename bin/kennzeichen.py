@@ -1,0 +1,753 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Kennzeichenerkennung - known vehicles from a camera picture -> MQTT / UDP for the Loxone Miniserver.
+
+  kennzeichen.py daemon                              service (started by daemon/daemon and the watchdog)
+  kennzeichen.py picture --camera=<id> [--recognize] one picture for the web UI (written to the RAM disk)
+  kennzeichen.py trigger --camera=<id>               start a recognition
+  kennzeichen.py setup                               (re)install the recognition libraries
+  kennzeichen.py discover                            search cameras in the own subnet
+  kennzeichen.py notify-test | udp-ports | template --kind=udp|mqtt|out
+Every CLI action except "setup" and "template" prints one JSON line ({"ok": ...}).
+
+The service itself only needs the Python of the system. Recognition runs in worker.py (own virtual environment,
+low priority): if it crashes or hangs, only the worker is restarted.
+"""
+import argparse
+import json
+import os
+import queue
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import urlsplit
+from xml.sax.saxutils import quoteattr
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import discover  # noqa: E402
+import plates
+import udp
+
+VERSION = "0.3.0"
+BINDIR = os.path.dirname(os.path.abspath(__file__))
+FOLDER = os.path.basename(BINDIR)
+LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
+CFGDIR = os.path.join(LBHOME, "config", "plugins", FOLDER)
+DATADIR = os.path.join(LBHOME, "data", "plugins", FOLDER)
+LOGDIR = os.path.join(LBHOME, "log", "plugins", FOLDER)
+# written every few seconds: always in RAM, the log directory is on the disk on some LoxBerrys
+RAMDIR = "/dev/shm/" + FOLDER if os.path.isdir("/dev/shm") else LOGDIR
+CFG_FILE = os.path.join(CFGDIR, "kennzeichen.json")
+STATE_FILE = os.path.join(RAMDIR, "state.json")
+EVENTS_FILE = os.path.join(DATADIR, "events.json")
+LOG_FILE = os.path.join(LOGDIR, "kennzeichen.log")
+SETUP_LOG = os.path.join(LOGDIR, "setup.log")
+HEARTBEAT = os.path.join(RAMDIR, "heartbeat")
+QUEUE_DIR = os.path.join(RAMDIR, "queue")
+VENV = os.path.join(DATADIR, "venv")
+MODEL_HOME = os.path.join(DATADIR, "models")
+VENV_PY = os.environ.get("KZ_PYTHON") or os.path.join(VENV, "bin", "python")
+GENERAL_JSON = os.path.join(LBHOME, "config", "system", "general.json")
+
+FULL_S = 60                  # resend everything every minute
+MAX_RSS_MB = 900             # restart the worker above this
+START_LIMIT, START_WINDOW = 4, 1800      # give up after 4 crashes within 30 min (until a new trigger 30 min later)
+
+DEFAULTS = {
+    "enabled": True,
+    "mqtt": {"enabled": True, "prefix": "kennzeichen"},
+    "udp": {"enabled": False, "ms": "1", "port": 7072},
+    "trigger_key": "",
+    "recognition": {"seconds": 12, "interval": 1.0, "threads": 2, "min_hits": 2, "min_conf": 0.85, "tolerant": True, "whole": True},
+    "hold_seconds": 10,
+    "repeat_minutes": 2,
+    "keep_unknown": False,
+    "notify": {"enabled": True, "camera": True, "worker": True},
+    "cameras": [],
+    "vehicles": [],
+}
+
+
+# ------------------------------------------------------------------ files
+
+def read_json(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, data, mode=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    if mode:
+        os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def merge(defaults, cfg):
+    out = {}
+    for k, v in defaults.items():
+        c = cfg.get(k) if isinstance(cfg, dict) else None
+        out[k] = merge(v, c) if isinstance(v, dict) else (c if c is not None and type(c) == type(v) or
+                                                          (isinstance(v, (int, float)) and isinstance(c, (int, float)) and not isinstance(c, bool)) else v)
+    return out
+
+
+def load_config():
+    cfg = merge(DEFAULTS, read_json(CFG_FILE, {}) or {})
+    cfg["cameras"] = [c for c in cfg["cameras"] if isinstance(c, dict) and c.get("id") and c.get("url")]
+    cfg["vehicles"] = [v for v in cfg["vehicles"] if isinstance(v, dict) and v.get("id") and plates.normalize(v.get("plate"))]
+    r = cfg["recognition"]
+    r["seconds"], r["interval"] = max(2, min(60, r["seconds"])), max(0.3, min(10, r["interval"]))
+    r["threads"], r["min_hits"] = max(1, min(4, int(r["threads"]))), max(1, min(10, int(r["min_hits"])))
+    return cfg
+
+
+def picture_file(cid):
+    """picture of the last recognition: only in RAM, replaced by the next one"""
+    return os.path.join(RAMDIR, "last_%s.jpg" % cid)
+
+
+def picture_time(cid):
+    try:
+        return int(os.path.getmtime(picture_file(cid)))
+    except OSError:
+        return 0
+
+
+def log(level, text):
+    os.makedirs(LOGDIR, exist_ok=True)
+    try:
+        if os.path.getsize(LOG_FILE) > 1024 * 1024:
+            os.replace(LOG_FILE, LOG_FILE + ".1")
+    except OSError:
+        pass
+    with open(LOG_FILE, "a", encoding="utf-8") as f:
+        f.write("%s %-7s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), level, text))
+
+
+# ------------------------------------------------------------------ LoxBerry notification
+
+def notify(text, error=False):
+    """LoxBerry notification (bash lib, otherwise PHP lib). Runs in the background."""
+    def run():
+        env = dict(os.environ, LBHOMEDIR=LBHOME)
+        bash_lib = os.path.join(LBHOME, "libs", "bashlib", "notify.sh")
+        php_lib = os.path.join(LBHOME, "libs", "phplib", "loxberry_log.php")
+        try:
+            if os.path.exists(bash_lib):
+                subprocess.run(["bash", "-c", '. "$0"; notify "$1" "$2" "$3" $4', bash_lib, FOLDER, "daemon", text,
+                                "err" if error else ""], env=env, timeout=30, capture_output=True)
+            elif os.path.exists(php_lib):
+                subprocess.run(["php", "-r", 'require_once $argv[1]; notify($argv[2], "daemon", $argv[3], $argv[4] === "1");',
+                                php_lib, FOLDER, text, "1" if error else "0"], env=env, timeout=30, capture_output=True)
+        except (OSError, subprocess.SubprocessError) as e:
+            log("WARNING", "Benachrichtigung nicht möglich: %s" % e)
+    threading.Thread(target=run, daemon=True).start()
+
+
+# ------------------------------------------------------------------ MQTT
+
+def mqtt_details():
+    try:
+        sys.path.insert(0, os.path.join(LBHOME, "libs", "pythonlib"))
+        from loxberry import io as lbio  # type: ignore  # LoxBerry >= 4.0.1
+        d = lbio.mqtt_connectiondetails()
+        if d and d.get("brokerhost"):
+            return {"host": d.get("brokerhost"), "port": int(d.get("brokerport") or 1883),
+                    "user": d.get("brokeruser") or None, "password": d.get("brokerpass") or None}
+    except Exception:  # noqa: BLE001
+        pass
+    m = (read_json(GENERAL_JSON, {}) or {}).get("Mqtt") or {}
+    try:
+        port = int(m.get("Brokerport") or 1883)
+    except (TypeError, ValueError):
+        port = 1883
+    return {"host": m.get("Brokerhost") or "localhost", "port": port,
+            "user": m.get("Brokeruser") or None, "password": m.get("Brokerpass") or None}
+
+
+class Mqtt:
+    def __init__(self, prefix, on_command):
+        self.prefix, self.on_command = prefix, on_command
+        self.client, self.connected, self.error = None, False, ""
+        self.on_connect_cb = None
+
+    def start(self):
+        try:
+            import paho.mqtt.client as mqtt  # type: ignore
+        except ImportError:
+            self.error = "Python-Modul paho-mqtt fehlt (python3-paho-mqtt)"
+            log("ERROR", self.error)
+            return
+        d = mqtt_details()
+        try:
+            c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION1, client_id="kennzeichen-%d" % os.getpid())
+        except AttributeError:
+            c = mqtt.Client(client_id="kennzeichen-%d" % os.getpid())
+        if d["user"]:
+            c.username_pw_set(d["user"], d["password"])
+        c.will_set(self.prefix + "/service/online", "0", qos=1, retain=True)
+        c.on_connect = self._on_connect
+        c.on_disconnect = self._on_disconnect
+        c.on_message = self._on_message
+        c.reconnect_delay_set(2, 60)
+        self.client = c
+        try:
+            c.connect_async(d["host"], d["port"], 30)
+            c.loop_start()
+        except Exception as e:  # noqa: BLE001
+            self.error = "MQTT %s:%s – %s" % (d["host"], d["port"], e)
+            log("ERROR", self.error)
+
+    def _on_connect(self, c, userdata, flags, rc, *a):
+        rc = getattr(rc, "value", rc)
+        if rc != 0:
+            self.connected, self.error = False, "Broker lehnt ab (Code %s) – Benutzer/Passwort?" % rc
+            log("ERROR", self.error)
+            return
+        self.connected, self.error = True, ""
+        c.publish(self.prefix + "/service/online", "1", qos=1, retain=True)
+        c.subscribe(self.prefix + "/+/cmd/#", qos=1)
+        log("INFO", "MQTT verbunden")
+        if self.on_connect_cb:
+            self.on_connect_cb()
+
+    def _on_disconnect(self, c, userdata, rc, *a):
+        if self.connected:
+            log("WARNING", "MQTT getrennt (%s)" % getattr(rc, "value", rc))
+        self.connected = False
+
+    def _on_message(self, c, userdata, msg):
+        parts = msg.topic[len(self.prefix) + 1:].split("/")
+        if len(parts) >= 3 and parts[1] == "cmd":
+            payload = msg.payload.decode("utf-8", "replace").strip()
+            if msg.retain or payload in ("", "0"):
+                return                                   # a retained or "0" command is no command
+            threading.Thread(target=self.on_command, args=(parts[0], parts[2]), daemon=True).start()
+
+    def publish(self, topic, value, retain=True):
+        if self.client and self.connected:
+            self.client.publish(topic, str(value), qos=0, retain=retain)
+
+    def stop(self):
+        if self.client:
+            try:
+                self.client.publish(self.prefix + "/service/online", "0", qos=1, retain=True).wait_for_publish(2)
+            except Exception:  # noqa: BLE001
+                pass
+            self.client.loop_stop()
+            self.client.disconnect()
+
+
+# ------------------------------------------------------------------ worker process
+
+class WorkerError(Exception):
+    pass
+
+
+class Worker:
+    """starts worker.py on demand, talks JSON lines with it, kills it if it hangs"""
+
+    def __init__(self):
+        self.p, self.lines, self.starts, self.lock = None, None, [], threading.Lock()
+        self.error = ""
+
+    def installed(self):
+        return os.path.exists(VENV_PY)
+
+    def alive(self):
+        return bool(self.p and self.p.poll() is None)
+
+    def start(self):
+        if self.alive():
+            return
+        if not self.installed():
+            raise WorkerError("Erkennung ist nicht installiert (Reiter Einstellungen → Erkennung installieren)")
+        now = time.time()
+        self.starts = [t for t in self.starts if now - t < START_WINDOW]
+        if len(self.starts) >= START_LIMIT:
+            raise WorkerError("Erkennung ist %d-mal abgestürzt – nächster Versuch in %d min" % (
+                len(self.starts), int((self.starts[0] + START_WINDOW - now) / 60) + 1))
+        self.starts.append(now)
+        os.makedirs(MODEL_HOME, exist_ok=True)
+        env = dict(os.environ, HOME=MODEL_HOME, USERPROFILE=MODEL_HOME, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+        self.p = subprocess.Popen([VENV_PY, os.path.join(BINDIR, "worker.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, env=env, cwd=DATADIR)
+        self.lines = queue.Queue()
+        threading.Thread(target=self._read, args=(self.p, self.lines), daemon=True).start()
+
+    @staticmethod
+    def _read(p, lines):
+        for raw in p.stdout:
+            try:
+                lines.put(json.loads(raw.decode("utf-8")))
+            except ValueError:
+                pass
+        lines.put(None)
+
+    def send(self, req):
+        try:
+            self.p.stdin.write((json.dumps(req) + "\n").encode("utf-8"))
+            self.p.stdin.flush()
+        except (OSError, ValueError, AttributeError):
+            raise WorkerError("Erkennung abgestürzt")
+
+    def call(self, req, timeout, on_frame=None):
+        """-> the final answer; on_frame(frame) may return True to finish early"""
+        with self.lock:
+            self.start()
+            self.send(req)
+            end = time.time() + timeout
+            while True:
+                try:
+                    m = self.lines.get(timeout=max(0.1, end - time.time()))
+                except queue.Empty:
+                    self.stop()
+                    raise WorkerError("Erkennung antwortet nicht – neu gestartet")
+                if m is None:
+                    self.stop()
+                    raise WorkerError("Erkennung abgestürzt")
+                if m.get("type") == "frame":
+                    if on_frame and on_frame(m):
+                        self.send({"cmd": "stop"})
+                        on_frame = None
+                    continue
+                if m.get("rss", 0) > MAX_RSS_MB:
+                    log("WARNING", "Erkennung braucht %d MB – wird neu gestartet" % m["rss"])
+                    self.stop()
+                if m.get("ok") and self.starts:
+                    self.starts = self.starts[-1:]          # it works: earlier crashes no longer count
+                return m
+
+    def stop(self):
+        p, self.p = self.p, None
+        if p and p.poll() is None:
+            p.kill()
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+# ------------------------------------------------------------------ service
+
+class Camera:
+    """output values of one camera"""
+
+    def __init__(self, cid):
+        self.id = cid
+        self.vals = {"busy": 0, "known": 0, "unknown": 0, "vehicle_id": 0, "confidence": 0, "counter": 0, "camera_ok": 1}
+        self.texts = {"vehicle": "-", "event_ts": "-"}
+        self.hold_until, self.last_seen, self.fails = 0, {}, 0
+        self.error, self.last_scan = "", {}
+        self.sent, self.full = {}, 0
+
+
+class Daemon:
+    def __init__(self):
+        self.cfg, self.mtime = load_config(), self._mtime()
+        self.running, self.started = True, time.time()
+        self.mqtt, self.udp_error, self.counter = None, "", 0
+        self.cams, self.jobs = {}, queue.Queue()
+        self.pending, self.lock = set(), threading.RLock()
+        self.worker, self.events = Worker(), read_json(EVENTS_FILE, []) or []
+        self.worker_error, self.warned = "", {}
+
+    def _mtime(self):
+        try:
+            return os.stat(CFG_FILE).st_mtime_ns
+        except OSError:
+            return 0
+
+    def apply_config(self):
+        ids = [c["id"] for c in self.cfg["cameras"]]
+        with self.lock:
+            self.cams = {i: self.cams.get(i) or Camera(i) for i in ids}
+            for c in self.cams.values():
+                c.sent, c.full = {}, 0
+                for v in self.cfg["vehicles"]:
+                    c.vals.setdefault("vehicle_%d" % v["id"], 0)
+                known = {"vehicle_%d" % v["id"] for v in self.cfg["vehicles"]}
+                for k in [k for k in c.vals if re.match(r"vehicle_\d+$", k) and k not in known]:
+                    del c.vals[k]
+        want = self.cfg["mqtt"]["prefix"] if self.cfg["mqtt"]["enabled"] else None
+        if self.mqtt and self.mqtt.prefix != want:
+            self.mqtt.stop()
+            self.mqtt = None
+        if want and not self.mqtt:
+            self.mqtt = Mqtt(want, self.on_command)
+            self.mqtt.on_connect_cb = self.resend
+            self.mqtt.start()
+
+    def resend(self):
+        for c in list(self.cams.values()):
+            c.full = 0
+
+    # ---- triggers
+    def on_command(self, cid, cmd):
+        if cmd == "scan":
+            self.trigger(cid, "MQTT")
+
+    def trigger(self, cid, source):
+        with self.lock:
+            if not self.cfg["enabled"] or cid not in self.cams:
+                if cid not in self.cams:
+                    log("WARNING", "Auslösung für unbekannte Kamera „%s“ (%s)" % (cid[:40], source))
+                return False
+            if cid in self.pending:
+                return True                               # already waiting or running
+            self.pending.add(cid)
+        log("INFO", "%s: Auslösung durch %s" % (cid, source))
+        self.jobs.put(cid)
+        return True
+
+    def read_queue(self):
+        try:
+            names = sorted(os.listdir(QUEUE_DIR))
+        except OSError:
+            return
+        for n in names:
+            m = re.match(r"^scan\.([a-z0-9_]{1,20})$", n)
+            path = os.path.join(QUEUE_DIR, n)
+            try:
+                age = time.time() - os.path.getmtime(path)
+                os.remove(path)
+            except OSError:
+                continue
+            if m and age < 20:                            # nothing from the time before a restart
+                self.trigger(m.group(1), "HTTP")
+
+    def scan_loop(self):
+        while self.running:
+            try:
+                cid = self.jobs.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                self.scan(cid)
+            except Exception as e:  # noqa: BLE001
+                log("ERROR", "%s: interner Fehler: %s: %s" % (cid, type(e).__name__, e))
+            finally:
+                with self.lock:
+                    self.pending.discard(cid)
+
+    # ---- one recognition
+    def scan(self, cid):
+        cam = next((c for c in self.cfg["cameras"] if c["id"] == cid), None)
+        c = self.cams.get(cid)
+        if not cam or not c:
+            return
+        r, t0 = self.cfg["recognition"], time.time()
+        vote = plates.Vote(self.cfg["vehicles"], r["min_hits"], r["min_conf"], r["tolerant"])
+        reported, times, repeat = set(), [], self.cfg["repeat_minutes"] * 60
+        c.vals["busy"] = 1
+        self.publish(c)
+
+        def on_frame(f):
+            times.append(f["ms"])
+            vote.add(f["plates"])
+            new = False
+            for vid, h in vote.confirmed_known().items():
+                if vid in reported:
+                    continue
+                reported.add(vid)
+                fresh = time.time() - c.last_seen.get(vid, 0) > repeat
+                c.last_seen[vid] = time.time()
+                if fresh:                                 # a car that is simply parked there is not reported again and again
+                    self.report(c, vid, h)
+                    new = True
+            return new
+        try:
+            res = self.worker.call({"cmd": "scan", "camera": cam, "seconds": r["seconds"], "interval": r["interval"],
+                                    "threads": r["threads"], "out": picture_file(cid), "vehicles": self.cfg["vehicles"],
+                                    "tolerant": r["tolerant"], "whole": r["whole"], "show_unknown": self.cfg["keep_unknown"]}, r["seconds"] + 90, on_frame)
+            self.worker_error = ""
+            if not res["ok"]:
+                if res.get("kind") == "camera":
+                    self.camera_failed(c, res["error"])
+                else:
+                    self.worker_failed(res["error"])
+            else:
+                if c.fails >= 3:
+                    self.warn("camera", "Kamera %s liefert wieder Bilder" % cid, clear=cid)
+                c.fails, c.error, c.vals["camera_ok"] = 0, "", 1
+        except WorkerError as e:
+            self.worker_failed(str(e))
+        finally:
+            c.vals["busy"] = 0
+        unknown = vote.confirmed_unknown()
+        if not reported and unknown:
+            text, h = max(unknown.items(), key=lambda kv: (kv[1]["hits"], kv[1]["conf"]))
+            self.report(c, 0, h, text)
+        result = "erkannt" if reported else "unbekannt" if unknown else "unsicher" if vote.unsure() else "nichts"
+        c.last_scan = {"ts": int(t0), "frames": vote.frames, "seconds": round(time.time() - t0, 1), "result": result,
+                       "ms": int(sum(times) / len(times)) if times else 0}
+        if not c.error and not self.worker_error:
+            log("INFO", "%s: %s nach %d Bildern (%.1f s, %d ms je Bild)" % (cid, result, vote.frames, c.last_scan["seconds"], c.last_scan["ms"]))
+        self.publish(c)
+
+    def report(self, c, vid, hit, text=""):
+        v = next((x for x in self.cfg["vehicles"] if x["id"] == vid), None)
+        name = v["name"] if v else "unbekannt"
+        for k in c.vals:
+            if k.startswith("vehicle_"):
+                c.vals[k] = 0
+        c.vals.update(known=1 if v else 0, unknown=0 if v else 1, vehicle_id=vid if v else -1,
+                      confidence=int(round(hit["conf"] * 100)), counter=(c.vals["counter"] + 1) % 1000)
+        if v:
+            c.vals["vehicle_%d" % vid] = 1
+        c.texts.update(vehicle=name, event_ts=time.strftime("%Y-%m-%d %H:%M:%S"))
+        c.hold_until = time.time() + self.cfg["hold_seconds"]
+        ev = {"ts": int(time.time()), "camera": c.id, "vehicle": name, "id": vid, "conf": c.vals["confidence"], "hits": hit["hits"]}
+        if not v and self.cfg["keep_unknown"]:
+            ev["plate"] = text                            # foreign plates are personal data: only on request
+        self.events = ([ev] + self.events)[:100]
+        try:
+            write_json(EVENTS_FILE, self.events, 0o600)
+        except OSError as e:
+            log("ERROR", "Ereignisse nicht speicherbar: %s" % e)
+        log("INFO", "%s: %s (%d %%)" % (c.id, name if v else "unbekanntes Fahrzeug", c.vals["confidence"]))
+        self.publish(c)
+
+    def camera_failed(self, c, error):
+        c.fails += 1
+        c.error, c.vals["camera_ok"] = error, 0
+        log("WARNING", "%s: %s" % (c.id, error))
+        if c.fails == 3:
+            self.warn("camera", "Kamera %s: %s" % (c.id, error), error=True)
+
+    def worker_failed(self, error):
+        new = error != self.worker_error
+        self.worker_error = error
+        if new:
+            log("ERROR", error)
+            if time.time() - self.warned.get("worker", 0) > 6 * 3600:
+                self.warned["worker"] = time.time()
+                self.warn("worker", error, error=True)
+
+    def warn(self, kind, text, error=False, clear=None):
+        if self.cfg["notify"]["enabled"] and self.cfg["notify"][kind]:
+            notify(text, error)
+
+    # ---- output
+    def publish(self, c):
+        with self.lock:
+            now = time.time()
+            full = now - c.full > FULL_S
+            vals = {k: v for k, v in c.vals.items() if full or c.sent.get(k) != v}
+            texts = {k: v for k, v in c.texts.items() if full or c.sent.get(k) != v}
+            if not vals and not texts:
+                return
+            if self.mqtt and self.mqtt.connected:
+                for k, v in list(texts.items()) + list(vals.items()):
+                    # a retained "known" would open or switch something again after a restart of the gateway
+                    self.mqtt.publish("%s/%s/%s" % (self.mqtt.prefix, c.id, k), v, retain=k in ("camera_ok", "event_ts"))
+            u = self.cfg["udp"]
+            if u["enabled"] and vals:
+                _ok, err = udp.send(udp.target_host(LBHOME, u["ms"]), u["port"], [p for _k, p in udp.datagrams(vals, c.id)])
+                if err and err != self.udp_error:
+                    log("WARNING", err)
+                self.udp_error = err
+            c.sent.update(vals)
+            c.sent.update(texts)
+            if full:
+                c.full = now
+
+    def release(self, c):
+        if c.hold_until and time.time() >= c.hold_until:
+            c.hold_until = 0
+            for k in c.vals:
+                if k in ("known", "unknown", "vehicle_id") or k.startswith("vehicle_"):
+                    c.vals[k] = 0
+
+    def write_state(self):
+        st = {"ts": int(time.time()), "version": VERSION, "pid": os.getpid(), "started": int(self.started),
+              "installed": self.worker.installed(), "worker_running": self.worker.alive(), "worker_error": self.worker_error,
+              "mqtt": {"connected": bool(self.mqtt and self.mqtt.connected), "error": self.mqtt.error if self.mqtt else ""},
+              "udp": {"error": self.udp_error}, "cameras": {}}
+        for c in list(self.cams.values()):
+            st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan,
+                                   "picture_ts": picture_time(c.id)}
+        write_json(STATE_FILE, st)
+
+    def run(self):
+        os.makedirs(RAMDIR, mode=0o700, exist_ok=True)
+        os.makedirs(QUEUE_DIR, exist_ok=True)
+        log("INFO", "Dienst gestartet (Version %s, %d Kamera(s), %d Fahrzeug(e))" % (VERSION, len(self.cfg["cameras"]), len(self.cfg["vehicles"])))
+        signal.signal(signal.SIGTERM, lambda *a: setattr(self, "running", False))
+        signal.signal(signal.SIGINT, lambda *a: setattr(self, "running", False))
+        self.apply_config()
+        threading.Thread(target=self.scan_loop, daemon=True).start()
+        last = 0
+        while self.running:
+            m = self._mtime()
+            if m != self.mtime:
+                self.mtime, self.cfg = m, load_config()
+                log("INFO", "Einstellungen neu geladen")
+                self.apply_config()
+            self.read_queue()
+            for c in list(self.cams.values()):
+                self.release(c)
+                self.publish(c)
+            if time.time() - last >= 2:
+                last = time.time()
+                self.counter = (self.counter + 1) % 1000
+                if self.mqtt and self.mqtt.connected:
+                    self.mqtt.publish(self.mqtt.prefix + "/status/zaehler", self.counter, retain=False)
+                try:
+                    self.write_state()
+                    with open(HEARTBEAT, "w") as f:
+                        f.write(str(int(last)))
+                except OSError as e:
+                    log("ERROR", "Zustand nicht schreibbar: %s" % e)
+            time.sleep(0.2)
+        self.worker.stop()
+        if self.mqtt:
+            self.mqtt.stop()
+        log("INFO", "Dienst beendet")
+
+
+# ------------------------------------------------------------------ setup of the recognition
+
+def setup():
+    """creates the virtual environment and loads libraries and models (about 350 MB); needs the internet"""
+    if sys.version_info < (3, 10):
+        print("<FAIL> Die Erkennung braucht Python 3.10 oder neuer (LoxBerry mit Debian 12/13), vorhanden ist %s" % sys.version.split()[0])
+        return 2
+    if sys.maxsize < 2 ** 32:
+        print("<FAIL> Die Erkennung braucht ein 64-Bit-System")
+        return 2
+    os.makedirs(DATADIR, exist_ok=True)
+    os.makedirs(MODEL_HOME, exist_ok=True)
+    env = dict(os.environ, HOME=MODEL_HOME, PIP_DISABLE_PIP_VERSION_CHECK="1", PYTHONUTF8="1")
+    low = ["nice", "-n", "15"]
+    steps = [] if os.path.exists(VENV_PY) else [("Umgebung anlegen", [sys.executable, "-m", "venv", VENV])]
+    steps.append(("Bibliotheken laden", low + [VENV_PY, "-m", "pip", "install", "-q", "--no-cache-dir", "-r", os.path.join(BINDIR, "requirements.txt")]))
+    for name, cmd in steps:
+        print("<INFO> %s …" % name, flush=True)
+        if subprocess.run(cmd, env=env).returncode:
+            print("<FAIL> %s fehlgeschlagen" % name)
+            return 1
+    print("<INFO> Modelle laden und Probelauf …", flush=True)
+    w = Worker()
+    try:
+        r = w.call({"cmd": "ping"}, 180)
+    except WorkerError as e:
+        r = {"ok": False, "error": str(e)}
+    finally:
+        w.stop()
+    if not r["ok"]:
+        print("<FAIL> Probelauf fehlgeschlagen: %s" % r["error"])
+        return 1
+    print("<OK> Erkennung ist einsatzbereit (%d MB Arbeitsspeicher)" % r.get("rss", 0))
+    return 0
+
+
+# ------------------------------------------------------------------ Loxone templates
+
+def output_list(cfg):
+    out = [("known", "bekanntes Fahrzeug"), ("unknown", "unbekanntes Fahrzeug"), ("vehicle_id", "Fahrzeug-Nr. (-1 = unbekannt)"),
+           ("busy", "Erkennung läuft"), ("confidence", "Sicherheit in %"), ("counter", "Zähler"), ("camera_ok", "Kamera in Ordnung")]
+    return out + [("vehicle_%d" % v["id"], v["name"]) for v in cfg["vehicles"]]
+
+
+def template(cfg, kind, base=""):
+    q = lambda s: quoteattr(str(s), {'"': "&quot;"})  # noqa: E731
+    x = ['<?xml version="1.0" encoding="utf-8"?>']
+    note = "LoxBerry Plugin Kennzeichenerkennung"
+    if kind == "out":
+        x.append('<VirtualOut Title="Kennzeichenerkennung" Comment=%s Address=%s CmdInit="" CloseAfterSend="true" CmdSep="">' % (q(note), q(base)))
+        for c in cfg["cameras"]:
+            x.append('\t<VirtualOutCmd Title=%s Comment="Impuls startet die Erkennung" CmdOnMethod="GET" CmdOn=%s CmdOnHTTP="" CmdOnPost="" '
+                     'CmdOffMethod="GET" CmdOff="" CmdOffHTTP="" CmdOffPost="" Analog="false" Repeat="0" RepeatRate="0"/>' % (
+                         q("Erkennung %s" % (c.get("name") or c["id"])), q("/plugins/%s/trigger.php?key=%s&camera=%s" % (FOLDER, cfg["trigger_key"], c["id"]))))
+        return "\r\n".join(x + ["</VirtualOut>", ""])
+    port = cfg["udp"]["port"]
+    if kind == "mqtt":
+        gw = (read_json(os.path.join(LBHOME, "config", "system", "mqttgateway.json"), {}) or {}).get("Main") or {}
+        port = gw.get("udpport") or 11883
+    x.append('<VirtualInUdp Title=%s Comment=%s Address="" Port=%s>' % (q("Kennzeichenerkennung" + (" MQTT" if kind == "mqtt" else "")), q(note), q(port)))
+    for c in cfg["cameras"]:
+        for key, label in output_list(cfg):
+            check = "MQTT:\\i%s/%s/%s=\\i\\v" % (cfg["mqtt"]["prefix"], c["id"], key) if kind == "mqtt" else "%s %s=\\v" % (c["id"], key)
+            title = label if len(cfg["cameras"]) == 1 else "%s %s" % (c.get("name") or c["id"], label)
+            x.append('\t<VirtualInUdpCmd Title=%s Comment="" Address="" Check=%s Signed="true" Analog="true" SourceValLow="0" DestValLow="0" '
+                     'SourceValHigh="100" DestValHigh="100" DefVal="0" MinVal="-2147483648" MaxVal="2147483647"/>' % (q(title), q(check)))
+    return "\r\n".join(x + ["</VirtualInUdp>", ""])
+
+
+# ------------------------------------------------------------------ CLI
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("action")
+    ap.add_argument("--camera", default="")
+    ap.add_argument("--recognize", default="0")
+    ap.add_argument("--kind", default="udp")
+    ap.add_argument("--base", default="")
+    a = ap.parse_args()
+    if a.action == "daemon":
+        os.makedirs(DATADIR, exist_ok=True)
+        Daemon().run()
+        return 0
+    if a.action == "setup":
+        return setup()
+    cfg = load_config()
+    if a.action == "template":
+        sys.stdout.write(template(cfg, a.kind, a.base))
+        return 0
+    try:
+        if a.action == "picture":
+            cam = next((c for c in cfg["cameras"] if c["id"] == a.camera), None)
+            if not cam:
+                raise ValueError("Kamera nicht gefunden")
+            w = Worker()
+            os.makedirs(RAMDIR, mode=0o700, exist_ok=True)
+            try:
+                out = w.call({"cmd": "picture", "camera": cam, "recognize": a.recognize == "1",
+                              "vehicles": cfg["vehicles"], "tolerant": cfg["recognition"]["tolerant"], "whole": cfg["recognition"]["whole"], "threads": cfg["recognition"]["threads"],
+                              "out": os.path.join(RAMDIR, "preview_%s.jpg" % cam["id"])}, 60)
+            finally:
+                w.stop()
+            for p in out.get("plates", []):
+                v = plates.find_vehicle(p["text"], cfg["vehicles"], cfg["recognition"]["tolerant"])
+                p["vehicle"] = v["name"] if v else ""
+                p["enough"] = p["conf"] >= cfg["recognition"]["min_conf"] and p["weakest"] >= 0.5
+                p["width"] = p["box"][2] - p["box"][0]
+        elif a.action == "discover":
+            out = discover.discover()
+            own = {urlsplit(c["url"]).hostname: c["id"] for c in cfg["cameras"]}
+            for c in out.get("cameras", []):
+                c["known"] = own.get(c["ip"], "")
+        elif a.action == "trigger":
+            if not re.match(r"^[a-z0-9_]{1,20}$", a.camera):
+                raise ValueError("Kamera fehlt")
+            os.makedirs(QUEUE_DIR, exist_ok=True)
+            open(os.path.join(QUEUE_DIR, "scan." + a.camera), "w").close()
+            out = {"ok": True}
+        elif a.action == "notify-test":
+            notify("Testmeldung der Kennzeichenerkennung")
+            time.sleep(3)
+            out = {"ok": True, "message": "Benachrichtigung gesendet"}
+        elif a.action == "udp-ports":
+            known = udp.known_ports(LBHOME, FOLDER)
+            ms_ip = udp.resolve(udp.target_host(LBHOME, cfg["udp"]["ms"]))
+            out = {"ok": True, "known": known, "suggest": udp.suggest(known), "conflicts": udp.conflicts(known, cfg["udp"]["port"], ms_ip)}
+        else:
+            out = {"ok": False, "error": "Unbekannte Aktion"}
+    except (WorkerError, ValueError, OSError, KeyError) as e:
+        out = {"ok": False, "error": str(e)}
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

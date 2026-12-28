@@ -1,0 +1,8 @@
+{
+ "enabled": true,
+ "mqtt": {"enabled": true, "prefix": "kennzeichen"},
+ "udp": {"enabled": false, "ms": "1", "port": 7072},
+ "trigger_key": "",
+ "cameras": [],
+ "vehicles": []
+}

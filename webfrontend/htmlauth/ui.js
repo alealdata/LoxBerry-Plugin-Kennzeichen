@@ -1,0 +1,442 @@
+/* Kennzeichenerkennung – web frontend */
+"use strict";
+
+let D = null;          // last answer of "get"
+const root = document.getElementById("kz-root");
+let view = root;       // where a tab draws itself: the page or the body of the wizard
+let dirty = false;     // something typed, but not saved
+root.addEventListener("input", () => { dirty = true; });
+const $ = id => document.getElementById(id);
+
+function esc(s) { return String(s === undefined || s === null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function toast(msg, bad) {
+  const t = $("kz-toast");
+  t.textContent = msg; t.className = "show" + (bad ? " bad" : "");
+  clearTimeout(t._h); t._h = setTimeout(() => { t.className = ""; }, bad ? 7000 : 3500);
+}
+async function api(action, data) {
+  try {
+    const r = await fetch("ajax.php", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ action }, data || {})) });
+    const j = await r.json();
+    if (!j.ok && j.error) toast(j.error, true);
+    if (j.ok && action.startsWith("save_")) dirty = false;
+    return j;
+  } catch (e) { toast("Keine Antwort vom LoxBerry: " + e, true); return { ok: false }; }
+}
+function copy(text) {
+  const done = () => toast("Kopiert");
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done);
+  else { const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); done(); }
+}
+function cbtn(text) { return `<button class="kz-copy" data-copy="${esc(text)}" title="Kopieren">📋</button>`; }
+document.addEventListener("click", e => { const b = e.target.closest("[data-copy]"); if (b) { e.preventDefault(); copy(b.dataset.copy); } });
+function ago(ts) {
+  if (!ts) return "noch nie";
+  const s = Math.max(0, D.now - ts);
+  return s < 60 ? `vor ${s} s` : s < 3600 ? `vor ${Math.floor(s / 60)} min` : new Date(ts * 1000).toLocaleString("de-AT");
+}
+const check = (id, on, label) => `<label class="kz-check"><input type="checkbox" id="${id}" ${on ? "checked" : ""}> ${label}</label>`;
+async function busy(btn, fn) { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } }
+
+// ------------------------------------------------------------------ status bar
+function statusBar() {
+  const st = D.state || {}, c = D.config, m = st.mqtt || {}, u = st.udp || {};
+  const fresh = st.ts && D.now - st.ts < 30;
+  const dienst = D.running && fresh ? ["läuft", "ok"] : D.stopped_by_user ? ["angehalten", "grey"] : ["läuft nicht", "bad"];
+  const erk = D.setup_running ? ["wird installiert", "grey"] : !st.installed ? ["fehlt", "bad"] : st.worker_error ? ["Fehler", "bad"] : ["bereit", "ok"];
+  const mq = !c.mqtt.enabled ? ["aus", "grey"] : m.connected ? ["verbunden", "ok"] : ["getrennt", "bad"];
+  const ud = !c.udp.enabled ? ["aus", "grey"] : u.error ? ["Fehler", "bad"] : ["an", "ok"];
+  const tile = (n, v, t) => `<div class="kz-tile ${v[1]}" title="${esc(t || "")}"><b>${n}</b><span>${esc(v[0])}</span></div>`;
+  $("kz-status").innerHTML = `<div class="kz-tiles">
+    ${tile("Dienst", dienst)}${tile("Erkennung", erk, st.worker_error)}${tile("MQTT", mq, m.error)}${tile("UDP", ud, u.error)}${tile("Version", [PLUGIN_VERSION, ""])}
+    <div class="kz-tile-actions"><button class="kz-btn small" id="kz-restart">Dienst neu starten</button><button class="kz-btn small ghost" id="kz-stop">anhalten</button></div></div>
+    ${st.worker_error ? `<div class="kz-alert">${esc(st.worker_error)}</div>` : ""}`;
+  $("kz-restart").onclick = async () => { const r = await api("daemon", { what: "restart" }); if (r.ok) toast("Dienst: " + r.message); load(); };
+  $("kz-stop").onclick = async () => { const r = await api("daemon", { what: "stop" }); if (r.ok) toast("Dienst angehalten"); load(); };
+}
+
+// ------------------------------------------------------------------ overview
+const RESULT = { erkannt: ["bekanntes Fahrzeug", "ok"], unbekannt: ["unbekanntes Fahrzeug", "warn"], unsicher: ["Kennzeichen nicht sicher lesbar", "warn"], nichts: ["kein Kennzeichen gesehen", "grey"] };
+// the picture elements stay the same between two refreshes, so nothing flickers or loads again
+const PICS = {};
+function lastPicture(cam, s, box) {
+  const p = PICS[cam.id] = PICS[cam.id] || {}, ts = s.picture_ts || 0;
+  if (!p.el || p.ts !== ts) {
+    p.ts = ts;
+    p.el = document.createElement("div");
+    const img = (src, text) => { p.el.innerHTML = `<div class="kz-pic"><img src="${src}" alt="${text}"></div><div><small>${text}</small></div>`; };
+    if (ts) img(`ajax.php?action=image&kind=last&id=${encodeURIComponent(cam.id)}&t=${ts}`, `Bild der letzten Erkennung, ${new Date(ts * 1000).toLocaleString("de-AT")}`);
+    else {
+      p.el.innerHTML = "<small>Hole aktuelles Bild …</small>";
+      fetch("ajax.php", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "picture", id: cam.id, recognize: false }) }).then(r => r.json())
+        .then(r => { if (p.ts) return; if (r.ok) img(picUrl(cam.id), "Aktuelles Bild, noch keine Erkennung"); else p.el.innerHTML = `<div class="kz-alert">${esc(r.error || "Kein Bild")}</div>`; })
+        .catch(() => { p.el.innerHTML = "<small>Kein Bild verfügbar</small>"; });
+    }
+  }
+  box.replaceWith(p.el);
+}
+function overview() {
+  const c = D.config, st = (D.state || {}).cameras || {};
+  if (!c.cameras.length || !c.vehicles.length) {
+    root.innerHTML = `<div class="kz-card kz-info"><h3>Willkommen</h3>
+      <p>Das Plugin liest Kennzeichen aus dem Bild einer Kamera und meldet dem Miniserver, welches deiner Fahrzeuge da ist. Alles läuft auf dem LoxBerry, kein Bild verlässt das Haus.</p>
+      <p><a class="kz-btn" href="index.php?tab=wizard">Assistent starten</a> Er führt Schritt für Schritt durch alles. Oder einzeln:</p>
+      <ol><li>${c.cameras.length ? "✔ " : ""}<a href="index.php?tab=cameras">Kamera eintragen</a> und den Bereich markieren, in dem Autos stehen</li>
+      <li>${c.vehicles.length ? "✔ " : ""}<a href="index.php?tab=vehicles">Eigene Fahrzeuge eintragen</a></li>
+      <li><a href="index.php?tab=loxone">In Loxone einbinden</a>: Auslöser (Bewegung) und Rückmeldung</li></ol></div>`;
+    return;
+  }
+  root.innerHTML = c.cameras.map(cam => {
+    const s = st[cam.id] || {}, v = s.values || {}, l = s.last_scan || {}, r = RESULT[l.result] || ["noch keine Erkennung", "grey"];
+    const now = v.busy ? ["Erkennung läuft …", "warn"] : v.known ? [(s.texts || {}).vehicle, "ok"] : v.unknown ? ["unbekanntes Fahrzeug", "warn"] : ["wartet auf Auslösung", "grey"];
+    return `<div class="kz-card"><div class="kz-ups-head"><h3>${esc(cam.name)}</h3><span class="kz-badge ${now[1]}">${esc(now[0])}</span></div>
+      ${s.error ? `<div class="kz-alert">${esc(s.error)}</div>` : ""}
+      <p>Letzte Erkennung ${ago(l.ts)}: <span class="kz-badge ${r[1]}">${esc(r[0])}</span>${l.frames ? ` <small>${l.frames} Bilder, ${l.seconds} s, ${l.ms} ms Rechenzeit je Bild</small>` : ""}</p>
+      <button class="kz-btn" data-scan="${esc(cam.id)}" ${v.busy ? "disabled" : ""}>Jetzt erkennen</button><div data-last="${esc(cam.id)}"></div></div>`;
+  }).join("") + `<div class="kz-card"><h3>Verlauf</h3>${D.events.length ? `<table class="kz-table"><tr><th>Zeit</th><th>Kamera</th><th>Fahrzeug</th><th>Sicherheit</th></tr>
+    ${D.events.map(e => `<tr><td>${new Date(e.ts * 1000).toLocaleString("de-AT")}</td><td>${esc(e.camera)}</td><td>${esc(e.vehicle)}${e.plate ? ` <code>${esc(e.plate)}</code>` : ""}</td><td>${e.conf} %</td></tr>`).join("")}</table>` : "<p>Noch nichts erkannt.</p>"}</div>`;
+  root.querySelectorAll("[data-last]").forEach(b => { const cam = c.cameras.find(x => x.id === b.dataset.last); lastPicture(cam, st[cam.id] || {}, b); });
+  root.querySelectorAll("[data-scan]").forEach(b => { b.onclick = async () => { const r = await api("trigger", { id: b.dataset.scan }); if (r.ok) { toast("Erkennung gestartet"); setTimeout(load, 1200); } }; });
+}
+
+// ------------------------------------------------------------------ cameras
+function camerasTab() {
+  const list = D.config.cameras;
+  view.innerHTML = `<div class="kz-card kz-hint">Das Kennzeichen muss im Bild mindestens <b>60 Punkte breit</b> sein, sicher ab etwa 80. Bei der INSTAR hilft der optische Zoom:
+      eine eigene Position auf die Einfahrt richten und heranzoomen. Nachts überstrahlt das Infrarotlicht Kennzeichen oft; dann Belichtung verkürzen oder Licht einschalten.</div>
+    ${list.map(c => camCard(c)).join("")}<div id="kz-new"></div>
+    <div class="kz-row"><button class="kz-btn ghost" id="kz-add">Kamera hinzufügen</button></div><div id="kz-search"></div>`;
+  list.forEach(c => bindCam(c.id));
+  const add = draft => { $("kz-new").innerHTML = camCard(draft); bindCam(""); $("kz-add").disabled = true; };
+  $("kz-add").onclick = () => add(newCam());
+  searchBox($("kz-search"), (url, dev) => { add(newCam(url, dev)); $("kz-new").scrollIntoView({ behavior: "smooth" }); });
+  if (!list.length) $("kz-add").click();
+}
+// a new camera has no "id" yet, only a proposal
+function newCam(url, dev) {
+  const used = D.config.cameras.map(c => c.id), slug = String((dev && dev.model) || "kamera").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 16) || "kamera";
+  let id = used.includes("einfahrt") ? slug : "einfahrt";
+  for (let i = 2, base = id; used.includes(id); i++) id = base + "_" + i;
+  return { id: "", proposal: id, name: id === "einfahrt" ? "Einfahrt" : (dev && dev.model) || "", url: url || "", user: "", password: "" };
+}
+function searchBox(el, pick, use) {
+  el.innerHTML = `<div class="kz-card"><h3>Kamera im Netz suchen</h3><p>Sucht nur im eigenen Netz des LoxBerry, ohne Anmeldung und ohne Passwörter auszuprobieren. Dauert etwa 5 Sekunden.</p>
+    <div class="kz-row"><button class="kz-btn" data-find>Kameras suchen</button></div><div data-found></div></div>`;
+  const btn = el.querySelector("[data-find]"), out = el.querySelector("[data-found]");
+  btn.onclick = () => busy(btn, async () => {
+    out.innerHTML = "<p>Suche läuft …</p>";
+    const r = await api("discover");
+    if (!r.ok) { out.innerHTML = `<div class="kz-alert">${esc(r.error || "Suche nicht möglich")}</div>`; return; }
+    if (!r.cameras.length) { out.innerHTML = `<div class="kz-alert">Keine Kamera in ${esc(r.network)} gefunden. Ist sie eingeschaltet und im selben Netz? In der Kamera ONVIF oder RTSP einschalten, oder die Adresse von Hand eintragen.</div>`; return; }
+    out.innerHTML = `<table class="kz-table"><tr><th>Gerät</th><th>IP-Adresse</th><th>Übernehmen</th></tr>${r.cameras.map((c, i) => {
+      const name = [c.vendor, c.model].filter(Boolean).join(" ");
+      const acts = c.known ? `<span class="kz-badge ok">schon eingetragen</span>${use ? ` <button class="kz-btn small" data-use="${i}">Verwenden</button>` : ""}`
+        : c.urls.length ? c.urls.map((u, k) => `<button class="kz-btn small ${k ? "ghost" : ""}" data-pick="${i}" data-u="${k}" title="${esc(u.url)}">${esc(u.label)}</button>`).join(" ")
+        : `<button class="kz-btn small ghost" data-pick="${i}" data-u="-1">Eintragen</button> <small>Bildadresse steht in der Anleitung der Kamera</small>`;
+      return `<tr><td>${esc(name || "unbekanntes Gerät mit Videostrom")}</td><td><code>${esc(c.ip)}</code></td><td>${acts}</td></tr>`; }).join("")}</table>
+      <p><small>Netz ${esc(r.network)}, ${esc(r.seconds)} s. „Einzelbild“ braucht auf dem LoxBerry am wenigsten Rechenzeit. Die Adressen stammen aus den Unterlagen der Hersteller; ob sie passen, zeigt das Testbild.</small></p>`;
+    out.querySelectorAll("[data-pick]").forEach(b => { b.onclick = () => { const c = r.cameras[b.dataset.pick], u = c.urls[b.dataset.u]; pick(u ? u.url : `http://${c.ip}/`, c); }; });
+    out.querySelectorAll("[data-use]").forEach(b => { b.onclick = () => use(r.cameras[b.dataset.use].known); });
+  });
+}
+function camCard(c) {
+  const k = c.id || "_neu";
+  return `<div class="kz-card" id="cam-${k}"><h3>${esc(c.name || "Neue Kamera")}</h3><div class="kz-form">
+    <label>Name<input data-f="name" value="${esc(c.name)}" placeholder="Einfahrt"></label>
+    <label>Kennung<input data-f="id" value="${esc(c.id || c.proposal)}" placeholder="einfahrt" maxlength="20"><small>a–z, 0–9, _ ; Teil der Loxone-Befehle</small></label>
+    <label>Adresse<input data-f="url" value="${esc(c.url)}" placeholder="http://192.168.1.20/snap.cgi"><small>INSTAR 2K+: <code>http://&lt;IP&gt;/snap.cgi?chn=11</code> oder <code>rtsp://&lt;IP&gt;:554/livestream/11</code></small></label>
+    <label>Benutzer<input data-f="user" value="${esc(c.user)}" autocomplete="off"></label>
+    <label>Passwort<input data-f="password" type="password" value="${esc(c.password)}" autocomplete="new-password"></label></div>
+    <div class="kz-row"><button class="kz-btn" data-a="save">Speichern</button>${c.id ? `<button class="kz-btn ghost" data-a="pic">Bild holen</button><button class="kz-btn ghost" data-a="test">Bild holen und erkennen</button><button class="kz-btn danger" data-a="del">Löschen</button>` : ""}</div>
+    <div data-out></div></div>`;
+}
+function bindCam(id, saved) {
+  const box = $("cam-" + (id || "_neu")), out = box.querySelector("[data-out]"), on = (a, f) => { const b = box.querySelector(`[data-a=${a}]`); if (b) b.onclick = () => busy(b, f); };
+  on("save", async () => {
+    const camera = { orig_id: id };
+    box.querySelectorAll("[data-f]").forEach(i => { camera[i.dataset.f] = i.value; });
+    const r = await api("save_camera", { camera });
+    if (r.ok) { D.config = r.config; toast("Gespeichert"); saved ? saved(camera.id.trim().toLowerCase()) : camerasTab(); }
+  });
+  on("del", async () => { if (!confirm("Kamera " + id + " löschen?")) return; const r = await api("delete_camera", { id }); if (r.ok) { D.config = r.config; saved ? saved("") : camerasTab(); } });
+  on("pic", () => fetchPic(id, out, false));
+  on("test", () => fetchPic(id, out, true));
+}
+async function fetchPic(id, out, recognize) {
+  out.innerHTML = `<p>${recognize ? "Hole Bild und lese Kennzeichen (bis zu 30 s) …" : "Hole Bild …"}</p>`;
+  const r = await api("picture", { id, recognize });
+  if (!r.ok) out.innerHTML = `<div class="kz-alert">${esc(r.error || "Kein Bild")}</div>`;
+  else showPic(id, r, out, recognize);
+  return r;
+}
+const picUrl = id => `ajax.php?action=image&id=${encodeURIComponent(id)}&t=${Date.now()}`;
+function showPic(id, r, out, recognize) {
+  let res = "";
+  if (recognize) res = r.plates.length ? `<table class="kz-table"><tr><th>Gelesen</th><th>Fahrzeug</th><th>Sicherheit</th><th>Breite im Bild</th></tr>${r.plates.map(p =>
+    `<tr><td><code>${esc(p.text)}</code></td><td>${p.vehicle ? `<span class="kz-badge ok">${esc(p.vehicle)}</span>` : "unbekannt"}</td><td>${Math.round(p.conf * 100)} %${p.enough ? "" : " – zu unsicher, wird nicht gezählt"}</td><td>${p.width} Punkte${p.width < 60 ? " – zu klein, näher heranzoomen" : ""}</td></tr>`).join("")}</table>`
+    : `<div class="kz-alert">Kein Kennzeichen gefunden. Steht ein Auto im markierten Bereich und ist das Kennzeichen groß genug?</div>`;
+  const roi = (D.config.cameras.find(c => c.id === id) || {}).roi;
+  out.innerHTML = `${res}<p>${r.size[0]} × ${r.size[1]} Punkte${r.ms ? `, ${r.ms} ms Rechenzeit` : ""}. <b>Bereich festlegen:</b> mit der Maus ein Rechteck über die Stelle ziehen, an der Kennzeichen zu sehen sind. Je kleiner, desto schneller. Fremder Grund und die Straße gehören nicht hinein. Steht dort kein eigenes Fahrzeug, etwa nach einem Kameraschwenk, sucht das Plugin deine Fahrzeuge im ganzen Bild. Name und Uhrzeit, die die Kamera am Rand einblendet, werden übergangen.</p>
+    <div class="kz-pic draw"><div class="kz-clip" style="position:relative"><img src="${picUrl(id)}" alt="Kamerabild" draggable="false"><div class="kz-roi" hidden></div></div></div>
+    <div class="kz-row"><button class="kz-btn small ghost" data-full>Ganzes Bild verwenden</button></div>`;
+  const pic = out.querySelector(".kz-pic"), rect = out.querySelector(".kz-roi");
+  const draw = q => { rect.hidden = !q; if (q) Object.assign(rect.style, { left: q.x * 100 + "%", top: q.y * 100 + "%", width: q.w * 100 + "%", height: q.h * 100 + "%" }); };
+  const store = async q => { const a = await api("save_roi", { id, roi: q }); if (a.ok) { D.config = a.config; toast(q ? "Bereich gespeichert" : "Ganzes Bild wird verwendet"); draw(q); } };
+  draw(roi);
+  let start = null, cur = null;
+  const pos = e => { const b = pic.getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)), Math.min(1, Math.max(0, (e.clientY - b.top) / b.height))]; };
+  pic.onpointerdown = e => { start = pos(e); cur = null; pic.setPointerCapture(e.pointerId); };
+  pic.onpointermove = e => { if (!start) return; const p = pos(e); cur = { x: Math.min(p[0], start[0]), y: Math.min(p[1], start[1]), w: Math.abs(p[0] - start[0]), h: Math.abs(p[1] - start[1]) }; draw(cur); };
+  pic.onpointerup = () => { start = null; if (cur && cur.w > 0.02 && cur.h > 0.02) store(cur); else draw((D.config.cameras.find(c => c.id === id) || {}).roi); };
+  out.querySelector("[data-full]").onclick = () => store(null);
+}
+
+// ------------------------------------------------------------------ vehicles
+function vehiclesTab() {
+  const row = v => `<tr data-id="${v.id}"><td>${v.id || "neu"}</td><td><input data-f="name" value="${esc(v.name)}" placeholder="Enyaq" maxlength="40"></td><td><input data-f="plate" value="${esc(v.plate)}" placeholder="RI-123AB" maxlength="15"></td>
+    <td><input type="checkbox" data-f="enabled" ${v.enabled ? "checked" : ""}></td><td><button class="kz-btn small" data-a="save">Speichern</button> ${v.id ? `<button class="kz-btn small danger" data-a="del">Löschen</button>` : ""}</td></tr>`;
+  view.innerHTML = `<div class="kz-card"><h3>Bekannte Fahrzeuge</h3>
+    <table class="kz-table kz-form-table"><tr><th>Nr.</th><th>Name</th><th>Kennzeichen</th><th>Aktiv</th><th></th></tr>${D.config.vehicles.map(row).join("")}${row({ id: 0, name: "", plate: "", enabled: true })}</table>
+    <p>Bindestrich, Leerzeichen und Wappen spielen keine Rolle. Die Nummer bleibt gleich, solange das Fahrzeug eingetragen ist; Loxone bekommt sie als <code>vehicle_id</code>.</p></div>
+    <div class="kz-card kz-hint"><b>Kein Schlüssel:</b> Ein Kennzeichen lässt sich mit einem Ausdruck fälschen. Tor oder Garage deshalb nie nur damit öffnen, sondern zusammen mit einem zweiten Merkmal, zum Beispiel dem BLE-Anhänger im Auto.</div>`;
+  view.querySelectorAll("tr[data-id]").forEach(tr => {
+    const id = Number(tr.dataset.id);
+    tr.querySelector("[data-a=save]").onclick = async () => {
+      const f = k => tr.querySelector(`[data-f=${k}]`);
+      const r = await api("save_vehicle", { vehicle: { id, name: f("name").value, plate: f("plate").value, enabled: f("enabled").checked } });
+      if (r.ok) { D.config = r.config; toast("Gespeichert"); redraw(vehiclesTab, wVehicles); }
+    };
+    const del = tr.querySelector("[data-a=del]");
+    if (del) del.onclick = async () => { if (!confirm("Fahrzeug löschen?")) return; const r = await api("delete_vehicle", { id }); if (r.ok) { D.config = r.config; redraw(vehiclesTab, wVehicles); } };
+  });
+}
+
+// ------------------------------------------------------------------ loxone
+const VALS = [["known", "Bekanntes Fahrzeug erkannt", "0/1"], ["unknown", "Unbekanntes Fahrzeug erkannt", "0/1"], ["vehicle_id", "Nummer des Fahrzeugs", "0 keines, -1 unbekannt"],
+  ["busy", "Erkennung läuft", "0/1"], ["confidence", "Sicherheit der letzten Erkennung", "%"], ["counter", "Zähler, steigt bei jeder Erkennung", "0–999"], ["camera_ok", "Kamera liefert Bilder", "0/1"]];
+function loxoneTab() {
+  const c = D.config, p = c.mqtt.prefix, id0 = (c.cameras[0] || { id: "einfahrt" }).id;
+  const vals = VALS.concat(c.vehicles.map(v => ["vehicle_" + v.id, v.name + " erkannt", "0/1"]));
+  const url = `${TRIGGER_BASE}?key=${c.trigger_key}&camera=${id0}`;
+  view.innerHTML = `<div class="kz-card"><h3>1. Auslösen</h3>
+    <p>Die Erkennung läuft nur, wenn sie ausgelöst wird, zum Beispiel durch den Bewegungsmelder der Einfahrt oder den Alarm der Kamera. Dann liest sie ${esc(c.recognition.seconds)} s lang Bilder.</p>
+    <p>Adresse: <code>${esc(url)}</code> ${cbtn(url)}</p>
+    <p>Per MQTT: Thema <code>${esc(p)}/${esc(id0)}/cmd/scan</code> mit Wert 1 (nicht retained).</p>
+    <div class="kz-row"><a class="kz-btn small ghost" href="ajax.php?action=template&kind=out">Vorlage Virtueller Ausgang</a>
+    <button class="kz-btn small ghost" id="s-key">Neuen Schlüssel erzeugen</button></div></div>
+  <div class="kz-card"><h3>2. Rückmeldung</h3><div class="kz-form">
+      ${check("s-udp", c.udp.enabled, "Zahlen per UDP an den Miniserver senden")}
+      <label>Miniserver<select id="s-udpms">${Object.entries(MINISERVERS).map(([n, m]) => `<option value="${esc(n)}" ${n === String(c.udp.ms) ? "selected" : ""}>${esc(m.name)} (${esc(m.ip)})</option>`).join("") || '<option value="1">Miniserver 1</option>'}</select></label>
+      <label>UDP-Port<input id="s-udpport" type="number" min="1" max="65535" value="${esc(c.udp.port)}"></label>
+      ${check("s-mqtt", c.mqtt.enabled, "Werte per MQTT veröffentlichen")}
+      <label>MQTT-Präfix<input id="s-prefix" value="${esc(p)}"></label></div>
+    <div class="kz-row"><button class="kz-btn" id="s-save">Speichern</button><button class="kz-btn small ghost" id="s-udpcheck">Port prüfen</button><span id="s-udpres"></span></div>
+    <div class="kz-row"><a class="kz-btn small ghost" href="ajax.php?action=template&kind=udp">Vorlage UDP-Eingang</a><a class="kz-btn small ghost" href="ajax.php?action=template&kind=mqtt">Vorlage MQTT-Gateway</a></div>
+    <p>Vorlage in Loxone Config: Rechtsklick auf <i>Virtuelle Eingänge</i> bzw. <i>Virtuelle Ausgänge</i> → Vorlage importieren. Es reicht einer der beiden Wege. Beim MQTT-Gateway V2 das Abo <code>${esc(p)}/#</code> ${cbtn(p + "/#")} selbst anlegen.</p>
+    <table class="kz-table"><tr><th>Wert</th><th>Bedeutung</th><th></th><th>UDP-Befehlserkennung</th></tr>${vals.map(v => { const r = `${id0} ${v[0]}=\\v`; return `<tr><td><code>${esc(v[0])}</code></td><td>${esc(v[1])}</td><td>${esc(v[2])}</td><td><code>${esc(r)}</code> ${cbtn(r)}</td></tr>`; }).join("")}
+    <tr class="kz-text"><td><code>vehicle</code></td><td>Name des Fahrzeugs</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>event_ts</code></td><td>Zeit der letzten Erkennung</td><td>Text</td><td>nur MQTT</td></tr></table>
+    <p>Erkennungen stehen ${esc(c.hold_seconds)} s lang an und gehen dann auf 0 zurück.</p></div>`;
+  const collect = extra => Object.assign({ mqtt_enabled: $("s-mqtt").checked, mqtt_prefix: $("s-prefix").value, udp_enabled: $("s-udp").checked, udp_ms: $("s-udpms").value, udp_port: Number($("s-udpport").value) }, extra);
+  const store = async extra => { const r = await api("save_settings", { settings: collect(extra) }); if (r.ok) { D.config = r.config; toast("Gespeichert"); redraw(loxoneTab, wLoxone); } };
+  $("s-save").onclick = () => store({});
+  $("s-key").onclick = () => { if (confirm("Neuen Schlüssel erzeugen? Die alte Adresse funktioniert danach nicht mehr.")) store({ new_key: true }); };
+  $("s-udpcheck").onclick = async () => {
+    const out = $("s-udpres"); out.textContent = "prüfe …";
+    const r = await api("udp_ports"); if (!r.ok) { out.textContent = ""; return; }
+    const port = Number($("s-udpport").value), hits = r.known.filter(k => k.port === port && k.side === "miniserver" && !/kennzeichen/i.test(k.what));
+    out.innerHTML = hits.length ? `<span class="kz-badge bad">Port ${port} ist belegt: ${esc(hits.map(k => k.source + " – " + k.what).join("; "))}</span> Vorschlag: <b>${esc(r.suggest)}</b>` : `<span class="kz-badge ok">Port ${port} ist auf dem LoxBerry nicht vergeben</span>`;
+  };
+}
+
+// ------------------------------------------------------------------ settings
+function settingsTab() {
+  const c = D.config, r = c.recognition, n = c.notify;
+  const numf = (id, label, v, min, max, step, small) => `<label>${label}<input id="${id}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(v)}">${small ? `<small>${small}</small>` : ""}</label>`;
+  view.innerHTML = `<div class="kz-card"><h3>Erkennung</h3><div class="kz-form">
+    ${check("s-enabled", c.enabled, "Plugin eingeschaltet")}
+    ${numf("s-seconds", "Dauer je Auslösung (s)", r.seconds, 2, 60, 1, "Endet früher, sobald ein bekanntes Fahrzeug erkannt ist.")}
+    ${numf("s-interval", "Abstand der Bilder (s)", r.interval, 0.3, 10, 0.1)}
+    ${numf("s-hits", "Nötige Übereinstimmungen", r.min_hits, 1, 10, 1, "So viele Bilder müssen dasselbe Kennzeichen zeigen.")}
+    ${numf("s-conf", "Mindestsicherheit (%)", Math.round(r.min_conf * 100), 50, 100, 1)}
+    ${numf("s-threads", "Prozessorkerne", r.threads, 1, 4, 1)}
+    ${numf("s-hold", "Rückmeldung steht an (s)", c.hold_seconds, 1, 600, 1)}
+    ${numf("s-repeat", "Dasselbe Fahrzeug erst wieder melden nach (min)", c.repeat_minutes, 0, 1440, 1)}
+    ${check("s-tolerant", r.tolerant, "Ähnliche Zeichen gleich behandeln (O/0, I/1, B/8, S/5 …)")}
+    ${check("s-whole", r.whole !== false, "Ganzes Bild absuchen, wenn im Bereich kein eigenes Fahrzeug ist (nach einem Kameraschwenk)")}
+    ${check("s-unknown", c.keep_unknown, "Fremde Kennzeichen im Verlauf speichern")}</div>
+    <p><small>Fremde Kennzeichen sind personenbezogene Daten. Ausgeschaltet zeigt der Verlauf nur „unbekannt“. Gelesene fremde Kennzeichen sind dann auch im Bild der letzten Erkennung unkenntlich. Kamerabilder werden nicht aufgezeichnet; nur das letzte Vorschaubild und das Bild der letzten Erkennung bleiben bis zum Neustart im Arbeitsspeicher.</small></p></div>
+  <div class="kz-card"><h3>Benachrichtigungen (LoxBerry)</h3><div class="kz-form">${check("s-n", n.enabled, "Benachrichtigungen senden")}${check("s-ncam", n.camera, "Kamera nicht erreichbar")}${check("s-nwork", n.worker, "Erkennung gestört")}</div>
+    <div class="kz-row"><button class="kz-btn" id="s-save">Speichern</button><button class="kz-btn small ghost" id="s-ntest">Testmeldung senden</button></div></div>
+  <div class="kz-card"><h3>Erkennung installieren</h3><p>Lädt rund 350 MB aus dem Internet und dauert einige Minuten. Geschieht bei der Installation des Plugins von selbst; hier nur nötig, wenn oben „fehlt“ oder „Fehler“ steht.</p>
+    <div class="kz-row"><button class="kz-btn small ghost" id="s-setup" ${D.setup_running ? "disabled" : ""}>Erkennung installieren</button></div></div>
+  <div class="kz-card"><h3>Protokoll</h3><div class="kz-row"><button class="kz-btn small ghost" id="s-log">Dienst</button><button class="kz-btn small ghost" id="s-slog">Installation</button></div><pre id="s-logtxt" class="kz-log">…</pre></div>`;
+  const v = id => Number($(id).value), on = id => $(id).checked;
+  $("s-save").onclick = async () => {
+    const a = await api("save_settings", { settings: { enabled: on("s-enabled"), seconds: v("s-seconds"), interval: v("s-interval"), min_hits: v("s-hits"), min_conf: v("s-conf"), threads: v("s-threads"),
+      hold_seconds: v("s-hold"), repeat_minutes: v("s-repeat"), tolerant: on("s-tolerant"), whole: on("s-whole"), keep_unknown: on("s-unknown"), notify_enabled: on("s-n"), notify_camera: on("s-ncam"), notify_worker: on("s-nwork") } });
+    if (a.ok) { D.config = a.config; toast("Gespeichert"); }
+  };
+  $("s-ntest").onclick = async () => { const a = await api("notify_test"); if (a.ok) toast(a.message); };
+  const log = async name => { const a = await api("log", { name }); if (a.ok) { const p = $("s-logtxt"); p.textContent = a.log || "(leer)"; p.scrollTop = p.scrollHeight; } };
+  $("s-setup").onclick = async () => { const a = await api("setup"); if (a.ok) { $("s-setup").disabled = true; toast("Installation gestartet"); setTimeout(() => log("setup"), 3000); } };
+  $("s-log").onclick = () => log("");
+  $("s-slog").onclick = () => log("setup");
+  log("");
+}
+
+// ------------------------------------------------------------------ wizard: the tabs above, one after the other
+const W = { step: Number(sessionStorage.getItem("kz-step")) || 0, cam: sessionStorage.getItem("kz-cam") || "", draft: null, plates: [], run: 0 };   // plates only in memory: personal data
+const STEPS = [["Erkennung", wInstall], ["Kamera", wCamera], ["Testbild", wLogin], ["Bereich", wArea], ["Probe", wProbe], ["Fahrzeuge", wVehicles], ["Loxone", wLoxone], ["Abschluss", wFinish]];
+const wCam = () => D.config.cameras.find(c => c.id === W.cam);
+function wizard() {
+  if (!wCam()) W.cam = D.config.cameras.length ? D.config.cameras[0].id : "";
+  if (!(D.state || {}).installed) W.step = 0;
+  else if (!W.cam && !W.draft && W.step > 1) W.step = 1;
+  else if ((!W.cam || W.draft) && W.step > 2) W.step = 2;
+  W.step = Math.min(Math.max(W.step, 0), STEPS.length - 1);
+  go(W.step);
+}
+function go(n) {
+  if (dirty && !confirm("Es gibt Eingaben, die noch nicht gespeichert sind. Trotzdem weiter?")) return;
+  dirty = false; W.step = n; W.run++;                    // answers for an earlier step are ignored
+  sessionStorage.setItem("kz-step", n); sessionStorage.setItem("kz-cam", W.cam);
+  const last = n === STEPS.length - 1;
+  root.innerHTML = `<ol class="kz-steps">${STEPS.map((s, i) => `<li class="${i === n ? "now" : i < n ? "done" : ""}" ${i === n ? 'aria-current="step"' : ""}>${i < n ? `<button data-step="${i}">${i + 1}. ${s[0]}</button>` : `<span>${i + 1}. ${s[0]}</span>`}</li>`).join("")}</ol>
+    <div id="kz-wbody"></div>
+    <div class="kz-row kz-wnav">${n ? '<button class="kz-btn ghost" id="w-back">Zurück</button>' : ""}<button class="kz-btn" id="w-next">${last ? "Fertig" : "Weiter"}</button><span id="w-why"></span>
+    <a class="kz-btn small ghost kz-wend" href="index.php">Assistent beenden</a></div>`;
+  view = $("kz-wbody");
+  root.querySelectorAll("[data-step]").forEach(b => { b.onclick = () => go(Number(b.dataset.step)); });
+  if (n) $("w-back").onclick = () => go(n - 1);
+  $("w-next").onclick = () => { if (!last) go(n + 1); else { sessionStorage.removeItem("kz-step"); location.href = "index.php"; } };
+  allow(true);
+  STEPS[n][1]();
+}
+function allow(ok, why) { $("w-next").disabled = !ok; $("w-why").textContent = ok ? "" : why || ""; }
+const redraw = (tab, step) => (TAB === "wizard" ? step : tab)();
+const intro = html => `<div class="kz-card kz-hint">${html}</div>`;
+
+function wInstall() {
+  const st = D.state || {}, up = D.running && st.ts && D.now - st.ts < 30, ok = st.installed && !D.setup_running;
+  view.innerHTML = `<div class="kz-card"><h3>Ist alles bereit?</h3>
+    <p><span class="kz-badge ${up ? "ok" : "bad"}">Dienst ${up ? "läuft" : "läuft nicht"}</span> <span class="kz-badge ${ok ? "ok" : D.setup_running ? "warn" : "bad"}">Erkennung ${D.setup_running ? "wird installiert …" : ok ? "installiert" : "fehlt"}</span></p>
+    ${up ? "" : "<p>Oben auf „Dienst neu starten“ klicken.</p>"}
+    ${ok || D.setup_running ? "" : '<p>Lädt rund 350 MB aus dem Internet und dauert einige Minuten.</p><button class="kz-btn" id="w-inst">Erkennung installieren</button>'}
+    <p>Der Assistent richtet Kamera, Bereich, Fahrzeuge und Loxone ein. Jeder Schritt wird gleich gespeichert; du kannst jederzeit aufhören und später weitermachen.</p></div>`;
+  if ($("w-inst")) $("w-inst").onclick = () => busy($("w-inst"), async () => { const r = await api("setup"); if (r.ok) { toast("Installation gestartet"); load(); } });
+  allow(up && ok, "Weiter geht es, sobald Dienst und Erkennung bereit sind.");
+}
+function wCamera() {
+  const list = D.config.cameras, use = id => { W.cam = id; W.draft = null; go(2); }, draft = (url, dev) => { W.draft = newCam(url, dev); go(2); };
+  view.innerHTML = `${list.length ? `<div class="kz-card"><h3>Eingetragene Kamera verwenden</h3><div class="kz-row">${list.map(c => `<button class="kz-btn ghost" data-cam="${esc(c.id)}">${esc(c.name)}</button>`).join("")}</div></div>` : ""}
+    <div id="w-search"></div><div class="kz-card"><h3>Nicht gefunden?</h3><button class="kz-btn ghost" id="w-manual">Von Hand eintragen</button></div>`;
+  view.querySelectorAll("[data-cam]").forEach(b => { b.onclick = () => use(b.dataset.cam); });
+  searchBox($("w-search"), draft, use);
+  $("w-manual").onclick = () => draft();
+  allow(W.cam || W.draft, "Zuerst eine Kamera wählen.");
+}
+function wLogin() {
+  const c = W.draft || wCam();
+  view.innerHTML = intro("Benutzer und Passwort der Kamera eintragen und speichern. Am besten in der Kamera einen eigenen Benutzer anlegen, der nur Bilder ansehen darf. Danach kommt das Testbild von selbst.") + camCard(c) + '<div id="w-pic"></div>';
+  bindCam(c.id, async id => {
+    W.cam = id; W.draft = null; sessionStorage.setItem("kz-cam", id);
+    if (!id) return go(1);
+    go(2);
+    wTestPic();
+  });
+  allow(wCam() && !W.draft, "Zuerst die Kamera speichern.");
+}
+async function wTestPic() {
+  const run = W.run, out = $("w-pic");
+  out.innerHTML = '<div class="kz-card"><p>Hole Testbild …</p></div>';
+  allow(false, "Testbild wird geholt …");
+  const r = await api("picture", { id: W.cam, recognize: false });
+  if (run !== W.run) return;
+  out.innerHTML = r.ok ? `<div class="kz-okbox">Die Kamera liefert ein Bild mit ${r.size[0]} × ${r.size[1]} Punkten.${r.size[0] < 1280 ? " Das ist wenig; einen Videostrom oder ein Bild mit höherer Auflösung wählen." : ""}</div><div class="kz-pic"><img src="${picUrl(W.cam)}" alt="Kamerabild"></div>`
+    : `<div class="kz-alert">${esc(r.error || "Kein Bild")}. Oben Adresse, Benutzer und Passwort prüfen und noch einmal speichern.</div>`;
+  allow(r.ok, "Ohne Bild kann die Erkennung nicht arbeiten.");
+}
+async function wArea() {
+  view.innerHTML = intro("Ein Rechteck über die Stelle ziehen, an der Kennzeichen zu sehen sind. Straße und fremder Grund gehören nicht hinein. Der Bereich wird sofort gespeichert.") + '<div class="kz-card" id="w-out"></div>';
+  await fetchPic(W.cam, $("w-out"), false);
+}
+function wProbe() {
+  view.innerHTML = intro("Ein Auto so hinstellen, wie es später erkannt werden soll, dann das Bild prüfen. Am besten am Tag und noch einmal in der Nacht.") +
+    '<div class="kz-card"><div class="kz-row"><button class="kz-btn" id="w-test">Bild holen und erkennen</button></div><div id="w-verdict"></div><div id="w-out"></div></div>';
+  $("w-test").onclick = () => busy($("w-test"), async () => {
+    const run = W.run;
+    $("w-verdict").innerHTML = "";
+    const r = await fetchPic(W.cam, $("w-out"), true);
+    if (run !== W.run || !r.ok) return;
+    W.plates = r.plates;
+    const best = r.plates.slice().sort((a, b) => b.width - a.width)[0];
+    if (best) $("w-verdict").innerHTML = best.width < 60 ? `<div class="kz-alert"><b>Zu klein:</b> Das Kennzeichen ist nur ${best.width} Punkte breit, nötig sind 60, besser 80. Näher heranzoomen.</div>`
+      : !best.enough ? `<div class="kz-alert"><b>Zu unsicher gelesen</b> (${Math.round(best.conf * 100)} %). Auf Schärfe, Blickwinkel und Licht achten.</div>`
+      : best.width < 80 ? `<div class="kz-okbox"><b>Lesbar, aber knapp:</b> ${best.width} Punkte breit. Ab etwa 80 ist es zuverlässig.</div>`
+      : `<div class="kz-okbox"><b>Gut lesbar:</b> ${best.width} Punkte breit, ${Math.round(best.conf * 100)} % sicher.</div>`;
+  });
+}
+function wVehicles() {
+  vehiclesTab();
+  const norm = t => t.toUpperCase().replace(/[^A-Z0-9]/g, ""), have = D.config.vehicles.map(v => norm(v.plate));
+  const fresh = W.plates.filter(p => !p.vehicle && !have.includes(norm(p.text))), box = document.createElement("div");
+  box.className = "kz-card";
+  box.innerHTML = fresh.length ? `<h3>Eben gelesen</h3><p>Nur eigene Fahrzeuge übernehmen, dann Name eintragen und speichern.</p><div class="kz-row">${fresh.map((p, i) => `<button class="kz-btn ghost" data-plate="${i}"><code>${esc(p.text)}</code> übernehmen</button>`).join("")}</div>`
+    : "<p>Kennzeichen eintragen, Name dazu und in der Zeile speichern. Ein in der Probe gelesenes Kennzeichen lässt sich hier per Klick übernehmen.</p>";
+  view.prepend(box);
+  box.querySelectorAll("[data-plate]").forEach(b => { b.onclick = () => {
+    const row = view.querySelector('tr[data-id="0"]');
+    row.querySelector("[data-f=plate]").value = fresh[b.dataset.plate].text;
+    row.querySelector("[data-f=name]").focus(); dirty = true;
+  }; });
+}
+function wLoxone() {
+  loxoneTab();
+  const box = document.createElement("div");
+  box.className = "kz-card kz-hint";
+  box.innerHTML = "<b>Ein Weg reicht:</b> UDP ist am einfachsten (Häkchen setzen, Port prüfen, speichern, Vorlage UDP-Eingang laden). MQTT passt, wenn das MQTT-Gateway schon in Betrieb ist. Für den Auslöser die Vorlage Virtueller Ausgang laden.";
+  view.prepend(box);
+}
+function wFinish() {
+  const c = D.config, u = c.udp.enabled, m = c.mqtt.enabled;
+  view.innerHTML = `<div class="kz-card"><h3>Probeauslösung</h3>
+    <p>Startet die Erkennung genau so, wie es später der Bewegungsmelder tut, und meldet das Ergebnis ${u && m ? "per UDP und MQTT" : u ? "per UDP" : m ? "per MQTT" : "noch nirgends hin (UDP und MQTT sind aus)"}.</p>
+    ${c.enabled ? "" : '<div class="kz-alert">Das Plugin ist in den Einstellungen ausgeschaltet.</div>'}
+    ${c.vehicles.length ? "" : '<div class="kz-alert">Noch kein Fahrzeug eingetragen: Jedes Auto gilt als unbekannt.</div>'}
+    <div class="kz-row"><button class="kz-btn" id="w-run" ${c.enabled ? "" : "disabled"}>Jetzt auslösen</button></div><div id="w-res"></div></div>`;
+  $("w-run").onclick = () => busy($("w-run"), async () => {
+    const run = W.run, out = $("w-res"), cam = () => (((D.state || {}).cameras || {})[W.cam]) || {}, scan = () => cam().last_scan || {};
+    out.innerHTML = "<p>Erkennung läuft …</p>";
+    await load();
+    const before = scan().ts || 0;
+    if (!(await api("trigger", { id: W.cam })).ok) { out.innerHTML = ""; return; }
+    for (const end = Date.now() + (c.recognition.seconds + 60) * 1000; Date.now() < end;) {
+      await new Promise(f => setTimeout(f, 1500));
+      if (run !== W.run) return;
+      await load();
+      if (run !== W.run) return;
+      if ((scan().ts || 0) === before || (cam().values || {}).busy) continue;
+      const l = scan(), r = RESULT[l.result] || [l.result, "grey"], err = cam().error || (D.state || {}).worker_error;
+      out.innerHTML = err ? `<div class="kz-alert">${esc(err)}</div>`
+        : `<p><span class="kz-badge ${r[1]}">${esc(r[0])}</span> ${l.result === "erkannt" ? esc((cam().texts || {}).vehicle || "") : ""} <small>${esc(l.frames)} Bilder in ${esc(l.seconds)} s</small></p>
+          ${l.result === "erkannt" ? `<div class="kz-okbox">${(cam().values || {}).known ? `Fertig. In Loxone müsste jetzt <code>known</code> für ${esc(c.hold_seconds)} s auf 1 stehen.` : "Erkannt, aber nicht noch einmal gemeldet, weil das Fahrzeug eben erst gemeldet wurde."} Dasselbe Fahrzeug wird erst nach ${esc(c.repeat_minutes)} min wieder gemeldet.</div>` : "<p>Steht das Auto im markierten Bereich? Sonst zurück zu „Probe“.</p>"}`;
+      return;
+    }
+    out.innerHTML = '<div class="kz-alert">Kein Ergebnis. Läuft der Dienst? Das Protokoll steht unter „Einstellungen“.</div>';
+  });
+}
+
+// ------------------------------------------------------------------ main
+function render() { ({ overview, wizard, cameras: camerasTab, vehicles: vehiclesTab, loxone: loxoneTab, settings: settingsTab }[TAB] || overview)(); }
+async function load() {
+  const r = await api("get");
+  if (!r.ok) { if (!D) root.textContent = "Fehler beim Laden."; return; }
+  const first = !D, cfg = D && D.config;
+  D = r;
+  if (!first && TAB !== "overview") D.config = cfg;       // an open form keeps its data
+  statusBar();
+  if (first || TAB === "overview") render();
+  else if (TAB === "wizard" && W.step === 0) wInstall();          // shows the progress of the installation
+}
+load();
+setInterval(() => { if (!document.hidden) load(); }, 5000);

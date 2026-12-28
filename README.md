@@ -1,0 +1,34 @@
+# Kennzeichenerkennung – LoxBerry-Plugin
+
+Erkennt eigene Fahrzeuge am Kennzeichen aus dem Bild einer Kamera (z. B. INSTAR 2K+) und meldet sie per UDP und MQTT an den Loxone Miniserver. Alles läuft lokal.
+
+**Voraussetzungen:** LoxBerry 3+, 64 Bit, Python 3.10+, rund 400 MB Platz und 300 MB freier Arbeitsspeicher. AVX ist nicht nötig.
+
+## Installation und Updates
+ZIP aus dem [neuesten Release](https://github.com/alealdata/LoxBerry-Plugin-Kennzeichen/releases/latest) in der LoxBerry-Plugin-Verwaltung installieren. Ab 0.3.0 findet der LoxBerry neue Versionen selbst (Onlineupdate).
+
+## Einrichten
+Der Reiter **Assistent** führt durch alles: Kamera suchen, Testbild, Bereich, Probe, Fahrzeuge, Loxone, Probeauslösung.
+
+Die Kamerasuche (`bin/discover.py`) läuft nur auf Knopfdruck und nur im eigenen Netz (höchstens 254 Adressen): ONVIF WS-Discovery und eine Prüfung auf RTSP an Port 554. Sie meldet sich nirgends an. Bildadressen werden nur für Hersteller vorgeschlagen, die sie dokumentieren (INSTAR 2K+/4K, Hikvision, Dahua, Amcrest, Reolink, Axis); mit einem echten Gerät geprüft ist nur, dass eine INSTAR IN-9420 2K+ gefunden wird.
+
+## Ablauf
+1. Auslöser (Bewegungsmelder, Kameraalarm) ruft `/plugins/kennzeichen/trigger.php?key=…&camera=…` auf oder sendet `<präfix>/<kamera>/cmd/scan` = 1.
+2. Der Dienst liest einige Sekunden lang Bilder, sucht im markierten Bereich Kennzeichen und liest sie. Ist dort kein eigenes Fahrzeug (Kameraschwenk), sucht er die eigenen Fahrzeuge im ganzen Bild. Einblendungen am Bildrand (Kameraname, Uhr) zählen nicht.
+3. Zeigen genug Bilder dasselbe Kennzeichen, geht das Fahrzeug an Loxone.
+
+Die Erkennung (`bin/worker.py`) läuft als eigener Prozess mit niedriger Priorität in eigener Python-Umgebung. Hängt oder stürzt sie ab, wird nur sie neu gestartet, höchstens viermal in 30 Minuten.
+
+## Sicherheit und Datenschutz
+- Ein Kennzeichen lässt sich fälschen: Tor oder Garage nie allein damit öffnen.
+- Nur das eigene Grundstück erfassen. Bilder werden nicht aufgezeichnet (nur das letzte Vorschaubild und das Bild der letzten Erkennung bleiben bis zum Neustart im Arbeitsspeicher, gelesene fremde Kennzeichen darin unkenntlich), fremde Kennzeichen nur auf Wunsch.
+- Das Kamerapasswort steht in `config/plugins/kennzeichen/kennzeichen.json` (nur für den Benutzer loxberry lesbar).
+
+## Vorgemerkt: Schritt 2 – Objekterkennung
+Person, Auto, Paket, Tier. Vorgesehene Stelle: `ANALYZERS` in `bin/worker.py`. Offen: Modell mit vertretbarer Rechenzeit auf einem Celeron ohne AVX, Dauerbetrieb oder nur nach Auslösung, Anbindung eines Frigate auf einem anderen Rechner.
+
+## Verwendete Software
+[fast-alpr](https://github.com/ankandrew/fast-alpr) (MIT) mit ONNX Runtime und OpenCV. Bibliotheken und Modelle werden bei der Installation geladen; die Lizenz der Modelldateien ist beim Anbieter nicht eigens angegeben.
+
+## Entwicklung
+`python -m unittest tests/test_discover.py tests/test_kennzeichen.py` · `python tests/ui_server.py .` · `.\build.ps1`

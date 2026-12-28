@@ -1,0 +1,96 @@
+"""Serves the web UI with a fake ajax.php for a browser check: python tests/ui_server.py <plugin dir> [port] [picture] [--empty]
+--empty starts without cameras and vehicles (first setup); saving works in memory."""
+import json, os, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+EMPTY = "--empty" in sys.argv
+if EMPTY:
+    sys.argv.remove("--empty")
+WEB = os.path.join(sys.argv[1], "webfrontend", "htmlauth")
+PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8766
+PIC = sys.argv[3] if len(sys.argv) > 3 else ""
+CFG = {"enabled": True, "mqtt": {"enabled": True, "prefix": "kennzeichen"}, "udp": {"enabled": True, "ms": "1", "port": 7072}, "trigger_key": "abc123",
+       "recognition": {"seconds": 12, "interval": 1.0, "threads": 2, "min_hits": 2, "min_conf": 0.85, "tolerant": True}, "hold_seconds": 10, "repeat_minutes": 2,
+       "keep_unknown": False, "notify": {"enabled": True, "camera": True, "worker": True},
+       "cameras": [{"id": "einfahrt", "name": "Einfahrt", "url": "http://192.168.1.20/snap.cgi", "user": "x", "password": "********", "roi": None}],
+       "vehicles": [{"id": 1, "name": "Enyaq", "plate": "RI-123AB", "enabled": True}, {"id": 2, "name": "Combo", "plate": "RI-456CD", "enabled": True}]}
+
+SCAN = {"ts": 0}
+if EMPTY:
+    CFG.update(cameras=[], vehicles=[])
+CAMS = [{"ip": "192.168.1.20", "onvif": True, "rtsp": True, "vendor": "INSTAR", "model": "IN-9420-2K", "urls": [
+            {"label": "Einzelbild", "url": "http://192.168.1.20/snap.cgi?chn=11"}, {"label": "Videostrom", "url": "rtsp://192.168.1.20:554/livestream/11"}]},
+        {"ip": "192.168.1.31", "onvif": True, "rtsp": False, "vendor": "<img src=x onerror=alert(1)>", "model": "\"><b>x</b>", "urls": []},
+        {"ip": "192.168.1.32", "onvif": False, "rtsp": True, "vendor": "", "model": "", "urls": []}]
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, b, ctype="application/json"):
+        b = b.encode() if isinstance(b, str) else b
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        p = urlparse(self.path)
+        if p.path in ("/", "/index.html", "/index.php"):
+            tab = parse_qs(p.query).get("tab", ["overview"])[0]
+            return self.send("<!doctype html><meta charset=utf-8><body><link rel=stylesheet href=ui.css><div id=kz-app><div id=kz-status></div><div id=kz-root></div></div><div id=kz-toast></div>"
+                             "<script>window.onerror=function(m,s,l){document.title='JSERR '+m+' @'+l};const TAB=%s;const TRIGGER_BASE='http://lb/plugins/kennzeichen/trigger.php';"
+                             "const MINISERVERS={'1':{name:'MS Haus',ip:'192.168.1.5'}};const PLUGIN_VERSION='0.3.0';</script><script src=ui.js></script>" % json.dumps(tab), "text/html; charset=utf-8")
+        if p.path == "/ajax.php" and PIC:
+            return self.send(open(PIC, "rb").read(), "image/jpeg")
+        f = os.path.join(WEB, os.path.basename(p.path))
+        if os.path.isfile(f):
+            return self.send(open(f, "rb").read(), "text/css" if f.endswith(".css") else "application/javascript; charset=utf-8")
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        q = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        a, now, r = q.get("action"), int(time.time()), {"ok": True, "message": "ok"}
+        if a == "get":
+            r = {"ok": True, "config": CFG, "running": True, "stopped_by_user": False, "setup_running": False, "now": now,
+                 "state": {"ts": now, "installed": True, "worker_error": "", "mqtt": {"connected": True}, "udp": {}, "cameras": {"einfahrt": {
+                     "values": {"known": 1, "busy": 0}, "texts": {"vehicle": "Enyaq"}, "error": "", "picture_ts": 0 if EMPTY else 1798458000, "last_scan": {"ts": now - 8, "frames": 2, "seconds": 2.9, "ms": 410, "result": "erkannt"}}}},
+                 "events": [{"ts": now - 8, "camera": "einfahrt", "vehicle": "Enyaq", "conf": 99}, {"ts": now - 900, "camera": "einfahrt", "vehicle": "unbekannt", "conf": 93}]}
+            if EMPTY:
+                r["events"] = []
+                s = r["state"]["cameras"]["einfahrt"]
+                s["last_scan"] = dict(s["last_scan"], ts=SCAN["ts"]) if 0 < SCAN["ts"] <= now else {}
+        elif a == "discover":
+            time.sleep(1)
+            own = {urlparse(c["url"]).hostname: c["id"] for c in CFG["cameras"]}
+            r = {"ok": True, "network": "192.168.1.0/24", "seconds": 4.0, "cameras": [dict(c, known=own.get(c["ip"], "")) for c in CAMS]}
+        elif EMPTY and a == "trigger":
+            SCAN["ts"] = now + 3
+        elif EMPTY and a == "save_camera":
+            c = q["camera"]
+            CFG["cameras"] = [x for x in CFG["cameras"] if x["id"] != c["orig_id"]] + [{"id": c["id"], "name": c["name"], "url": c["url"], "user": c["user"], "password": "********", "roi": None}]
+            r = {"ok": True, "config": CFG}
+        elif EMPTY and a == "save_vehicle":
+            CFG["vehicles"].append(dict(q["vehicle"], id=len(CFG["vehicles"]) + 1))
+            r = {"ok": True, "config": CFG}
+        elif EMPTY and a == "picture" and "falsch" in CFG["cameras"][0]["user"]:
+            r = {"ok": False, "error": "Benutzer oder Passwort der Kamera falsch"}
+        elif a == "picture":
+            r = {"ok": True, "size": [2560, 1440], "ms": 1700, "plates": [{"text": "5AU5341", "vehicle": "", "conf": 1, "enough": True, "width": 91}] if q.get("recognize") else []}
+        elif a == "save_roi":
+            CFG["cameras"][0]["roi"] = q["roi"]
+            r = {"ok": True, "config": CFG}
+        elif a.startswith(("save", "delete")):
+            r = {"ok": True, "config": CFG}
+        elif a == "udp_ports":
+            r = {"ok": True, "known": [{"port": 7072, "side": "miniserver", "source": "Plugin x", "what": "udp_port"}], "suggest": 7073}
+        elif a == "log":
+            r = {"ok": True, "log": "2026-12-28 10:00:00 INFO    Dienst gestartet"}
+        self.send(json.dumps(r))
+
+
+ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

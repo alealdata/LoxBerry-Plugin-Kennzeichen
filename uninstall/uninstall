@@ -1,0 +1,10 @@
+#!/bin/bash
+# Runs as root before the plugin files are removed: stop the daemon
+if [ -z "$LBHOMEDIR" ]; then
+    [ -r /etc/environment ] && . /etc/environment
+fi
+BIN="$LBHOMEDIR/bin/plugins/kennzeichen/kennzeichen.sh"
+[ -f "$BIN" ] && LBHOMEDIR="$LBHOMEDIR" bash "$BIN" stop >/dev/null 2>&1
+rm -rf /dev/shm/kennzeichen
+rm -rf "${LBHOMEDIR:?}/data/plugins/kennzeichen.upgrade"
+exit 0

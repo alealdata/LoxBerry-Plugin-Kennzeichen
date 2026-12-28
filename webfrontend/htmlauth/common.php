@@ -1,0 +1,72 @@
+<?php
+// Shared helpers for the web frontend
+require_once "loxberry_system.php";
+
+define('KZ_CFG', LBPCONFIGDIR . '/kennzeichen.json');
+define('KZ_PY', LBPBINDIR . '/kennzeichen.py');
+define('KZ_RAM', (is_dir('/dev/shm') ? '/dev/shm/' . basename(LBPBINDIR) : LBPLOGDIR));
+define('KZ_SH', LBPBINDIR . '/kennzeichen.sh');
+
+function kz_json($path, $default = array()) {
+    for ($i = 0; $i < 5; $i++) {
+        $raw = @file_get_contents($path);
+        if ($raw === false) return $default;
+        $d = json_decode($raw, true);
+        if (is_array($d)) return $d;
+        usleep(100000);       // file is being replaced right now
+    }
+    return $default;
+}
+
+function kz_config() {
+    $cfg = kz_json(KZ_CFG, array());
+    $d = array(
+        'enabled' => true,
+        'mqtt' => array('enabled' => true, 'prefix' => 'kennzeichen'),
+        'udp' => array('enabled' => false, 'ms' => '1', 'port' => 7072),
+        'trigger_key' => '',
+        'recognition' => array('seconds' => 12, 'interval' => 1.0, 'threads' => 2, 'min_hits' => 2, 'min_conf' => 0.85, 'tolerant' => true, 'whole' => true),
+        'hold_seconds' => 10, 'repeat_minutes' => 2, 'keep_unknown' => false,
+        'notify' => array('enabled' => true, 'camera' => true, 'worker' => true),
+        'cameras' => array(), 'vehicles' => array(),
+    );
+    foreach ($d as $k => $v) {
+        if (!isset($cfg[$k])) $cfg[$k] = $v;
+        elseif (in_array($k, array('mqtt', 'udp', 'recognition', 'notify'), true)) $cfg[$k] = is_array($cfg[$k]) ? array_merge($v, $cfg[$k]) : $v;
+        elseif (is_array($v) && !is_array($cfg[$k])) $cfg[$k] = $v;
+    }
+    if ($cfg['trigger_key'] === '') {
+        $cfg['trigger_key'] = bin2hex(random_bytes(12));
+        kz_save_config($cfg);
+    }
+    return $cfg;
+}
+
+function kz_save_config($cfg) {
+    $json = json_encode($cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($json === false) return false;
+    $tmp = KZ_CFG . '.' . getmypid() . '.tmp';
+    if (file_put_contents($tmp, $json, LOCK_EX) === false) return false;
+    @chmod($tmp, 0600);                 // contains camera passwords
+    return rename($tmp, KZ_CFG);
+}
+
+function kz_cmd($action, $args = array(), $timeout = 40) {
+    setlocale(LC_CTYPE, 'C.UTF-8', 'de_DE.UTF-8', 'en_US.UTF-8');
+    $cmd = 'PYTHONUTF8=1 LBHOMEDIR=' . escapeshellarg(LBHOMEDIR) . ' timeout ' . (int)$timeout . ' python3 ' . escapeshellarg(KZ_PY) . ' ' . escapeshellarg($action);
+    foreach ($args as $k => $v) $cmd .= ' ' . escapeshellarg('--' . $k . '=' . (string)$v);
+    return $cmd;
+}
+
+function kz_cli($action, $args = array(), $timeout = 40) {
+    $out = shell_exec(kz_cmd($action, $args, $timeout) . ' 2>&1');
+    $lines = array_filter(explode("\n", trim((string)$out)));
+    $res = json_decode((string)end($lines), true);
+    return is_array($res) ? $res : array('ok' => false, 'error' => 'Ungültige Antwort: ' . substr((string)$out, 0, 500));
+}
+
+function kz_daemon($action) {
+    return trim((string)shell_exec('LBHOMEDIR=' . escapeshellarg(LBHOMEDIR) . ' bash ' . escapeshellarg(KZ_SH) . ' ' . escapeshellarg($action) . ' 2>&1'));
+}
+
+function h($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }

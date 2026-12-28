@@ -1,0 +1,271 @@
+import json, os, sys, tempfile, threading, time, unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+HERE = os.path.dirname(os.path.abspath(__file__))
+TMP = tempfile.mkdtemp()
+os.environ["LBHOMEDIR"] = TMP
+sys.path.insert(0, os.path.join(HERE, "..", "bin"))
+import plates, worker, kennzeichen as kz  # noqa: E402
+
+CARS = [{"id": 1, "name": "Enyaq", "plate": "RI-123AB", "enabled": True}, {"id": 2, "name": "Combo", "plate": "RI-O5S CD", "enabled": True},
+        {"id": 3, "name": "alt", "plate": "RI999XX", "enabled": False}]
+
+
+def r(text, conf=0.95, weakest=0.9):
+    return {"text": text, "conf": conf, "weakest": weakest}
+
+
+class Plates(unittest.TestCase):
+    def test_match(self):
+        self.assertEqual(plates.normalize("ri-123 ab"), "RI123AB")
+        self.assertEqual(plates.find_vehicle("RI123A8", CARS)["id"], 1)
+        self.assertIsNone(plates.find_vehicle("RI123A8", CARS, tolerant=False))
+        self.assertEqual(plates.find_vehicle("RI055CD", CARS)["id"], 2)
+        self.assertIsNone(plates.find_vehicle("RI999XX", CARS))
+        self.assertIsNone(plates.find_vehicle("RI124AB", CARS))      # another real plate must never match
+
+    def test_ambiguous(self):
+        two = [{"id": 1, "plate": "RI0AB1"}, {"id": 2, "plate": "RIOAB1"}]
+        self.assertEqual(plates.find_vehicle("RIOAB1", two)["id"], 2)
+        self.assertIsNone(plates.find_vehicle("RIQAB1", two))
+
+    def test_vote(self):
+        v = plates.Vote(CARS)
+        v.add([r("RI123AB"), r("RI123A8")])                          # twice in ONE picture counts once
+        self.assertEqual(v.confirmed_known(), {})
+        self.assertTrue(v.unsure())
+        v.add([r("RI123AB")])
+        self.assertIn(1, v.confirmed_known())
+        w = plates.Vote(CARS)
+        for _ in range(5):
+            w.add([r("RI123AB", 0.7), r("W12345X", 0.95, 0.3), r("X1")])
+        self.assertEqual((w.confirmed_known(), w.confirmed_unknown()), ({}, {}))
+
+
+class Geometry(unittest.TestCase):
+    def test_tiles_cover(self):
+        for w, h in ((2560, 1440), (640, 480), (1000, 900), (1111, 3000)):
+            t = worker.tiles(w, h)
+            for x in range(0, w, 37):
+                for y in range(0, h, 41):
+                    self.assertTrue(any(a <= x < a + c and b <= y < b + d for a, b, c, d in t))
+            self.assertTrue(all(a >= 0 and b >= 0 and a + c <= w and b + d <= h for a, b, c, d in t))
+
+    def test_roi(self):
+        self.assertEqual(worker.roi_pixels(None, 100, 80), (0, 0, 100, 80))
+        self.assertEqual(worker.roi_pixels({"x": .5, "y": .5, "w": .9, "h": .5}, 1000, 800), (500, 400, 500, 400))
+
+    def test_overlay(self):
+        for b in ((-3, -9, 308, 82), (3, -7, 307, 83), (3, 5, 304, 80), (1960, 10, 2540, 60), (700, 1395, 900, 1436)):       # camera name, clock
+            self.assertTrue(worker.is_overlay(b, 2560, 1440), b)
+        for b in ((2409, 438, 2510, 504), (1994, 324, 2093, 389), (1000, 80, 1100, 110)):
+            self.assertFalse(worker.is_overlay(b, 2560, 1440), b)
+
+    def test_whole_picture(self):
+        class Img:
+            shape = (1440, 2560, 3)
+
+        class A:
+            def __init__(self, area, whole): self.r, self.n = {True: area, False: whole}, []
+            def analyze(self, img, roi): self.n.append(roi); return self.r[bool(roi)]
+        box = lambda t, x: dict(r(t), box=[x, 500, x + 100, 540])  # noqa: E731
+        roi = {"x": .5, "y": .1, "w": .4, "h": .4}
+        q = lambda **k: dict({"camera": {"roi": roi}, "vehicles": CARS}, **k)  # noqa: E731
+        texts = lambda a, req: [p["text"] for p in worker.find_plates(a, Img, req)]  # noqa: E731
+        a = A([box("RI123AB", 1500)], [])
+        self.assertEqual((texts(a, q()), len(a.n)), (["RI123AB"], 1))                   # own car in the area: no second search
+        a = A([], [box("RI123AB", 100), box("W12345X", 900)])
+        self.assertEqual((texts(a, q()), len(a.n)), (["RI123AB"], 2))                   # turned camera; the foreign car outside does not count
+        self.assertEqual(texts(A([], [box("RI123AB", 100)]), q(whole=False)), [])
+        a = A([], [box("W12345X", 900)])
+        self.assertEqual((texts(a, q(camera={"roi": None})), len(a.n)), (["W12345X"], 1))
+
+    def test_mask(self):
+        t = worker.mask("rtsp://a:ge%2Fheim@1.2.3.4 ge/heim", {"password": "ge/heim"})
+        self.assertNotIn("heim", t)
+
+
+FAKE = r'''
+import json, sys, time, os
+mode = os.environ.get("FAKE", "ok")
+def a(**k): print(json.dumps(k), flush=True)
+for line in sys.stdin:
+    q = json.loads(line)
+    if q["cmd"] == "stop": continue
+    if mode == "crash": os._exit(3)
+    if mode == "hang": time.sleep(60)
+    if mode == "camera": a(type="done", ok=False, kind="camera", error="Kamera nicht erreichbar", rss=1); continue
+    for n in range(4): a(type="frame", n=n, ms=5, plates=[{"text": os.environ.get("FAKE_PLATE", "RI123AB"), "conf": .97, "weakest": .9}])
+    a(type="done", ok=True, rss=int(os.environ.get("FAKE_RSS", "1")))
+'''
+
+
+class Service(unittest.TestCase):
+    def setUp(self):
+        for d in (kz.CFGDIR, kz.DATADIR, kz.LOGDIR, kz.RAMDIR):
+            os.makedirs(d, exist_ok=True)
+        self.bin = tempfile.mkdtemp()
+        with open(os.path.join(self.bin, "worker.py"), "w") as f:
+            f.write(FAKE)
+        kz.BINDIR, kz.VENV_PY = self.bin, sys.executable
+        kz.write_json(kz.CFG_FILE, {"cameras": [{"id": "einfahrt", "url": "http://x/"}], "vehicles": CARS, "mqtt": {"enabled": False}, "udp": {"enabled": True, "port": 7072}})
+        self.sent = []
+        kz.udp.send = lambda host, port, p: (self.sent.extend(x.decode() for x in p), (True, ""))[1]
+        self.notes = []
+        kz.notify = lambda text, error=False: self.notes.append(text)
+        for k in ("FAKE", "FAKE_PLATE", "FAKE_RSS"):
+            os.environ.pop(k, None)
+        if os.path.exists(kz.EVENTS_FILE):
+            os.remove(kz.EVENTS_FILE)
+        self.d = kz.Daemon()
+        self.d.apply_config()
+        self.c = self.d.cams["einfahrt"]
+
+    def tearDown(self):
+        self.d.worker.stop()
+
+    def test_known(self):
+        self.d.scan("einfahrt")
+        self.assertEqual((self.c.vals["known"], self.c.vals["vehicle_id"], self.c.vals["vehicle_1"], self.c.vals["busy"]), (1, 1, 1, 0))
+        self.assertIn("einfahrt vehicle_1=1", self.sent)
+        self.d.scan("einfahrt")
+        self.assertEqual(self.c.vals["counter"], 1)                    # parked car: not again
+        self.c.hold_until = 1
+        self.d.release(self.c)
+        self.d.publish(self.c)
+        self.assertEqual(self.sent.count("einfahrt known=0"), 2)
+        self.assertEqual(self.c.vals["vehicle_1"], 0)
+
+    def test_unknown_is_private(self):
+        os.environ["FAKE_PLATE"] = "W12345X"
+        self.d.scan("einfahrt")
+        self.assertEqual((self.c.vals["unknown"], self.c.vals["vehicle_id"]), (1, -1))
+        for p in (kz.EVENTS_FILE, kz.LOG_FILE):
+            self.assertNotIn("W12345X", open(p, encoding="utf-8").read())
+
+    def test_camera_error(self):
+        os.environ["FAKE"] = "camera"
+        for _ in range(4):
+            self.d.scan("einfahrt")
+        self.assertEqual((self.c.vals["camera_ok"], len(self.notes)), (0, 1))
+
+    def test_crash_limit(self):
+        os.environ["FAKE"] = "crash"
+        for _ in range(8):
+            self.d.scan("einfahrt")
+        self.assertEqual(len(self.d.worker.starts), kz.START_LIMIT)
+        self.assertIn("nächster Versuch", self.d.worker_error)
+        self.assertEqual(self.c.vals["busy"], 0)
+
+    def test_hang(self):
+        os.environ["FAKE"] = "hang"
+        with self.assertRaises(kz.WorkerError):
+            self.d.worker.call({"cmd": "scan"}, 1)
+        self.assertFalse(self.d.worker.alive())
+
+    def test_memory_limit(self):
+        os.environ["FAKE_RSS"] = "2000"
+        self.d.scan("einfahrt")
+        self.assertFalse(self.d.worker.alive())
+        self.assertEqual(self.c.vals["known"], 1)
+
+    def test_queue(self):
+        os.makedirs(kz.QUEUE_DIR, exist_ok=True)
+        for n in ("scan.einfahrt", "scan.fremd", "scan.x;y"):
+            open(os.path.join(kz.QUEUE_DIR, n), "w").close()
+        self.d.read_queue()
+        self.assertEqual((self.d.jobs.qsize(), os.listdir(kz.QUEUE_DIR)), (1, []))
+
+    def test_templates(self):
+        import xml.dom.minidom as x
+        for k in ("udp", "mqtt", "out"):
+            t = kz.template(self.d.cfg, k, "http://lb")
+            x.parseString(t.encode())
+            self.assertIn({"udp": "einfahrt vehicle_1=\\v", "mqtt": "MQTT:\\ikennzeichen/einfahrt/known=\\i\\v", "out": "camera=einfahrt"}[k], t)
+
+
+class BasicLogin(unittest.TestCase):
+    """the INSTAR 2K+ asks for Basic (realm "ipc") on snap.cgi"""
+
+    def test_basic(self):
+        import base64, urllib.error
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+
+            def do_GET(self):
+                good = self.headers.get("Authorization") == "Basic " + base64.b64encode("gast:p:ä$ %&/1".encode()).decode()
+                self.send_response(200 if good else 401)
+                if not good:
+                    self.send_header("WWW-Authenticate", 'Basic realm="ipc"')
+                self.send_header("Content-Length", "2" if good else "0")
+                self.end_headers()
+                if good:
+                    self.wfile.write(b"ok")
+        s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        try:
+            for path in ("snap.cgi", "snap.cgi?chn=11"):
+                cam = {"url": "http://127.0.0.1:%d/%s" % (s.server_port, path), "user": "gast", "password": "p:ä$ %&/1"}
+                for _ in range(3):
+                    with worker.HttpCamera(cam).opener.open(cam["url"], timeout=5) as r:
+                        self.assertEqual(r.read(), b"ok")
+                with self.assertRaises(urllib.error.HTTPError):
+                    worker.HttpCamera(dict(cam, password="falsch")).opener.open(cam["url"], timeout=5)
+        finally:
+            s.shutdown()
+            s.server_close()
+
+
+IMG = os.environ.get("KZ_TEST_IMAGE")          # photo with plate 5AU5341, needs the recognition libraries (KZ_REAL_PY)
+
+
+@unittest.skipUnless(IMG and os.environ.get("KZ_REAL_PY"), "KZ_TEST_IMAGE/KZ_REAL_PY nicht gesetzt")
+class Real(unittest.TestCase):
+    """real recognition over a camera with Digest login"""
+
+    def test_scan(self):
+        data = open(IMG, "rb").read()
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+
+            def do_GET(self):
+                import hashlib, re
+                h = lambda s: hashlib.md5(s.encode()).hexdigest()  # noqa: E731
+                f = dict(re.findall(r'(\w+)="?([^",]+)"?', self.headers.get("Authorization") or ""))
+                good = f and f.get("response") == h(":".join((h("kz:cam:pw/1"), f["nonce"], f.get("nc", ""), f.get("cnonce", ""), "auth", h("GET:" + self.path))))
+                self.send_response(200 if good else 401)
+                if not good:
+                    self.send_header("WWW-Authenticate", 'Digest realm="cam", nonce="abc", qop="auth"')
+                self.send_header("Content-Length", str(len(data) if good else 0))
+                self.end_headers()
+                if good:
+                    self.wfile.write(data)
+        s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        kz.BINDIR, kz.VENV_PY = os.path.join(HERE, "..", "bin"), os.environ["KZ_REAL_PY"]
+        kz.MODEL_HOME = os.environ.get("KZ_MODELS") or os.path.expanduser("~")
+        os.makedirs(kz.DATADIR, exist_ok=True)
+        w = kz.Worker()
+        cam = {"url": "http://127.0.0.1:%d/snap.cgi" % s.server_port, "user": "kz", "password": "pw/1"}
+        frames = []
+        try:
+            res = w.call({"cmd": "scan", "camera": cam, "seconds": 20, "interval": 0.3}, 60, lambda f: frames.append(f) or len(frames) >= 2)
+            self.assertTrue(res["ok"], res)
+            print("\nBild %s: %s, %s ms, Kamera %s ms, %s MB" % (frames[1]["size"], frames[1]["plates"], frames[1]["ms"], frames[1]["camera_ms"], res["rss"]))
+            self.assertEqual([p["text"] for p in frames[1]["plates"]], ["5AU5341"])
+            if os.path.exists("/proc/self/statm"):
+                self.assertGreater(res["rss"], 100)
+            self.assertLessEqual(len(frames), 3)                      # "stop" ends the scan early
+            out = os.path.join(TMP, "p.jpg")
+            self.assertTrue(w.call({"cmd": "picture", "camera": cam, "recognize": True, "out": out}, 60)["ok"])
+            self.assertGreater(os.path.getsize(out), 5000)
+            bad = w.call({"cmd": "scan", "camera": dict(cam, password="falsch99"), "seconds": 5}, 60)
+            self.assertEqual((bad["ok"], bad["error"]), (False, "Benutzer oder Passwort der Kamera falsch"))
+        finally:
+            w.stop()
+            s.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()
