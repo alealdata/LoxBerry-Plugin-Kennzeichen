@@ -14,7 +14,7 @@ mkdir -p "$DATA" "$LBHOME/log/plugins/$PFOLDER"
 chmod 600 "$LBHOME/config/plugins/$PFOLDER/kennzeichen.json" 2>/dev/null
 
 # upgrade: take over the recognition (about 350 MB) and the events instead of loading everything again
-for x in venv models events.json; do
+for x in venv models events.json journal.json presence.json; do
     [ -e "$KEEP/$x" ] && [ ! -e "$DATA/$x" ] && mv "$KEEP/$x" "$DATA/$x"
 done
 

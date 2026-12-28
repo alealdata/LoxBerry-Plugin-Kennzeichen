@@ -4,7 +4,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp()
 os.environ["LBHOMEDIR"] = TMP
 sys.path.insert(0, os.path.join(HERE, "..", "bin"))
-import plates, worker, kennzeichen as kz  # noqa: E402
+import plates, presence, worker, kennzeichen as kz  # noqa: E402
 
 CARS = [{"id": 1, "name": "Enyaq", "plate": "RI-123AB", "enabled": True}, {"id": 2, "name": "Combo", "plate": "RI-O5S CD", "enabled": True},
         {"id": 3, "name": "alt", "plate": "RI999XX", "enabled": False}]
@@ -214,6 +214,104 @@ class BasicLogin(unittest.TestCase):
         finally:
             s.shutdown()
             s.server_close()
+
+
+GARAGE = {"x": .7, "y": 0, "w": .3, "h": .4}
+IN, IN2, OUT, EDGE = (.8, .2), (.9, .3), (.4, .6), (.02, .9)
+
+
+def track(*pos, visible=True):
+    t = presence.Track(pos[0], .04)
+    for p in pos[1:]:
+        t.add(p, .04)
+    t.visible = visible
+    return t
+
+
+class Presence(unittest.TestCase):
+    def go(self, present, t, zone=GARAGE, pos=IN, view=True, missing=0):
+        e, new = presence.decide({"present": present, "pos": list(pos), "missing": missing}, t, zone, view)
+        return e, new["present"]
+
+    def test_arrive(self):
+        self.assertEqual(self.go(0, track(EDGE, OUT, IN)), ("arrived", 1))
+        self.assertEqual(self.go(0, track(EDGE, IN, visible=False)), ("arrived", 1))            # the door closes behind it
+        self.assertEqual(self.go(0, track(OUT)), ("arrived", 1))                                 # came unseen, stands there
+        self.assertEqual(self.go(None, track(IN)), ("", 1))                                      # first recognition: no arrival
+        self.assertEqual(self.go(1, track(EDGE, IN)), ("arrived", 1))                            # departure was missed
+
+    def test_leave(self):
+        self.assertEqual(self.go(1, track(IN, OUT, EDGE, visible=False)), ("left", 0))
+        self.assertEqual(self.go(0, track(IN, EDGE, visible=False)), ("left", 0))                # arrival was missed
+        self.assertEqual(self.go(1, track(IN, OUT, visible=False), zone=None), ("left", 0))
+
+    def test_no_change(self):
+        self.assertEqual(self.go(1, track(IN)), ("", 1))
+        self.assertEqual(self.go(1, track(IN, IN2)), ("", 1))                                    # shunting inside
+        self.assertEqual(self.go(1, track(IN, visible=False)), ("", 1))                          # door closed
+        self.assertEqual(self.go(1, None), ("", 1))                                              # behind the door
+        self.assertEqual(self.go(0, track(EDGE, OUT, visible=False)), ("", 0))                   # only drove past
+        self.assertEqual(self.go(0, None), ("", 0))
+
+    def test_vanished(self):
+        self.assertEqual(self.go(1, None, pos=OUT), ("", 1))                                     # once proves nothing
+        self.assertEqual(self.go(1, None, pos=OUT, missing=1), ("left", 0))
+        self.assertEqual(self.go(1, None, pos=OUT, missing=1, view=False), ("", 1))              # camera turned
+        self.assertEqual(self.go(1, track(OUT, visible=False), pos=OUT), ("", 1))                # somebody stands in front of it
+
+    def test_view(self):
+        import random
+        rnd = random.Random(1)
+        a, b = [rnd.randrange(200) for _ in range(576)], [rnd.randrange(200) for _ in range(576)]
+        self.assertTrue(presence.same_view(a, [x // 2 + 20 for x in a]))
+        self.assertFalse(presence.same_view(a, b) or presence.same_view(a, []) or presence.same_view([5] * 576, [5] * 576))
+
+
+class Journal(unittest.TestCase):
+    """a day of the Enyaq through the whole service"""
+
+    def test_day(self):
+        for d in (kz.CFGDIR, kz.DATADIR, kz.LOGDIR, kz.RAMDIR):
+            os.makedirs(d, exist_ok=True)
+        for p in (kz.JOURNAL_FILE, kz.PRESENCE_FILE):
+            if os.path.exists(p):
+                os.remove(p)
+        kz.write_json(kz.CFG_FILE, {"cameras": [{"id": "einfahrt", "url": "http://x/", "zone": GARAGE}], "vehicles": CARS, "mqtt": {"enabled": False}})
+        d = kz.Daemon()
+        d.apply_config()
+        c, asked, view = d.cams["einfahrt"], [], list(range(576))
+
+        def drive(*way, end=True, source="HTTP"):
+            def call(req, timeout, on_frame):
+                asked.append(req)
+                f = lambda p, final: {"plates": [{"text": "RI123AB", "conf": .97, "weakest": .9, "box": [int(p[0] * 2560) - 50, int(p[1] * 1440) - 15, int(p[0] * 2560) + 50, int(p[1] * 1440) + 15]}] if p else [],  # noqa: E731
+                                      "size": [2560, 1440], "ms": 1, "final": final, "view": view}
+                for p in way:
+                    on_frame(f(p, False)); on_frame(f(p, False))
+                for _ in range(2):
+                    on_frame(f(way[-1] if end and way else None, True))
+                return {"ok": True}
+            d.worker.call = call
+            d.scan("einfahrt", source)
+            return c.vals["present_1"], c.vals["arrived_1"], c.vals["left_1"], c.vals["counter"]
+        self.assertEqual(drive(IN), (1, 0, 0, 1))
+        self.assertEqual(drive(IN), (1, 0, 0, 1))                          # stands there: no message
+        c.last_seen = {}
+        self.assertEqual(drive(IN, OUT, EDGE, end=False), (0, 0, 1, 2))
+        self.assertEqual(c.texts["last_event"], "Enyaq weggefahren")
+        c.hold_until = 1
+        d.release(c)
+        self.assertEqual((c.vals["left_1"], c.vals["present_1"]), (0, 0))
+        c.last_seen = {}
+        self.assertEqual(drive(EDGE, OUT, IN, end=False), (1, 1, 0, 3))
+        self.assertEqual(len(c.recheck), 3)
+        self.assertEqual(drive(source="Nachkontrolle")[0], 1)              # behind the door
+        self.assertEqual(asked[-1]["expect"], [1])
+        j = kz.read_json(kz.JOURNAL_FILE)
+        self.assertEqual([(e["event"], e["vehicle"], "seconds" in e) for e in j], [("arrived", "Enyaq", True), ("left", "Enyaq", True)])
+        e = kz.Daemon()                                                     # after a restart
+        e.apply_config()
+        self.assertEqual(e.cams["einfahrt"].vals["present_1"], 1)
 
 
 IMG = os.environ.get("KZ_TEST_IMAGE")          # photo with plate 5AU5341, needs the recognition libraries (KZ_REAL_PY)

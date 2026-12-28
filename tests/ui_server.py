@@ -43,7 +43,7 @@ class H(BaseHTTPRequestHandler):
             tab = parse_qs(p.query).get("tab", ["overview"])[0]
             return self.send("<!doctype html><meta charset=utf-8><body><link rel=stylesheet href=ui.css><div id=kz-app><div id=kz-status></div><div id=kz-root></div></div><div id=kz-toast></div>"
                              "<script>window.onerror=function(m,s,l){document.title='JSERR '+m+' @'+l};const TAB=%s;const TRIGGER_BASE='http://lb/plugins/kennzeichen/trigger.php';"
-                             "const MINISERVERS={'1':{name:'MS Haus',ip:'192.168.1.5'}};const PLUGIN_VERSION='0.3.0';</script><script src=ui.js></script>" % json.dumps(tab), "text/html; charset=utf-8")
+                             "const MINISERVERS={'1':{name:'MS Haus',ip:'192.168.1.5'}};const PLUGIN_VERSION='0.4.0';</script><script src=ui.js></script>" % json.dumps(tab), "text/html; charset=utf-8")
         if p.path == "/ajax.php" and PIC:
             return self.send(open(PIC, "rb").read(), "image/jpeg")
         f = os.path.join(WEB, os.path.basename(p.path))
@@ -58,7 +58,7 @@ class H(BaseHTTPRequestHandler):
         if a == "get":
             r = {"ok": True, "config": CFG, "running": True, "stopped_by_user": False, "setup_running": False, "now": now,
                  "state": {"ts": now, "installed": True, "worker_error": "", "mqtt": {"connected": True}, "udp": {}, "cameras": {"einfahrt": {
-                     "values": {"known": 1, "busy": 0}, "texts": {"vehicle": "Enyaq"}, "error": "", "picture_ts": 0 if EMPTY else 1798458000, "last_scan": {"ts": now - 8, "frames": 2, "seconds": 2.9, "ms": 410, "result": "erkannt"}}}},
+                     "values": {"known": 1, "busy": 0}, "texts": {"vehicle": "Enyaq"}, "error": "", "presence": {"1": {"present": 1, "since": now - 700}, "2": {"present": 0, "since": now - 90000}}, "picture_ts": 0 if EMPTY else 1798458000, "last_scan": {"ts": now - 8, "frames": 2, "seconds": 2.9, "ms": 410, "result": "erkannt"}}}},
                  "events": [{"ts": now - 8, "camera": "einfahrt", "vehicle": "Enyaq", "conf": 99}, {"ts": now - 900, "camera": "einfahrt", "vehicle": "unbekannt", "conf": 93}]}
             if EMPTY:
                 r["events"] = []
@@ -82,10 +82,13 @@ class H(BaseHTTPRequestHandler):
         elif a == "picture":
             r = {"ok": True, "size": [2560, 1440], "ms": 1700, "plates": [{"text": "5AU5341", "vehicle": "", "conf": 1, "enough": True, "width": 91}] if q.get("recognize") else []}
         elif a == "save_roi":
-            CFG["cameras"][0]["roi"] = q["roi"]
+            CFG["cameras"][0]["zone" if q.get("what") == "zone" else "roi"] = q["roi"]
             r = {"ok": True, "config": CFG}
         elif a.startswith(("save", "delete")):
             r = {"ok": True, "config": CFG}
+        elif a == "journal":
+            r = {"ok": True, "journal": [{"ts": now - 700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "arrived", "seconds": 30000}, {"ts": now - 30700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "left", "seconds": 200000},
+                                       {"ts": now - 90000, "camera": "einfahrt", "id": 2, "vehicle": "<b>Combo</b>", "event": "left"}]}
         elif a == "udp_ports":
             r = {"ok": True, "known": [{"port": 7072, "side": "miniserver", "source": "Plugin x", "what": "udp_port"}], "suggest": 7073}
         elif a == "log":

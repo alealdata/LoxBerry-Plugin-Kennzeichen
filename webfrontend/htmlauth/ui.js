@@ -57,6 +57,7 @@ function statusBar() {
 
 // ------------------------------------------------------------------ overview
 const RESULT = { erkannt: ["bekanntes Fahrzeug", "ok"], unbekannt: ["unbekanntes Fahrzeug", "warn"], unsicher: ["Kennzeichen nicht sicher lesbar", "warn"], nichts: ["kein Kennzeichen gesehen", "grey"] };
+const since = ts => { const d = new Date(ts * 1000), same = new Date(D.now * 1000).toDateString() === d.toDateString(); return d.toLocaleString("de-AT", same ? { hour: "2-digit", minute: "2-digit" } : { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }); };
 // the picture elements stay the same between two refreshes, so nothing flickers or loads again
 const PICS = {};
 function lastPicture(cam, s, box) {
@@ -92,6 +93,8 @@ function overview() {
     return `<div class="kz-card"><div class="kz-ups-head"><h3>${esc(cam.name)}</h3><span class="kz-badge ${now[1]}">${esc(now[0])}</span></div>
       ${s.error ? `<div class="kz-alert">${esc(s.error)}</div>` : ""}
       <p>Letzte Erkennung ${ago(l.ts)}: <span class="kz-badge ${r[1]}">${esc(r[0])}</span>${l.frames ? ` <small>${l.frames} Bilder, ${l.seconds} s, ${l.ms} ms Rechenzeit je Bild</small>` : ""}</p>
+      <p>${c.vehicles.filter(x => x.enabled).map(x => { const p = (s.presence || {})[x.id] || {}, on = p.present === 1;
+        return `<span class="kz-badge ${on ? "ok" : "grey"}">${esc(x.name)}: ${on ? "da" : p.present === 0 ? "weg" : "noch nicht gesehen"}${p.since && p.present !== null ? ` seit ${since(p.since)}` : ""}</span>`; }).join(" ")}</p>
       <button class="kz-btn" data-scan="${esc(cam.id)}" ${v.busy ? "disabled" : ""}>Jetzt erkennen</button><div data-last="${esc(cam.id)}"></div></div>`;
   }).join("") + `<div class="kz-card"><h3>Verlauf</h3>${D.events.length ? `<table class="kz-table"><tr><th>Zeit</th><th>Kamera</th><th>Fahrzeug</th><th>Sicherheit</th></tr>
     ${D.events.map(e => `<tr><td>${new Date(e.ts * 1000).toLocaleString("de-AT")}</td><td>${esc(e.camera)}</td><td>${esc(e.vehicle)}${e.plate ? ` <code>${esc(e.plate)}</code>` : ""}</td><td>${e.conf} %</td></tr>`).join("")}</table>` : "<p>Noch nichts erkannt.</p>"}</div>`;
@@ -175,20 +178,24 @@ function showPic(id, r, out, recognize) {
   if (recognize) res = r.plates.length ? `<table class="kz-table"><tr><th>Gelesen</th><th>Fahrzeug</th><th>Sicherheit</th><th>Breite im Bild</th></tr>${r.plates.map(p =>
     `<tr><td><code>${esc(p.text)}</code></td><td>${p.vehicle ? `<span class="kz-badge ok">${esc(p.vehicle)}</span>` : "unbekannt"}</td><td>${Math.round(p.conf * 100)} %${p.enough ? "" : " – zu unsicher, wird nicht gezählt"}</td><td>${p.width} Punkte${p.width < 60 ? " – zu klein, näher heranzoomen" : ""}</td></tr>`).join("")}</table>`
     : `<div class="kz-alert">Kein Kennzeichen gefunden. Steht ein Auto im markierten Bereich und ist das Kennzeichen groß genug?</div>`;
-  const roi = (D.config.cameras.find(c => c.id === id) || {}).roi;
-  out.innerHTML = `${res}<p>${r.size[0]} × ${r.size[1]} Punkte${r.ms ? `, ${r.ms} ms Rechenzeit` : ""}. <b>Bereich festlegen:</b> mit der Maus ein Rechteck über die Stelle ziehen, an der Kennzeichen zu sehen sind. Je kleiner, desto schneller. Fremder Grund und die Straße gehören nicht hinein. Steht dort kein eigenes Fahrzeug, etwa nach einem Kameraschwenk, sucht das Plugin deine Fahrzeuge im ganzen Bild. Name und Uhrzeit, die die Kamera am Rand einblendet, werden übergangen.</p>
-    <div class="kz-pic draw"><div class="kz-clip" style="position:relative"><img src="${picUrl(id)}" alt="Kamerabild" draggable="false"><div class="kz-roi" hidden></div></div></div>
-    <div class="kz-row"><button class="kz-btn small ghost" data-full>Ganzes Bild verwenden</button></div>`;
-  const pic = out.querySelector(".kz-pic"), rect = out.querySelector(".kz-roi");
-  const draw = q => { rect.hidden = !q; if (q) Object.assign(rect.style, { left: q.x * 100 + "%", top: q.y * 100 + "%", width: q.w * 100 + "%", height: q.h * 100 + "%" }); };
-  const store = async q => { const a = await api("save_roi", { id, roi: q }); if (a.ok) { D.config = a.config; toast(q ? "Bereich gespeichert" : "Ganzes Bild wird verwendet"); draw(q); } };
-  draw(roi);
+  const cam = () => D.config.cameras.find(c => c.id === id) || {};
+  let what = "roi";                                      // which of the two areas is being drawn
+  out.innerHTML = `${res}<p>${r.size[0]} × ${r.size[1]} Punkte${r.ms ? `, ${r.ms} ms Rechenzeit` : ""}. <b>Bereiche festlegen:</b> auswählen und mit der Maus ein Rechteck ziehen.</p>
+    <div class="kz-row"><button class="kz-btn small" data-what="roi">Suchbereich</button><button class="kz-btn small ghost" data-what="zone">Garage</button><button class="kz-btn small ghost" data-full>Suchbereich: ganzes Bild</button><button class="kz-btn small ghost" data-nozone>Garage löschen</button></div>
+    <p><b>Garage</b> (blau): Stelle, an der ein Auto hinter einem Tor oder im Dunkeln verschwinden kann, samt der Einfahrt davor. Verschwindet ein Kennzeichen dort, gilt das Fahrzeug weiter als da.<br><b>Suchbereich</b> (grün): Stelle, an der Kennzeichen zu sehen sind. Je kleiner, desto schneller. Fremder Grund und die Straße gehören nicht hinein. Steht dort kein eigenes Fahrzeug, etwa nach einem Kameraschwenk, sucht das Plugin deine Fahrzeuge im ganzen Bild. Name und Uhrzeit, die die Kamera am Rand einblendet, werden übergangen.</p>
+    <div class="kz-pic draw"><div class="kz-clip" style="position:relative"><img src="${picUrl(id)}" alt="Kamerabild" draggable="false"><div class="kz-roi" hidden></div><div class="kz-zone" hidden></div></div></div>`;
+  const pic = out.querySelector(".kz-pic"), roiEl = out.querySelector(".kz-roi");
+  const zoneEl = out.querySelector(".kz-zone"), draw = (q, w) => { const rect = (w || what) === "zone" ? zoneEl : roiEl; rect.hidden = !q; if (q) Object.assign(rect.style, { left: q.x * 100 + "%", top: q.y * 100 + "%", width: q.w * 100 + "%", height: q.h * 100 + "%" }); };
+  const store = async (q, w) => { const k = w || what, a = await api("save_roi", { id, roi: q, what: k }); if (a.ok) { D.config = a.config; toast(k === "zone" ? (q ? "Garage gespeichert" : "Garage gelöscht") : q ? "Suchbereich gespeichert" : "Ganzes Bild wird verwendet"); draw(q, k); } };
+  draw(cam().roi, "roi"); draw(cam().zone, "zone");
+  out.querySelectorAll("[data-what]").forEach(b => { b.onclick = () => { what = b.dataset.what; out.querySelectorAll("[data-what]").forEach(x => x.classList.toggle("ghost", x !== b)); }; });
+  out.querySelector("[data-nozone]").onclick = () => store(null, "zone");
   let start = null, cur = null;
   const pos = e => { const b = pic.getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)), Math.min(1, Math.max(0, (e.clientY - b.top) / b.height))]; };
   pic.onpointerdown = e => { start = pos(e); cur = null; pic.setPointerCapture(e.pointerId); };
   pic.onpointermove = e => { if (!start) return; const p = pos(e); cur = { x: Math.min(p[0], start[0]), y: Math.min(p[1], start[1]), w: Math.abs(p[0] - start[0]), h: Math.abs(p[1] - start[1]) }; draw(cur); };
-  pic.onpointerup = () => { start = null; if (cur && cur.w > 0.02 && cur.h > 0.02) store(cur); else draw((D.config.cameras.find(c => c.id === id) || {}).roi); };
-  out.querySelector("[data-full]").onclick = () => store(null);
+  pic.onpointerup = () => { start = null; if (cur && cur.w > 0.02 && cur.h > 0.02) store(cur); else draw(cam()[what]); };
+  out.querySelector("[data-full]").onclick = () => store(null, "roi");
 }
 
 // ------------------------------------------------------------------ vehicles
@@ -211,12 +218,31 @@ function vehiclesTab() {
   });
 }
 
+// ------------------------------------------------------------------ journal
+function duration(s) { const m = Math.round(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24); return d ? `${d} T ${h % 24} h` : h ? `${h} h ${m % 60} min` : `${m} min`; }
+async function journalTab(name) {
+  const r = await api("journal");
+  if (!r.ok) return;
+  const names = [...new Set(r.journal.map(e => e.vehicle))].sort(), list = r.journal.filter(e => !name || e.vehicle === name);
+  view.innerHTML = `<div class="kz-card"><h3>Kommen und Gehen</h3>
+    <div class="kz-row"><label>Fahrzeug <select id="j-name"><option value="">alle</option>${names.map(n => `<option ${n === name ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
+    <a class="kz-btn small ghost" href="ajax.php?action=journal_csv">Als CSV herunterladen</a><button class="kz-btn small ghost" id="j-load">Aktualisieren</button><button class="kz-btn small danger kz-wend" id="j-clear" ${r.journal.length ? "" : "disabled"}>Protokoll löschen</button></div>
+    ${list.length ? `<table class="kz-table"><tr><th>Zeit</th><th>Fahrzeug</th><th>Ereignis</th><th>Dauer</th><th>Kamera</th></tr>${list.map(e => `<tr><td>${new Date(e.ts * 1000).toLocaleString("de-AT")}</td><td>${esc(e.vehicle)}</td>
+      <td><span class="kz-badge ${e.event === "arrived" ? "ok" : "warn"}">${e.event === "arrived" ? "eingetroffen" : "weggefahren"}</span></td><td>${e.seconds ? `${e.event === "arrived" ? "war weg" : "war da"}: ${duration(e.seconds)}` : ""}</td><td>${esc(e.camera)}</td></tr>`).join("")}</table>` : "<p>Noch kein Eintrag.</p>"}
+    <p><small>Nur eigene, eingetragene Fahrzeuge. Die letzten 5000 Einträge bleiben gespeichert, hier stehen die neuesten 1000.</small></p></div>
+    <div class="kz-card kz-hint"><b>So wird entschieden:</b> Bei jeder Auslösung verfolgt das Plugin, wo ein Kennzeichen zuerst und zuletzt zu sehen ist. Taucht es auf und bleibt, ist das Fahrzeug eingetroffen. Bewegt es sich und verschwindet, ist es weggefahren.
+      Verschwindet es im Garagenbereich, gilt es weiter als da, denn dort kann das Tor es verdecken. Den Garagenbereich legst du bei der <a href="index.php?tab=cameras">Kamera</a> fest. Steht ein Fahrzeug bei der ersten Erkennung schon da, gibt es dafür keinen Eintrag.</div>`;
+  $("j-name").onchange = e => journalTab(e.target.value);
+  $("j-load").onclick = () => journalTab(name);
+  $("j-clear").onclick = async () => { if (!confirm(`Alle ${r.journal.length} angezeigten und älteren Einträge endgültig löschen?`)) return; if ((await api("journal_clear")).ok) { toast("Gelöscht"); journalTab(); } };
+}
+
 // ------------------------------------------------------------------ loxone
 const VALS = [["known", "Bekanntes Fahrzeug erkannt", "0/1"], ["unknown", "Unbekanntes Fahrzeug erkannt", "0/1"], ["vehicle_id", "Nummer des Fahrzeugs", "0 keines, -1 unbekannt"],
   ["busy", "Erkennung läuft", "0/1"], ["confidence", "Sicherheit der letzten Erkennung", "%"], ["counter", "Zähler, steigt bei jeder Erkennung", "0–999"], ["camera_ok", "Kamera liefert Bilder", "0/1"]];
 function loxoneTab() {
   const c = D.config, p = c.mqtt.prefix, id0 = (c.cameras[0] || { id: "einfahrt" }).id;
-  const vals = VALS.concat(c.vehicles.map(v => ["vehicle_" + v.id, v.name + " erkannt", "0/1"]));
+  const vals = VALS.concat(c.vehicles.map(v => ["vehicle_" + v.id, v.name + " erkannt", "0/1"]).concat(c.vehicles.flatMap(v => [["arrived_" + v.id, v.name + " eingetroffen", "Impuls 0/1"], ["left_" + v.id, v.name + " weggefahren", "Impuls 0/1"], ["present_" + v.id, v.name + " anwesend", "0/1, bleibt stehen"]])));
   const url = `${TRIGGER_BASE}?key=${c.trigger_key}&camera=${id0}`;
   view.innerHTML = `<div class="kz-card"><h3>1. Auslösen</h3>
     <p>Die Erkennung läuft nur, wenn sie ausgelöst wird, zum Beispiel durch den Bewegungsmelder der Einfahrt oder den Alarm der Kamera. Dann liest sie ${esc(c.recognition.seconds)} s lang Bilder.</p>
@@ -234,7 +260,7 @@ function loxoneTab() {
     <div class="kz-row"><a class="kz-btn small ghost" href="ajax.php?action=template&kind=udp">Vorlage UDP-Eingang</a><a class="kz-btn small ghost" href="ajax.php?action=template&kind=mqtt">Vorlage MQTT-Gateway</a></div>
     <p>Vorlage in Loxone Config: Rechtsklick auf <i>Virtuelle Eingänge</i> bzw. <i>Virtuelle Ausgänge</i> → Vorlage importieren. Es reicht einer der beiden Wege. Beim MQTT-Gateway V2 das Abo <code>${esc(p)}/#</code> ${cbtn(p + "/#")} selbst anlegen.</p>
     <table class="kz-table"><tr><th>Wert</th><th>Bedeutung</th><th></th><th>UDP-Befehlserkennung</th></tr>${vals.map(v => { const r = `${id0} ${v[0]}=\\v`; return `<tr><td><code>${esc(v[0])}</code></td><td>${esc(v[1])}</td><td>${esc(v[2])}</td><td><code>${esc(r)}</code> ${cbtn(r)}</td></tr>`; }).join("")}
-    <tr class="kz-text"><td><code>vehicle</code></td><td>Name des Fahrzeugs</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>event_ts</code></td><td>Zeit der letzten Erkennung</td><td>Text</td><td>nur MQTT</td></tr></table>
+    <tr class="kz-text"><td><code>vehicle</code></td><td>Name des Fahrzeugs</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>last_event</code></td><td>Letztes Kommen oder Gehen, z. B. „Enyaq eingetroffen“</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>event_ts</code></td><td>Zeit der letzten Erkennung</td><td>Text</td><td>nur MQTT</td></tr></table>
     <p>Erkennungen stehen ${esc(c.hold_seconds)} s lang an und gehen dann auf 0 zurück.</p></div>`;
   const collect = extra => Object.assign({ mqtt_enabled: $("s-mqtt").checked, mqtt_prefix: $("s-prefix").value, udp_enabled: $("s-udp").checked, udp_ms: $("s-udpms").value, udp_port: Number($("s-udpport").value) }, extra);
   const store = async extra => { const r = await api("save_settings", { settings: collect(extra) }); if (r.ok) { D.config = r.config; toast("Gespeichert"); redraw(loxoneTab, wLoxone); } };
@@ -254,7 +280,7 @@ function settingsTab() {
   const numf = (id, label, v, min, max, step, small) => `<label>${label}<input id="${id}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(v)}">${small ? `<small>${small}</small>` : ""}</label>`;
   view.innerHTML = `<div class="kz-card"><h3>Erkennung</h3><div class="kz-form">
     ${check("s-enabled", c.enabled, "Plugin eingeschaltet")}
-    ${numf("s-seconds", "Dauer je Auslösung (s)", r.seconds, 2, 60, 1, "Endet früher, sobald ein bekanntes Fahrzeug erkannt ist.")}
+    ${numf("s-seconds", "Dauer je Auslösung (s)", r.seconds, 2, 60, 1, "Läuft bis zu 30 s länger, solange sich ein eigenes Fahrzeug bewegt.")}
     ${numf("s-interval", "Abstand der Bilder (s)", r.interval, 0.3, 10, 0.1)}
     ${numf("s-hits", "Nötige Übereinstimmungen", r.min_hits, 1, 10, 1, "So viele Bilder müssen dasselbe Kennzeichen zeigen.")}
     ${numf("s-conf", "Mindestsicherheit (%)", Math.round(r.min_conf * 100), 50, 100, 1)}
@@ -286,7 +312,7 @@ function settingsTab() {
 
 // ------------------------------------------------------------------ wizard: the tabs above, one after the other
 const W = { step: Number(sessionStorage.getItem("kz-step")) || 0, cam: sessionStorage.getItem("kz-cam") || "", draft: null, plates: [], run: 0 };   // plates only in memory: personal data
-const STEPS = [["Erkennung", wInstall], ["Kamera", wCamera], ["Testbild", wLogin], ["Bereich", wArea], ["Probe", wProbe], ["Fahrzeuge", wVehicles], ["Loxone", wLoxone], ["Abschluss", wFinish]];
+const STEPS = [["Erkennung", wInstall], ["Kamera", wCamera], ["Testbild", wLogin], ["Bereiche", wArea], ["Probe", wProbe], ["Fahrzeuge", wVehicles], ["Loxone", wLoxone], ["Abschluss", wFinish]];
 const wCam = () => D.config.cameras.find(c => c.id === W.cam);
 function wizard() {
   if (!wCam()) W.cam = D.config.cameras.length ? D.config.cameras[0].id : "";
@@ -357,7 +383,7 @@ async function wTestPic() {
   allow(r.ok, "Ohne Bild kann die Erkennung nicht arbeiten.");
 }
 async function wArea() {
-  view.innerHTML = intro("Ein Rechteck über die Stelle ziehen, an der Kennzeichen zu sehen sind. Straße und fremder Grund gehören nicht hinein. Der Bereich wird sofort gespeichert.") + '<div class="kz-card" id="w-out"></div>';
+  view.innerHTML = intro("<b>Suchbereich:</b> ein Rechteck über die Stelle ziehen, an der Kennzeichen zu sehen sind, ohne Straße und fremden Grund. Dann auf <b>Garage</b> umschalten und die Garage samt Einfahrt davor markieren; das braucht das Plugin für Eintreffen und Wegfahren. Beides wird sofort gespeichert.") + '<div class="kz-card" id="w-out"></div>';
   await fetchPic(W.cam, $("w-out"), false);
 }
 function wProbe() {
@@ -400,7 +426,7 @@ function wLoxone() {
 function wFinish() {
   const c = D.config, u = c.udp.enabled, m = c.mqtt.enabled;
   view.innerHTML = `<div class="kz-card"><h3>Probeauslösung</h3>
-    <p>Startet die Erkennung genau so, wie es später der Bewegungsmelder tut, und meldet das Ergebnis ${u && m ? "per UDP und MQTT" : u ? "per UDP" : m ? "per MQTT" : "noch nirgends hin (UDP und MQTT sind aus)"}.</p>
+    <p>Startet die Erkennung genau so, wie es später der Bewegungsmelder tut (dauert rund ${esc(c.recognition.seconds + 8)} s), und meldet das Ergebnis ${u && m ? "per UDP und MQTT" : u ? "per UDP" : m ? "per MQTT" : "noch nirgends hin (UDP und MQTT sind aus)"}.</p>
     ${c.enabled ? "" : '<div class="kz-alert">Das Plugin ist in den Einstellungen ausgeschaltet.</div>'}
     ${c.vehicles.length ? "" : '<div class="kz-alert">Noch kein Fahrzeug eingetragen: Jedes Auto gilt als unbekannt.</div>'}
     <div class="kz-row"><button class="kz-btn" id="w-run" ${c.enabled ? "" : "disabled"}>Jetzt auslösen</button></div><div id="w-res"></div></div>`;
@@ -410,7 +436,7 @@ function wFinish() {
     await load();
     const before = scan().ts || 0;
     if (!(await api("trigger", { id: W.cam })).ok) { out.innerHTML = ""; return; }
-    for (const end = Date.now() + (c.recognition.seconds + 60) * 1000; Date.now() < end;) {
+    for (const end = Date.now() + (c.recognition.seconds + 100) * 1000; Date.now() < end;) {
       await new Promise(f => setTimeout(f, 1500));
       if (run !== W.run) return;
       await load();
@@ -419,7 +445,7 @@ function wFinish() {
       const l = scan(), r = RESULT[l.result] || [l.result, "grey"], err = cam().error || (D.state || {}).worker_error;
       out.innerHTML = err ? `<div class="kz-alert">${esc(err)}</div>`
         : `<p><span class="kz-badge ${r[1]}">${esc(r[0])}</span> ${l.result === "erkannt" ? esc((cam().texts || {}).vehicle || "") : ""} <small>${esc(l.frames)} Bilder in ${esc(l.seconds)} s</small></p>
-          ${l.result === "erkannt" ? `<div class="kz-okbox">${(cam().values || {}).known ? `Fertig. In Loxone müsste jetzt <code>known</code> für ${esc(c.hold_seconds)} s auf 1 stehen.` : "Erkannt, aber nicht noch einmal gemeldet, weil das Fahrzeug eben erst gemeldet wurde."} Dasselbe Fahrzeug wird erst nach ${esc(c.repeat_minutes)} min wieder gemeldet.</div>` : "<p>Steht das Auto im markierten Bereich? Sonst zurück zu „Probe“.</p>"}`;
+          ${l.result === "erkannt" ? `<div class="kz-okbox">${(cam().values || {}).known ? `Fertig. In Loxone müsste jetzt <code>known</code> für ${esc(c.hold_seconds)} s auf 1 stehen.` : "Erkannt, aber nicht noch einmal gemeldet, weil das Fahrzeug schon da steht oder eben erst gemeldet wurde."} Dasselbe Fahrzeug wird erst nach ${esc(c.repeat_minutes)} min wieder gemeldet.</div>` : "<p>Steht das Auto im markierten Bereich? Sonst zurück zu „Probe“.</p>"}`;
       return;
     }
     out.innerHTML = '<div class="kz-alert">Kein Ergebnis. Läuft der Dienst? Das Protokoll steht unter „Einstellungen“.</div>';
@@ -427,7 +453,7 @@ function wFinish() {
 }
 
 // ------------------------------------------------------------------ main
-function render() { ({ overview, wizard, cameras: camerasTab, vehicles: vehiclesTab, loxone: loxoneTab, settings: settingsTab }[TAB] || overview)(); }
+function render() { ({ overview, wizard, cameras: camerasTab, vehicles: vehiclesTab, journal: () => journalTab(), loxone: loxoneTab, settings: settingsTab }[TAB] || overview)(); }
 async function load() {
   const r = await api("get");
   if (!r.ok) { if (!D) root.textContent = "Fehler beim Laden."; return; }

@@ -19,6 +19,11 @@ Die Kamerasuche (`bin/discover.py`) läuft nur auf Knopfdruck und nur im eigenen
 
 Die Erkennung (`bin/worker.py`) läuft als eigener Prozess mit niedriger Priorität in eigener Python-Umgebung. Hängt oder stürzt sie ab, wird nur sie neu gestartet, höchstens viermal in 30 Minuten.
 
+## Kommen und Gehen
+Zu jedem eigenen Fahrzeug meldet das Plugin `arrived_N` und `left_N` (Impuls) sowie `present_N` (bleibt stehen) und führt ein Protokoll (Reiter „Kommen & Gehen“, CSV).
+Bei einer Auslösung liest der Dienst zuerst die Stellen, an denen sich etwas bewegt (fahrende Autos), folgt dem Fahrzeug und sieht zum Schluss das ganze Bild an. Die Entscheidung fällt in `bin/presence.py`: aufgetaucht und geblieben = eingetroffen, bewegt und verschwunden = weggefahren. Im markierten Garagenbereich gilt Verschwinden nicht als Wegfahren (Tor). Nach Bewegung folgen Nachkontrollen nach 30, 90 und 240 s.
+Nach einem Kameraschwenk passt der Garagenbereich nicht mehr; ohne Beleg ändert sich die Anwesenheit nicht.
+
 ## Sicherheit und Datenschutz
 - Ein Kennzeichen lässt sich fälschen: Tor oder Garage nie allein damit öffnen.
 - Nur das eigene Grundstück erfassen. Bilder werden nicht aufgezeichnet (nur das letzte Vorschaubild und das Bild der letzten Erkennung bleiben bis zum Neustart im Arbeitsspeicher, gelesene fremde Kennzeichen darin unkenntlich), fremde Kennzeichen nur auf Wunsch.

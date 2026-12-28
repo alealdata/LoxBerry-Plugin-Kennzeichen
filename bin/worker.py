@@ -208,12 +208,11 @@ class PlateAnalyzer:
         self.alpr = ALPR(detector_model="yolo-v9-t-384-license-plate-end2end", ocr_model="cct-xs-v2-global-model",
                          detector_providers=cpu, ocr_providers=cpu, detector_sess_options=opts(), ocr_sess_options=opts())
 
-    def analyze(self, img, roi):
+    def analyze(self, img, roi, parts=None):
         h, w = img.shape[:2]
         rx, ry, rw, rh = roi_pixels(roi, w, h)
         found = []
-        for tx, ty, tw, th in tiles(rw, rh):
-            ox, oy = rx + tx, ry + ty
+        for ox, oy, tw, th in parts or [(rx + x, ry + y, tw, th) for x, y, tw, th in tiles(rw, rh)]:
             for r in self.alpr.predict(img[oy:oy + th, ox:ox + tw].copy()):
                 if not r.ocr or not r.ocr.text:
                     continue
@@ -279,47 +278,129 @@ def find_plates(a, img, req):
     return found
 
 
+def small(img):
+    import cv2
+    g = cv2.cvtColor(cv2.resize(img, (320, 180), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    return cv2.GaussianBlur(g, (5, 5), 0)
+
+
+def moving_parts(a, b, w, h, most=5):
+    """parts of the picture in which something moved between two small pictures; None = everything changed (camera turns, light)"""
+    import cv2
+    import numpy as np
+    m = cv2.morphologyEx((cv2.absdiff(a, b) > 18).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    if m.mean() > 0.5:
+        return None
+    out, todo = [], []
+    for t in tiles(w, h):
+        x, y, tw, th = (int(v) for v in (t[0] * 320 / w, t[1] * 180 / h, t[2] * 320 / w, t[3] * 180 / h))
+        todo.append((t, x, y, tw, th))
+    while todo and len(out) < most:                       # the part with the most movement first, then what it does not cover
+        n, best = max(((int(m[y:y + th, x:x + tw].sum()), (t, x, y, tw, th)) for t, x, y, tw, th in todo), key=lambda q: q[0])
+        if n < 40:
+            break
+        t, x, y, tw, th = best
+        m[y:y + th, x:x + tw] = 0
+        out.append(t)
+        todo.remove(best)
+    return out
+
+
+FOLLOW_S, FOLLOW_MAX = 6, 30
+
+
 def scan(req, requests):
-    cam = req["camera"]
-    a = analyzer("plates", int(req.get("threads") or 2))
-    src = open_camera(cam)
-    end, interval, errors, n = time.time() + float(req.get("seconds") or 12), float(req.get("interval") or 1), 0, 0
-    vehicles, tolerant, best = req.get("vehicles") or [], bool(req.get("tolerant", True)), None
-    try:
-        while time.time() < end:
-            t0 = time.time()
+    """First the places where something moves (0.2 to 1 s per picture, a driving car needs that), otherwise everything (2.5 s).
+    Continues while an own vehicle drives and ends with a look at the whole picture: who is still there?"""
+    cam, a = req["camera"], analyzer("plates", int(req.get("threads") or 2))
+    vehicles, tolerant = req.get("vehicles") or [], bool(req.get("tolerant", True))
+    interval, base = float(req.get("interval") or 1), float(req.get("seconds") or 12)
+    src, st = open_camera(cam), {"n": 0, "best": None, "errors": 0, "stop": False}
+    own = lambda p: plate_rules.find_vehicle(p["text"], vehicles, tolerant)  # noqa: E731
+    places, seen, begin = {}, set(), time.time()
+    end = begin + base
+
+    def grab():
+        while True:
             try:
                 img = src.grab()
-                errors = 0
+                st["errors"] = 0
+                return img
             except CameraError:
-                errors += 1
-                if errors >= 3 or isinstance(src, RtspCamera):
+                st["errors"] += 1
+                if st["errors"] >= 3 or isinstance(src, RtspCamera):
                     raise
                 time.sleep(0.5)
-                continue
-            t1 = time.time()
+
+    def look(img, parts, final):
+        t = time.time()
+        if parts:
+            h, w = img.shape[:2]
+            rx, ry, rw, rh = roi_pixels(cam.get("roi"), w, h)
+            mid = lambda b: ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)  # noqa: E731
+            res = [p for p in a.analyze(img, None, parts) if own(p) or (rx <= mid(p["box"])[0] <= rx + rw and ry <= mid(p["box"])[1] <= ry + rh)]
+        else:
             res = find_plates(a, img, req)
-            n += 1
-            score = (sum(1 for p in res if plate_rules.find_vehicle(p["text"], vehicles, tolerant)), len(res))
-            if best is None or score >= best[0]:                       # the most telling picture, otherwise the newest
-                best = (score, img, res)
-            answer(type="frame", n=n, plates=res, camera_ms=int((t1 - t0) * 1000), ms=int((time.time() - t1) * 1000),
-                   size=[img.shape[1], img.shape[0]])
-            stop = False
-            try:
-                nxt = requests.get(timeout=max(0.02, interval - (time.time() - t0)))
-                stop = nxt is None or nxt.get("cmd") == "stop"
-            except queue.Empty:
-                pass
-            if stop:
-                break
+        st["n"] += 1
+        ids = {}
+        for p in res:
+            v = own(p)
+            if v:
+                ids[v["id"]] = p["box"]
+        score = (len(ids), len(res))
+        if st["best"] is None or score >= st["best"][0]:            # the most telling picture, otherwise the newest
+            st["best"] = (score, img, res)
+        extra = {} if parts else {"view": [int(v) for v in view_of(img)]}
+        answer(type="frame", n=st["n"], plates=res, ms=int((time.time() - t) * 1000), size=[img.shape[1], img.shape[0]],
+               full=not parts, final=final, **extra)
+        return ids
+
+    def pause(s):
+        try:
+            q = requests.get(timeout=max(0.02, s))
+            st["stop"] = q is None or q.get("cmd") == "stop"
+        except queue.Empty:
+            pass
+
+    try:
+        img = grab()
+        old, last_full = small(img), 0
+        pause(0.2)
+        while time.time() < end and not st["stop"]:
+            t0 = time.time()
+            img = grab()
+            now = small(img)
+            parts = moving_parts(old, now, img.shape[1], img.shape[0])
+            old = now
+            if parts or not last_full or parts is None and t0 - last_full > 2:
+                if not parts:
+                    last_full = t0
+                for vid, b in look(img, parts, False).items():
+                    seen.add(vid)
+                    x, width = b[0], b[2] - b[0]
+                    if vid in places and abs(places[vid][0] - x) + abs(places[vid][1] - b[1]) > 0.3 * width:
+                        end = min(begin + base + FOLLOW_MAX, max(end, time.time() + FOLLOW_S))
+                    places[vid] = (x, b[1])
+                pause(0.05)
+            else:
+                pause(min(interval, 0.5) - (time.time() - t0))
+        if not st["stop"]:
+            there = look(grab(), None, True)
+            if seen | set(req.get("expect") or []) | set(there):    # a second look: one picture alone proves nothing
+                look(grab(), None, True)
     finally:
         src.close()
-    if not n:
-        raise CameraError("Kein Bild von der Kamera")
-    if req.get("out"):
-        save_picture(best[1], best[2], req["out"], vehicles, tolerant, bool(req.get("show_unknown")))
-    return {"frames": n}
+    if req.get("out") and st["best"]:
+        try:
+            save_picture(st["best"][1], st["best"][2], req["out"], vehicles, tolerant, bool(req.get("show_unknown")))
+        except (OSError, CameraError):
+            pass                                              # the result counts, not the picture
+    return {"frames": st["n"]}
+
+
+def view_of(img):
+    import cv2
+    return cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (32, 18), interpolation=cv2.INTER_AREA).ravel()
 
 
 def picture(req, _requests):

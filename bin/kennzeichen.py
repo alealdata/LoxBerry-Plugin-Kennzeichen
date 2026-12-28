@@ -29,9 +29,10 @@ from xml.sax.saxutils import quoteattr
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import discover  # noqa: E402
 import plates
+import presence
 import udp
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -43,6 +44,10 @@ RAMDIR = "/dev/shm/" + FOLDER if os.path.isdir("/dev/shm") else LOGDIR
 CFG_FILE = os.path.join(CFGDIR, "kennzeichen.json")
 STATE_FILE = os.path.join(RAMDIR, "state.json")
 EVENTS_FILE = os.path.join(DATADIR, "events.json")
+JOURNAL_FILE = os.path.join(DATADIR, "journal.json")          # arrivals and departures of the own vehicles
+PRESENCE_FILE = os.path.join(DATADIR, "presence.json")
+JOURNAL_MAX = 5000
+RECHECK_S = (30, 90, 240)      # look again after somebody moved: did the car stay or leave?
 LOG_FILE = os.path.join(LOGDIR, "kennzeichen.log")
 SETUP_LOG = os.path.join(LOGDIR, "setup.log")
 HEARTBEAT = os.path.join(RAMDIR, "heartbeat")
@@ -345,9 +350,10 @@ class Camera:
     def __init__(self, cid):
         self.id = cid
         self.vals = {"busy": 0, "known": 0, "unknown": 0, "vehicle_id": 0, "confidence": 0, "counter": 0, "camera_ok": 1}
-        self.texts = {"vehicle": "-", "event_ts": "-"}
+        self.texts = {"vehicle": "-", "event_ts": "-", "last_event": "-"}
         self.hold_until, self.last_seen, self.fails = 0, {}, 0
         self.error, self.last_scan = "", {}
+        self.presence, self.recheck = {}, []
         self.sent, self.full = {}, 0
 
 
@@ -373,11 +379,17 @@ class Daemon:
             self.cams = {i: self.cams.get(i) or Camera(i) for i in ids}
             for c in self.cams.values():
                 c.sent, c.full = {}, 0
+                saved = (read_json(PRESENCE_FILE, {}) or {}).get(c.id) or {}
+                known = {"%s_%d" % (p, v["id"]) for v in self.cfg["vehicles"] for p in ("vehicle", "arrived", "left", "present")}
+                for k in known:
+                    c.vals.setdefault(k, 0)
                 for v in self.cfg["vehicles"]:
-                    c.vals.setdefault("vehicle_%d" % v["id"], 0)
-                known = {"vehicle_%d" % v["id"] for v in self.cfg["vehicles"]}
-                for k in [k for k in c.vals if re.match(r"vehicle_\d+$", k) and k not in known]:
+                    c.presence.setdefault(v["id"], saved.get(str(v["id"])) or {"present": None})
+                    c.vals["present_%d" % v["id"]] = 1 if c.presence[v["id"]].get("present") else 0
+                for k in [k for k in c.vals if re.match(r"(vehicle|arrived|left|present)_\d+$", k) and k not in known]:
                     del c.vals[k]
+                for i in [i for i in c.presence if "present_%d" % i not in known]:
+                    del c.presence[i]
         want = self.cfg["mqtt"]["prefix"] if self.cfg["mqtt"]["enabled"] else None
         if self.mqtt and self.mqtt.prefix != want:
             self.mqtt.stop()
@@ -405,8 +417,8 @@ class Daemon:
             if cid in self.pending:
                 return True                               # already waiting or running
             self.pending.add(cid)
-        log("INFO", "%s: Auslösung durch %s" % (cid, source))
-        self.jobs.put(cid)
+        log("INFO", "%s: %s" % (cid, source if source == "Nachkontrolle" else "Auslösung durch " + source))
+        self.jobs.put((cid, source))
         return True
 
     def read_queue(self):
@@ -428,11 +440,11 @@ class Daemon:
     def scan_loop(self):
         while self.running:
             try:
-                cid = self.jobs.get(timeout=0.5)
+                cid, source = self.jobs.get(timeout=0.5)
             except queue.Empty:
                 continue
             try:
-                self.scan(cid)
+                self.scan(cid, source)
             except Exception as e:  # noqa: BLE001
                 log("ERROR", "%s: interner Fehler: %s: %s" % (cid, type(e).__name__, e))
             finally:
@@ -440,7 +452,7 @@ class Daemon:
                     self.pending.discard(cid)
 
     # ---- one recognition
-    def scan(self, cid):
+    def scan(self, cid, source=""):
         cam = next((c for c in self.cfg["cameras"] if c["id"] == cid), None)
         c = self.cams.get(cid)
         if not cam or not c:
@@ -448,27 +460,41 @@ class Daemon:
         r, t0 = self.cfg["recognition"], time.time()
         vote = plates.Vote(self.cfg["vehicles"], r["min_hits"], r["min_conf"], r["tolerant"])
         reported, times, repeat = set(), [], self.cfg["repeat_minutes"] * 60
+        tracks, view, r_min = {}, [], r["min_conf"]
         c.vals["busy"] = 1
         self.publish(c)
 
         def on_frame(f):
             times.append(f["ms"])
             vote.add(f["plates"])
-            new = False
+            view[:] = f.get("view") or view
+            w, h = f.get("size") or (0, 0)
+            for p in f["plates"]:
+                v = plates.find_vehicle(p["text"], self.cfg["vehicles"], r["tolerant"])
+                if not v or not w or p["conf"] < r_min or p.get("weakest", 1) < 0.5 or not p.get("box"):
+                    continue
+                x1, y1, x2, y2 = p["box"]
+                pos, width = ((x1 + x2) / 2.0 / w, (y1 + y2) / 2.0 / h), (x2 - x1) / float(w)
+                t = tracks.setdefault(v["id"], presence.Track(pos, width))
+                t.add(pos, width)
+                t.visible = t.visible or bool(f.get("final"))
             for vid, h in vote.confirmed_known().items():
                 if vid in reported:
                     continue
+                was, t = c.presence.get(vid, {}), tracks.get(vid)
+                if source == "Nachkontrolle" or t and was.get("present") and not t.moved and not presence.moved(was.get("pos"), t.last, t.width):
+                    continue                              # simply stands where it stood: not worth a message
                 reported.add(vid)
                 fresh = time.time() - c.last_seen.get(vid, 0) > repeat
                 c.last_seen[vid] = time.time()
                 if fresh:                                 # a car that is simply parked there is not reported again and again
                     self.report(c, vid, h)
-                    new = True
-            return new
+            return False                                  # look on: does the car stay or leave?
         try:
             res = self.worker.call({"cmd": "scan", "camera": cam, "seconds": r["seconds"], "interval": r["interval"],
                                     "threads": r["threads"], "out": picture_file(cid), "vehicles": self.cfg["vehicles"],
-                                    "tolerant": r["tolerant"], "whole": r["whole"], "show_unknown": self.cfg["keep_unknown"]}, r["seconds"] + 90, on_frame)
+                                    "tolerant": r["tolerant"], "whole": r["whole"], "show_unknown": self.cfg["keep_unknown"],
+                                    "expect": [i for i, p in c.presence.items() if p.get("present")]}, r["seconds"] + 150, on_frame)
             self.worker_error = ""
             if not res["ok"]:
                 if res.get("kind") == "camera":
@@ -479,20 +505,66 @@ class Daemon:
                 if c.fails >= 3:
                     self.warn("camera", "Kamera %s liefert wieder Bilder" % cid, clear=cid)
                 c.fails, c.error, c.vals["camera_ok"] = 0, "", 1
+                ok = vote.confirmed_known()
+                self.update_presence(c, cam, {i: t for i, t in tracks.items() if i in ok}, view, source)
         except WorkerError as e:
             self.worker_failed(str(e))
         finally:
             c.vals["busy"] = 0
         unknown = vote.confirmed_unknown()
-        if not reported and unknown:
+        if not vote.confirmed_known() and unknown and source != "Nachkontrolle":
             text, h = max(unknown.items(), key=lambda kv: (kv[1]["hits"], kv[1]["conf"]))
             self.report(c, 0, h, text)
-        result = "erkannt" if reported else "unbekannt" if unknown else "unsicher" if vote.unsure() else "nichts"
+        result = "erkannt" if vote.confirmed_known() else "unbekannt" if unknown else "unsicher" if vote.unsure() else "nichts"
         c.last_scan = {"ts": int(t0), "frames": vote.frames, "seconds": round(time.time() - t0, 1), "result": result,
                        "ms": int(sum(times) / len(times)) if times else 0}
         if not c.error and not self.worker_error:
             log("INFO", "%s: %s nach %d Bildern (%.1f s, %d ms je Bild)" % (cid, result, vote.frames, c.last_scan["seconds"], c.last_scan["ms"]))
         self.publish(c)
+
+    def update_presence(self, c, cam, tracks, view, source):
+        """decides for every own vehicle: arrived, left or no change"""
+        changed, again = False, False
+        for v in self.cfg["vehicles"]:
+            if not v.get("enabled", True):
+                continue
+            old, t = c.presence.get(v["id"]) or {"present": None}, tracks.get(v["id"])
+            event, new = presence.decide(old, t, cam.get("zone"), presence.same_view(old.get("view"), view))
+            if t and view:
+                new["view"] = list(view)
+            if event or new.get("present") != old.get("present"):
+                new["since"], changed = int(time.time()), True
+            elif t and presence.moved(old.get("pos"), t.last, t.width):
+                changed = True
+            # it moved, or it vanished once: look again soon
+            again = again or bool(event == "arrived" or t and t.moved and new.get("present") or new.get("missing"))
+            c.presence[v["id"]] = new
+            c.vals["present_%d" % v["id"]] = 1 if new.get("present") else 0
+            if event:
+                self.journal(c, v, event, old)
+                c.vals["%s_%d" % (event, v["id"])] = 1
+                c.texts.update(last_event="%s %s" % (v["name"], "eingetroffen" if event == "arrived" else "weggefahren"),
+                               event_ts=time.strftime("%Y-%m-%d %H:%M:%S"))
+                c.hold_until = time.time() + self.cfg["hold_seconds"]
+        if again and source != "Nachkontrolle":
+            c.recheck = [time.time() + s for s in RECHECK_S]
+        if changed:                                       # the disk is written only when something happened
+            try:
+                write_json(PRESENCE_FILE, {i: {str(k): p for k, p in x.presence.items()} for i, x in self.cams.items()}, 0o600)
+            except OSError as e:
+                log("ERROR", "Anwesenheit nicht speicherbar: %s" % e)
+
+    def journal(self, c, v, event, old):
+        """arrivals and departures of the own vehicles; no foreign plates in here"""
+        now = int(time.time())
+        ev = {"ts": now, "camera": c.id, "id": v["id"], "vehicle": v["name"], "event": event}
+        if old.get("since") and old.get("present") == (0 if event == "arrived" else 1):
+            ev["seconds"] = now - old["since"]            # away before the arrival / stay before the departure
+        log("INFO", "%s: %s %s" % (c.id, v["name"], "eingetroffen" if event == "arrived" else "weggefahren"))
+        try:
+            write_json(JOURNAL_FILE, ([ev] + (read_json(JOURNAL_FILE, []) or []))[:JOURNAL_MAX], 0o600)
+        except OSError as e:
+            log("ERROR", "Protokoll nicht speicherbar: %s" % e)
 
     def report(self, c, vid, hit, text=""):
         v = next((x for x in self.cfg["vehicles"] if x["id"] == vid), None)
@@ -549,7 +621,7 @@ class Daemon:
             if self.mqtt and self.mqtt.connected:
                 for k, v in list(texts.items()) + list(vals.items()):
                     # a retained "known" would open or switch something again after a restart of the gateway
-                    self.mqtt.publish("%s/%s/%s" % (self.mqtt.prefix, c.id, k), v, retain=k in ("camera_ok", "event_ts"))
+                    self.mqtt.publish("%s/%s/%s" % (self.mqtt.prefix, c.id, k), v, retain=k in ("camera_ok", "event_ts") or k.startswith("present_"))
             u = self.cfg["udp"]
             if u["enabled"] and vals:
                 _ok, err = udp.send(udp.target_host(LBHOME, u["ms"]), u["port"], [p for _k, p in udp.datagrams(vals, c.id)])
@@ -565,7 +637,7 @@ class Daemon:
         if c.hold_until and time.time() >= c.hold_until:
             c.hold_until = 0
             for k in c.vals:
-                if k in ("known", "unknown", "vehicle_id") or k.startswith("vehicle_"):
+                if k in ("known", "unknown", "vehicle_id") or k.startswith(("vehicle_", "arrived_", "left_")):
                     c.vals[k] = 0
 
     def write_state(self):
@@ -575,7 +647,8 @@ class Daemon:
               "udp": {"error": self.udp_error}, "cameras": {}}
         for c in list(self.cams.values()):
             st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan,
-                                   "picture_ts": picture_time(c.id)}
+                                   "picture_ts": picture_time(c.id),
+                                   "presence": {str(i): {"present": p.get("present"), "since": p.get("since", 0)} for i, p in c.presence.items()}}
         write_json(STATE_FILE, st)
 
     def run(self):
@@ -597,6 +670,9 @@ class Daemon:
             for c in list(self.cams.values()):
                 self.release(c)
                 self.publish(c)
+                if c.recheck and time.time() >= c.recheck[0]:
+                    c.recheck.pop(0)
+                    self.trigger(c.id, "Nachkontrolle")
             if time.time() - last >= 2:
                 last = time.time()
                 self.counter = (self.counter + 1) % 1000
@@ -656,7 +732,8 @@ def setup():
 def output_list(cfg):
     out = [("known", "bekanntes Fahrzeug"), ("unknown", "unbekanntes Fahrzeug"), ("vehicle_id", "Fahrzeug-Nr. (-1 = unbekannt)"),
            ("busy", "Erkennung läuft"), ("confidence", "Sicherheit in %"), ("counter", "Zähler"), ("camera_ok", "Kamera in Ordnung")]
-    return out + [("vehicle_%d" % v["id"], v["name"]) for v in cfg["vehicles"]]
+    return out + [("%s_%d" % (k, v["id"]), "%s %s" % (v["name"], t)) for v in cfg["vehicles"]
+                  for k, t in (("vehicle", "erkannt"), ("arrived", "eingetroffen"), ("left", "weggefahren"), ("present", "anwesend"))]
 
 
 def template(cfg, kind, base=""):

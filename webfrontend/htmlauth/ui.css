@@ -60,3 +60,4 @@ a.kz-btn { text-decoration: none; }
 .kz-steps .now span { background: #1f2a36; border-color: #1f2a36; color: #fff; font-weight: 600; }
 .kz-wend { margin-left: auto; }
 #w-why { color: #5b6773; font-size: 13px; }
+.kz-zone { position: absolute; border: 2px dashed #2f7fd1; background: rgba(47, 127, 209, .18); pointer-events: none; }

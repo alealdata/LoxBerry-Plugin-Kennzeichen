@@ -29,7 +29,7 @@ $post = $_SERVER['REQUEST_METHOD'] === 'POST' && stripos(isset($_SERVER['CONTENT
 $in = $post ? json_decode((string)file_get_contents('php://input'), true) : $_GET;
 if (!is_array($in)) $in = array();
 $action = str_in($in, 'action');
-if (!$post && !in_array($action, array('image', 'template'), true)) fail('Nur per POST');
+if (!$post && !in_array($action, array('image', 'template', 'journal_csv'), true)) fail('Nur per POST');
 $cfg = kz_config();
 
 switch ($action) {
@@ -52,7 +52,7 @@ case 'save_camera':
     $pw = isset($c['password']) ? (string)$c['password'] : '';
     if ($pw === '********') $pw = $old && isset($old['password']) ? $old['password'] : '';
     $n = array('id' => $id, 'name' => str_in($c, 'name', 60) ?: $id, 'url' => $url, 'user' => str_in($c, 'user', 100), 'password' => substr($pw, 0, 200),
-               'roi' => $old && isset($old['roi']) ? $old['roi'] : null);
+               'roi' => $old && isset($old['roi']) ? $old['roi'] : null, 'zone' => $old && isset($old['zone']) ? $old['zone'] : null);
     $list = array();
     foreach ($cfg['cameras'] as $o) {
         if ($o['id'] === $orig) { $list[] = $n; continue; }
@@ -77,7 +77,7 @@ case 'save_roi':
         foreach (array('x', 'y', 'w', 'h') as $k) $roi[$k] = round((float)num(isset($r[$k]) ? $r[$k] : null, 0, 1, 'Bereich'), 4);
         $r = $roi['w'] >= 0.02 && $roi['h'] >= 0.02 ? $roi : null;
     }
-    foreach ($cfg['cameras'] as &$c) if ($c['id'] === str_in($in, 'id')) $c['roi'] = $r;
+    foreach ($cfg['cameras'] as &$c) if ($c['id'] === str_in($in, 'id')) $c[str_in($in, 'what') === 'zone' ? 'zone' : 'roi'] = $r;
     unset($c);
     save($cfg);
 
@@ -122,6 +122,27 @@ case 'save_settings':
         $cfg['notify'] = array('enabled' => !empty($s['notify_enabled']), 'camera' => !empty($s['notify_camera']), 'worker' => !empty($s['notify_worker']));
     }
     save($cfg);
+
+case 'journal':
+    out(array('ok' => true, 'now' => time(), 'journal' => array_slice(kz_json(LBPDATADIR . '/journal.json', array()), 0, 1000)));
+
+case 'journal_clear':
+    $p = LBPDATADIR . '/journal.json';
+    if (file_exists($p) && file_put_contents($p, '[]', LOCK_EX) === false) fail('Protokoll nicht löschbar');
+    out(array('ok' => true));
+
+case 'journal_csv':
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="Kommen_und_Gehen.csv"');
+    header('Cache-Control: no-store');
+    echo "\xEF\xBB\xBFDatum;Uhrzeit;Kamera;Fahrzeug;Ereignis;Dauer davor (min)\r\n";
+    foreach (kz_json(LBPDATADIR . '/journal.json', array()) as $e) {
+        $name = str_replace('"', '""', (string)$e['vehicle']);
+        if (preg_match('/^[=+\-@\t]/', $name)) $name = "'" . $name;       // no formulas in the spreadsheet
+        echo date('d.m.Y;H:i:s', (int)$e['ts']) . ';' . $e['camera'] . ';"' . $name . '";' . ($e['event'] === 'arrived' ? 'eingetroffen' : 'weggefahren') . ';'
+            . (isset($e['seconds']) ? (int)round($e['seconds'] / 60) : '') . "\r\n";
+    }
+    exit;
 
 case 'picture':
     out(kz_cli('picture', array('camera' => str_in($in, 'id', 20), 'recognize' => empty($in['recognize']) ? '0' : '1'), 75));
