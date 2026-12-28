@@ -519,6 +519,8 @@ def cut(img, box):
 # what the last scan leaves for "lettering": the biggest views of a foreign moving vehicle, where it was last, the final picture
 LAST = {"views": [], "place": None, "first": None, "final": None}
 SHOTS = {}                # small pictures of the last scan for the journal: {vehicle id | "scene" | "end": picture}
+ENDS = {}                 # small picture at the end of the last scan of each camera: {id: (picture, time)}; what is different now is new
+ENDS_S = 6 * 3600         # after that the light is another one
 START_S = 1.0            # so long only movement counts before the whole picture is searched
 QUIET_S = 4.0            # nothing moved for so long: the scan ends early
 
@@ -629,7 +631,16 @@ def scan(req, requests):
     try:
         img = LAST["first"] = grab()
         old, last_full, last_move = small(img), 0, time.time()
-        pause(0.2)
+        was, hits = ENDS.get(cam.get("id")), {}
+        around = lambda boxes, size=560: [spot(((b[0] + b[2]) / 2.0 / img.shape[1], (b[1] + b[3]) / 2.0 / img.shape[0]), img.shape[1], img.shape[0], size) for b in boxes]  # noqa: E731
+        new = moving_parts(was[0], old, img.shape[1], img.shape[0], 3) if was and was[0].shape == old.shape and time.time() - was[1] < ENDS_S else None
+        if new:                                               # a car that already stands there when the first picture arrives: 1 to 2 s earlier
+            for vid, b in look(img, new, False).items():
+                seen.add(vid)
+                places[vid], hits[vid] = (b[0], b[1]), 1
+                confirm += around([b])
+        else:
+            pause(0.2)
         while time.time() < end and not st["stop"]:
             t0 = time.time()
             img = grab()
@@ -641,18 +652,21 @@ def scan(req, requests):
                 last_move, moved = t0, moved or last_full > 0 or bool(parts)
             elif last_full and not confirm and t0 - last_move > QUIET_S and (moved or t0 - begin > wait):
                 break                                           # nothing moves any more: no reason to wait for the full time
-            if parts == [] and not last_full and t0 - begin < START_S:
+            if parts == [] and not confirm and not last_full and t0 - begin < START_S:
                 pause(0.05)                                     # the car may just be starting; the whole picture would block for a second
                 continue
             if not parts and confirm:                          # the second reading that counts, only where the vehicles stand
                 parts = confirm
-            confirm = []
+            again, confirm = confirm if parts is not confirm else [], []
             if parts or not last_full or parts is None and t0 - last_full > 2:
                 if not parts:
                     last_full = t0
-                full, found = not parts, look(img, parts, False)
-                if full:
-                    confirm = [spot(((b[0] + b[2]) / 2.0 / img.shape[1], (b[1] + b[3]) / 2.0 / img.shape[0]), img.shape[1], img.shape[0]) for b in found.values()]
+                # a driving car was read once: the second reading only around the plate, everything else in the next picture
+                full, found = not parts, look(img, again, False) if again and parts else {}
+                found = found or look(img, parts, False)
+                for vid in found:
+                    hits[vid] = hits.get(vid, 0) + 1
+                confirm = around(found.values()) if full else around([b for vid, b in found.items() if hits[vid] == 1], 840)
                 if thing:
                     x, y, w, h = thing
                     mids = [((b[0] + b[2]) / 2.0 / img.shape[1], (b[1] + b[3]) / 2.0 / img.shape[0]) for b in found.values()]
@@ -691,6 +705,7 @@ def scan(req, requests):
                     img = LAST["final"] = grab()
                     look(img, None, True, 720)
             SHOTS["end"] = shrink(img)
+            ENDS[cam.get("id")] = (small(img), time.time())
     finally:
         src.close()
     if st["light"] and all(presence.same_view(v, st["light"]) for v in st["odd"]):
@@ -704,7 +719,8 @@ def scan(req, requests):
             save_picture(st["best"][1], st["best"][2], req["out"], vehicles, tolerant, bool(req.get("show_unknown")), req.get("expect"))
         except (OSError, CameraError):
             pass                                              # the result counts, not the picture
-    return {"frames": st["n"], "foreign": len(LAST["views"]), "turned": st["turned"], "light": st["light"]}
+    end = LAST["final"] if LAST["final"] is not None else LAST["first"]
+    return {"clear": clearness(end, cam) if end is not None else None, "frames": st["n"], "foreign": len(LAST["views"]), "turned": st["turned"], "light": st["light"]}
 
 
 def place(img, pos, width):
@@ -814,6 +830,25 @@ def sharpness(img, cam):
     b1, b2, b4 = blur(1), blur(2), blur(4)
     fine, coarse = float((np.abs(g - b1)[use] ** 2).mean()) ** 0.5, float((np.abs(b2 - b4)[use] ** 2).mean()) ** 0.5
     return (round(100 * fine / coarse, 1) if coarse > 0.8 else None), night
+
+
+def clearness(img, cam):
+    """-> [contrast of the details in relation to the brightness, kind of light]; fog, spray and a wet lens make it small.
+    Measured without the text in the picture and the hidden area. None: nothing to see"""
+    import cv2
+    import numpy as np
+    small = cv2.resize(img, (640, max(32, int(640.0 * img.shape[0] / img.shape[1]))), interpolation=cv2.INTER_AREA)
+    part = small[int(0.06 * small.shape[0]):int(0.94 * small.shape[0])]
+    night = (part.max(axis=2).astype(int) - part.min(axis=2)).mean() < 5
+    g = cv2.cvtColor(part, cv2.COLOR_BGR2GRAY)
+    use = cv2.erode((g > 0).astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool) if cam.get("hide") else np.ones(g.shape, bool)
+    if use.sum() < 2000:
+        return None
+    g = g.astype(np.float32)
+    b = cv2.GaussianBlur(g, (0, 0), 6)
+    # the median of squares would be blind to edges, the mean is ruled by single lamps: most of the picture counts
+    d = np.sort((np.abs(g - b) / (b + 16))[use])
+    return [round(1000 * float(d[int(0.5 * len(d)):int(0.98 * len(d))].mean()), 1), "%s%d" % ("n" if night else "d", int(g[use].mean() // 48))]
 
 
 def sharp(req, _requests):

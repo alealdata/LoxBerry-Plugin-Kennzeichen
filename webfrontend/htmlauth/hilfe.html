@@ -86,13 +86,13 @@
 <section id="h-tune"><h3>Kamera für Kennzeichen einstellen</h3>
 <p>Das Plugin sucht Werte, mit denen die Kamera Kennzeichen sicherer liest. Das geht derzeit nur mit INSTAR-Kameras der Serie 2K+.</p>
 <ol><li>Der Kamerabenutzer muss Einstellungen ändern dürfen. Darf er das nicht, bei „Zugang zum Steuern und für ONVIF“ einen anderen eintragen und speichern.</li>
-<li>„Einstellungen testen“ anklicken. Mindestens ein eigenes Auto muss sichtbar geparkt und als „da“ erkannt sein. Der Test dauert zwei bis drei Minuten.</li>
-<li>Den Test bei jedem Licht wiederholen: bei Dunkelheit, abends mit Licht am Haus und bei Tageslicht. Welches gerade ist, erkennt das Plugin selbst.</li>
+<li>Beim passenden Licht auf „Testen“ klicken: „Dunkelheit“, „Scheinwerfer“ oder „Tageslicht“. Mindestens ein eigenes Auto muss sichtbar geparkt und als „da“ erkannt sein. Der Test dauert zwei bis drei Minuten.</li>
+<li>Bei den anderen beiden wiederholen. „Scheinwerfer“ heißt: abends mit eingeschalteten Scheinwerfern am Haus, nicht die am Auto. Passt das Licht nicht zum gewählten Test, sagt das Plugin, was zu tun ist.</li>
 <li>Vorschlag ansehen und auf Wunsch „Übernehmen“ anklicken. Die Werte bleiben dann dauerhaft in der Kamera.</li></ol>
-<ul><li><b>Zwei Sätze von Werten:</b> Die Kamera speichert Werte für die Nacht (Schwarzweißbild mit Infrarot) und für den Tag (Farbbild). Der Satz für den Tag gilt auch abends, wenn das Licht am Haus ein Farbbild ermöglicht. Deshalb schlägt das Plugin dafür nur Werte vor, die bei keinem getesteten Licht schlechter sind als bisher.</li>
+<ul><li><b>Zwei Sätze von Werten:</b> Die Kamera speichert Werte für die Nacht (Schwarzweißbild mit Infrarot) und für den Tag (Farbbild). Der Satz für den Tag gilt auch abends, wenn die Scheinwerfer am Haus ein Farbbild ermöglichen. Deshalb schlägt das Plugin dafür nur Werte vor, die bei keinem getesteten Licht schlechter sind als bisher.</li>
 <li><b>Was getestet wird:</b> bei Dunkelheit WDR, Stärke des Infrarotlichts und ISO-Obergrenze, sonst WDR und ISO-Obergrenze. Andere Einstellungen bleiben unverändert.</li>
 <li><b>Während des Tests</b> soll das Licht gleich bleiben. Bewegungsalarme wertet das Plugin erst danach aus. Bewegt sich das Garagentor, bricht es den Test ab und stellt die alten Werte ein. In der Dämmerung testet es nicht.</li>
-<li><b>Zurück:</b> „Wieder wie vorher“ stellt deine alten Werte wieder ein. Fällt während des Tests der Strom oder das Netz aus, holt das Plugin das von selbst nach.</li>
+<li><b>Zurück:</b> „Werte zurücksetzen“ stellt deine alten Werte wieder ein. Fällt während des Tests der Strom oder das Netz aus, holt das Plugin das von selbst nach.</li>
 <li><b>Grenzen:</b> Gemessen wird an geparkten Autos. Fahrende Autos können im Bild verwischen, vor allem wenn die ISO-Obergrenze niedrig ist, weil die Kamera dann vielleicht länger belichtet. Prüfe es mit einer Fahrt. Weniger Infrarot heißt, dass die Kamera nachts weniger weit sieht.</li></ul>
 </section>
 
@@ -246,10 +246,19 @@
 <p><b>Benachrichtigungen</b> erscheinen im LoxBerry und, wenn dort eingestellt, auch per E-Mail. <b>Protokoll</b> ganz unten zeigt, was Dienst und Installation gemeldet haben.</p>
 </section>
 
+<section id="h-backup"><h3>Sicherung</h3>
+<p>Einstellungen → „Sicherung herunterladen“ speichert alle Einstellungen in eine Datei auf deinem Gerät, auf Wunsch mit dem Protokoll. Mit „Sicherung einspielen“ holst du sie zurück, auch auf einem anderen LoxBerry.</p>
+<ul><li><b>Passwörter</b> sind nur enthalten, wenn du es ankreuzt, und stehen dann lesbar in der Datei. Ohne sie behält das Plugin beim Einspielen das vorhandene Passwort, wenn die Kamera dieselbe Adresse hat. Sonst sagt es dir, bei welcher Kamera du es neu einträgst.</li>
+<li><b>Einspielen</b> ersetzt die Einstellungen und ergänzt das Protokoll. „Einspielen rückgängig“ stellt die früheren Einstellungen 7 Tage lang wieder her.</li>
+<li><b>Nicht enthalten</b> sind Bilder, gelernte Bildwerte und die Bestätigung der Datenschutzerklärung. Auf einem neuen LoxBerry bestätigst du sie selbst.</li>
+<li>Vor einem Update des Plugins ist keine Sicherung nötig, die Einstellungen bleiben dabei erhalten.</li></ul>
+</section>
+
 <section id="h-trouble"><h3>Wenn etwas nicht klappt</h3>
 <details><summary>Kein Kennzeichen gefunden</summary><p>„Kameras“ → „Bild holen und erkennen“. Ist das Kennzeichen schmäler als 60 Punkte, näher heranzoomen. Ist es im Bild unscharf oder überstrahlt, Belichtung verkürzen. Liegt es außerhalb des grünen Suchbereichs, den Bereich größer ziehen.</p></details>
 <details><summary>Es passiert nichts, wenn ein Auto kommt</summary><p>Funktioniert „Jetzt erkennen“ in der Übersicht, fehlt nur die Auslösung. Prüfe in Loxone den virtuellen Ausgang und den Bewegungsmelder. Wurde ein neuer Schlüssel erzeugt, stimmt die alte Adresse nicht mehr: Vorlage neu laden.</p></details>
 <details><summary>Loxone bekommt keine Werte</summary><p>Prüfe die Kacheln MQTT und UDP. Bei UDP müssen Port und Miniserver stimmen, und der Port darf nicht schon anders benutzt sein („Port prüfen“). Bei MQTT muss das Abo im Gateway eingetragen sein. Alle Werte werden jede Minute wiederholt.</p></details>
+<details><summary>„Keine Auswertung möglich, vermutlich wegen Schlechtwetter“</summary><p>Die Meldung kommt, wenn zweimal hintereinander kein eigenes Kennzeichen lesbar ist und das Bild viel weniger Kontrast hat als sonst, oder wenn mindestens zwei geparkte Autos auf einmal nicht mehr zu sehen sind. Das Plugin kennt das Wetter nicht, es schließt aus dem Bild darauf. Auch eine verschmutzte Kamera oder Spinnweben können die Ursache sein. Damit keine falschen Abfahrten entstehen, bleiben geparkte Autos solange „da“. Was üblich ist, lernt das Plugin aus Bildern mit lesbarem Kennzeichen.</p></details>
 <details><summary>Falscher Stand bei „anwesend“</summary><p>Im Protokoll „Falsch erkannt“ anklicken. Passiert es öfter, Garagenbereich und Grundstück prüfen, besonders nach einem Kameraschwenk.</p></details>
 <details><summary>Post wird nicht erkannt</summary><p>Die Aufschrift muss im Bild lesbar sein. Unter „Kommen &amp; Gehen“ siehst du, welcher Text gelesen wurde. Übernimm ihn mit „übernehmen“ oder ergänze ihn in den Einstellungen.</p></details>
 <details><summary>Kamera nicht erreichbar</summary><p>Prüfe IP-Adresse, Benutzer und Passwort. Vergib der Kamera im Router eine feste Adresse. Beim Videostrom muss RTSP in der Kamera eingeschaltet sein.</p></details>

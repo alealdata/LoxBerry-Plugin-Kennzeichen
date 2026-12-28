@@ -1,6 +1,7 @@
 <?php
 // JSON endpoint for the web frontend
 require_once "common.php";
+require_once "sicherung.php";
 ini_set('display_errors', '0');
 
 function out($d) {
@@ -36,6 +37,9 @@ $cfg = kz_config();
 
 if (!empty($cfg['consent']['ask']) && in_array($action, array('picture', 'try', 'flash_test', 'trigger', 'discover', 'speech_test', 'onvif_test', 'focus_test', 'focus', 'tune'), true)) fail('Zuerst die Datenschutzerklärung bestätigen');
 
+define('KZ_BEFORE', LBPDATADIR . '/before_restore.json');       // settings before a backup was brought back; for a week
+if (file_exists(KZ_BEFORE) && time() - filemtime(KZ_BEFORE) > 7 * 86400) @unlink(KZ_BEFORE);
+
 switch ($action) {
 case 'get':
     $mail = kz_json(LBHOMEDIR . '/config/system/mail.json', array());
@@ -44,6 +48,7 @@ case 'get':
               'stopped_by_user' => file_exists(LBPLOGDIR . '/stopped_by_user'), 'now' => time(),
               'mail' => !empty($mail['EMAIL']) && isset($mail['ACTIVATE_MAIL']) && in_array(strtolower((string)$mail['ACTIVATE_MAIL']), array('1', 'true', 'on', 'yes', 'enabled'), true),
               'setup_running' => file_exists(LBPLOGDIR . '/setup.running') && time() - filemtime(LBPLOGDIR . '/setup.running') < 1800,
+              'restore_ts' => file_exists(KZ_BEFORE) ? filemtime(KZ_BEFORE) : 0,
               'events' => array_slice(kz_json(LBPDATADIR . '/events.json', array()), 0, 50)));
 
 case 'save_camera':
@@ -279,7 +284,7 @@ case 'focus':
     out(kz_cli(empty($in['ok']) ? 'focus' : 'focus-ok', array('camera' => str_in($in, 'id', 20)), 10));
 
 case 'tune':                                               // picture settings of the camera: test, apply, back
-    $do = array('test' => 'tune', 'set' => 'tune-set', 'undo' => 'tune-undo', 'dayset' => 'tune-day-set', 'dayundo' => 'tune-day-undo');
+    $do = array('test' => 'tune', 'dark' => 'tune-dark', 'light' => 'tune-light', 'day' => 'tune-day', 'set' => 'tune-set', 'undo' => 'tune-undo', 'dayset' => 'tune-day-set', 'dayundo' => 'tune-day-undo');
     out(kz_cli(isset($in['do'], $do[(string)$in['do']]) ? $do[(string)$in['do']] : fail('Unbekannt'), array('camera' => str_in($in, 'id', 20)), 10));
 
 case 'onvif_test':
@@ -428,6 +433,38 @@ case 'journal_clear':
     foreach (glob(LBPDATADIR . '/pictures/*.jpg') ?: array() as $f) @unlink($f);
     @unlink(LBPDATADIR . '/wrong.json');
     out(array('ok' => true));
+
+case 'backup':
+    $pd = json_decode((string)@file_get_contents(LBHOMEDIR . '/data/system/plugindatabase.json'), true);
+    $version = '';
+    foreach (isset($pd['plugins']) && is_array($pd['plugins']) ? $pd['plugins'] : array() as $p) if (isset($p['folder'], $p['version']) && $p['folder'] === basename(LBPBINDIR)) $version = (string)$p['version'];
+    $j = !empty($in['journal']);
+    out(array('ok' => true, 'backup' => kz_backup($cfg, $version, !empty($in['secrets']), $j ? kz_json(LBPDATADIR . '/journal.json', array()) : null, $j ? kz_json(LBPDATADIR . '/wrong.json', array()) : array())));
+
+case 'restore':
+    $b = isset($in['backup']) ? $in['backup'] : null;
+    try {
+        list($new, $missing) = kz_restore($b, $cfg);
+        list($rows, $wrong) = kz_restore_journal($b, kz_json(LBPDATADIR . '/journal.json', array()), function ($n) { return is_file(LBPDATADIR . '/pictures/' . $n); }, 5000);
+    } catch (KzBackupError $e) { fail($e->getMessage()); }
+    $um = umask(0077);
+    $put = function ($p, $d) { return file_put_contents("$p.tmp", json_encode($d, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), LOCK_EX) !== false && rename("$p.tmp", $p); };
+    if (!$put(KZ_BEFORE, $cfg)) fail('Bisherige Einstellungen nicht sicherbar, es wurde nichts verändert');
+    if (!empty($b['journal'])) {
+        if ($wrong && !$put(LBPDATADIR . '/wrong.json', (object)(kz_json(LBPDATADIR . '/wrong.json', array()) + $wrong)) || !$put(LBPDATADIR . '/journal.json', $rows)) fail('Protokoll nicht speicherbar, die Einstellungen wurden nicht verändert');
+    }
+    umask($um);
+    if (!kz_save_config($new)) fail('Einstellungen nicht speicherbar');
+    foreach (glob(KZ_RAM . '/{last,preview,raw,flash}_*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);         // the hidden areas may be others now
+    out(array('ok' => true, 'config' => masked($new), 'missing' => $missing));
+
+case 'restore_undo':
+    $old = kz_json(KZ_BEFORE, array());
+    if (!isset($old['cameras'], $old['vehicles'])) fail('Frühere Einstellungen nicht gefunden');
+    if (!kz_save_config($old)) fail('Einstellungen nicht speicherbar');
+    @unlink(KZ_BEFORE);
+    foreach (glob(KZ_RAM . '/{last,preview,raw,flash}_*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);
+    out(array('ok' => true, 'config' => masked($old)));
 
 case 'journal_csv':
     header('Content-Type: text/csv; charset=utf-8');

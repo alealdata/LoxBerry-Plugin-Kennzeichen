@@ -1381,6 +1381,46 @@ class Focus(unittest.TestCase):
         d.on_turned(c)                                                      # it was the test, not the camera
         self.assertEqual(self.jobs(d), [])
 
+    def test_weather(self):
+        """fog: an error instead of a wrong departure"""
+        if os.path.exists(kz.CLEAR_FILE):
+            os.remove(kz.CLEAR_FILE)
+        d, c = self.daemon()
+        d.clear = {}
+        said = []
+        self.addCleanup(setattr, kz, "notify", kz.notify)
+        kz.notify = said.append
+        d.cfg["notify"].update(enabled=True, camera=True)
+        cam, two = d.cfg["cameras"][0], [{"id": 1}, {"id": 2}]
+        go = lambda value, exp, known, read=False, gate=False: d.bad_weather(c, cam, {"clear": [value, "d2"]}, exp, known, read, gate)  # noqa: E731
+        for _ in range(6):
+            self.assertFalse(go(40, two[:1], {1: 0}, True))
+        for light, bad in (("d4", True), ("n2", False)):                    # brighter by the fog; nothing known about the night
+            self.assertEqual(d.bad_weather(c, cam, {"clear": [10, light]}, two[:1], {}, False, False), bad)
+            c.hazy = c.hazy_ts = 0
+        self.assertFalse(go(39, two[:1], {}))                               # clear view: the car has left
+        self.assertTrue(go(10, two[:1], {}))
+        self.assertEqual((c.weather, said), (0, []))
+        self.assertTrue(go(10, two[:1], {}))
+        self.assertTrue(c.weather and "Schlechtwetter" in said[0])
+        self.assertTrue(go(10, two[:1], {}))
+        self.assertEqual((len(said), len(c.recheck) <= 4), (1, True))
+        with self.assertRaises(kz.focus.FocusError):
+            c.presence[1] = {"present": 1, "pos": [.5, .2]}
+            self.addCleanup(setattr, kz.tune, "mode", kz.tune.mode)
+            kz.tune.mode = lambda n, t: "day"
+            d.tune_test(c, cam, type("C", (), {"night": lambda s: False})())
+        self.assertFalse(go(12, two[:1], {1: 0}, True))                     # a plate can be read: no error
+        self.assertEqual((c.weather, c.hazy), (0, 0))
+        self.assertTrue(go(40, two, {}))                                    # snow: both at once
+        self.assertTrue(go(40, two, {}))
+        self.assertTrue(c.weather)
+        self.assertFalse(go(40, two, {}, gate=True))
+        c.hazy_ts = time.time() - kz.GONE_S - 1                             # that long: they have really left
+        self.assertFalse(go(40, two, {}))
+        self.assertFalse(go(40, two, {}))
+        self.assertEqual(c.weather, 0)
+
     def test_tune_day(self):
         """one set of values for daylight and floodlight: only what is good in both"""
         T = kz.tune
@@ -1422,6 +1462,18 @@ class Focus(unittest.TestCase):
         self.assertEqual((cam.v, c.tune["day"].get("applied")), (start, None))
         d.do_tune("e", "Kamerawerte zurück")
         self.assertEqual(cam.v["iso"], 8)
+        now[0] = "light"                                                    # the button of another light
+        d.do_tune("e", "Kameratest day")
+        self.assertEqual((c.tune["ok"], c.tune["testing"]), (False, False))
+        self.assertIn("Tageslicht", c.tune["text"])
+        d.do_tune("e", "Kameratest dark")
+        self.assertIn("Scheinwerfer am Haus aus", c.tune["text"])
+        d.do_tune("e", "Kameratest light")
+        self.assertEqual((c.tune["ok"], "„Scheinwerfer“ fertig" in c.tune["text"]), (True, True))
+        d.worker.call = lambda req, timeout, on_frame=None: {"ok": True, "scores": {"1": .05}}
+        d.do_tune("e", "Kameratest light")
+        self.assertEqual((c.tune["ok"], c.tune["testing"], "Schlechtwetter" in c.tune["text"]), (False, False, True))
+        now[0] = "day"
         n = [0]                                                             # a cloud, or the floodlight goes out
         def drift(req, timeout, on_frame=None):
             n[0] += 1
@@ -1527,6 +1579,43 @@ class Movement(unittest.TestCase):
         self.assertFalse(presence.same_place(ref, worker.place(noisy(base), pos, width)))
         self.assertFalse(presence.same_place(ref, worker.place(np.zeros_like(car), pos, width)))
         self.assertEqual(worker.place(car, (2, 2), width), [])
+
+    def test_new_car(self):
+        """a car that already stands there in the first picture: looked for at once where the picture has changed since the last scan"""
+        import numpy as np
+        import queue
+        from unittest import mock
+        img = np.random.RandomState(1).randint(60, 120, (9, 16, 3), np.uint8).repeat(160, 0).repeat(160, 1)
+        car, asked = img.copy(), []
+        car[250:550, 1800:2300] = 20
+
+        class Src:
+            view = None
+
+            def __init__(self, i): self.i = i
+            def grab(self): time.sleep(0.05); return self.i.copy()
+            def close(self): pass
+        fake = mock.Mock()
+        fake.analyze = lambda i, roi, parts=None, tile=840: asked.append(parts) or ([{"text": "W12345X", "conf": .99, "weakest": .9, "box": [2000, 390, 2100, 410], "region": ""}] if i[400, 2050, 0] == 20 else [])
+        req = {"camera": {"id": "neu", "url": "x"}, "vehicles": [{"id": 1, "name": "x", "plate": "W-12345X", "enabled": True}], "seconds": 2, "wait": 0, "expect": []}
+        worker.ENDS.clear()
+        with mock.patch.object(worker, "analyzer", lambda *a: fake), mock.patch.object(worker, "answer", lambda **k: None), mock.patch.object(worker, "open_camera", side_effect=[Src(img), Src(car)]):
+            worker.scan(req, queue.Queue())
+            self.assertFalse(asked[0])                                      # nothing to compare with: the whole picture
+            asked.clear()
+            worker.scan(req, queue.Queue())
+        self.assertTrue(asked[0] and len(asked[0]) <= 3)
+        self.assertEqual((len(asked[1]), asked[1][0][2]), (1, 560))         # the second reading around the plate
+
+    def test_clear(self):
+        import cv2
+        import numpy as np
+        W, r = worker, np.random.RandomState(1)
+        img = cv2.GaussianBlur(r.randint(0, 255, (900, 1600, 3), np.uint8), (0, 0), 6).astype(np.float32)
+        img = np.clip((img - img.mean()) * 4 + 110, 1, 255)
+        fog = img * 0.25 + 190 * 0.75
+        good, bad = W.clearness(img.astype(np.uint8), {}), W.clearness(fog.astype(np.uint8), {})
+        self.assertLess(bad[0], 0.4 * good[0])
 
     def test_light(self):
         """floodlight: other picture, but the parked car is at its place, so the camera has not turned"""

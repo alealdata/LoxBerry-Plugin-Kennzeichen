@@ -43,7 +43,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.12"
+VERSION = "0.9.13"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -67,6 +67,7 @@ VIEWS_FILE = os.path.join(DATADIR, "views.json")              # what the camera 
 TUNE_FILE = os.path.join(DATADIR, "tune.json")                # picture settings of the camera: old values, proposal
 FOCUS_FILE = os.path.join(DATADIR, "focus.json")              # usual sharpness of each camera by day and by night
 TUNE_WAIT_S = 5
+TESTS = {"Kameratest": "", "Kameratest dark": "dark", "Kameratest light": "light", "Kameratest day": "day"}
 SOFT_CONF = 0.5                                                # readings of an own plate below that are worthless
 IDLE_MAX, IDLE_S, IDLE_LONG_S = 3, 20, 120                    # alarms without a result before the next one waits, by how much more each time
 PRESENCE_FILE = os.path.join(DATADIR, "presence.json")
@@ -74,6 +75,9 @@ JOURNAL_MAX = 5000
 COURIER_S = 45                 # how often to look whether the delivery vehicle is still there
 COURIER_MAX_S, VISIT_MAX_S = 1800, 4 * 3600
 DOOR_S, DOOR_RECHECK_S = 40, (60, 150)                     # a garage door moves long before or after the car is in the picture
+CLEAR_FILE = os.path.join(DATADIR, "clear.json")              # usual contrast of each camera by kind of light
+HAZE, CLEAR_KEEP, CLEAR_MIN, GONE_S = 0.5, 60, 6, 1800         # hazy below this share, readings kept and needed, how long it may be the weather that all cars are gone
+WEATHER = "Keine Auswertung möglich, vermutlich wegen Schlechtwetter (Nebel, starker Regen oder Schnee)"
 SHARP_KEEP, SHARP_MIN, SHARP_BAD, SHARP_TIMES = 150, 6, 0.6, 3  # readings kept, needed to know the usual value, blurred below this share, times in a row
 TURN_GAP_S, TURN_DAY = 120, 20                             # the same after the camera has moved
 FOCUS_GAP_S, FOCUS_DAY = 2 * 3600, 3                       # by itself not more often than this
@@ -515,6 +519,7 @@ class Camera:
         self.courier, self.said, self.day = None, {}, ""
         self.hold_until, self.last_seen, self.fails = 0, {}, 0
         self.error, self.last_scan, self.turned = "", {}, None
+        self.hazy, self.hazy_ts, self.weather = 0, 0, 0        # scans without a view in a row, since when, shown as error since
         self.presence, self.recheck = {}, []
         self.sent, self.full = {}, 0
         self.watcher, self.flash = None, {}                    # headlight flash: process and what the page shows
@@ -552,7 +557,7 @@ class Daemon:
         self.tune_ts = 0
         self.onvif = {}                                       # camera id: subscription to the alarms of this camera
         self.looker, self.look_ts = None, 0
-        self.sharp = read_json(FOCUS_FILE, {}) or {}
+        self.sharp, self.clear = read_json(FOCUS_FILE, {}) or {}, read_json(CLEAR_FILE, {}) or {}
         self.watched = {}                                     # last value of the additional triggers
         self.speak_q, self.spoken, self.speech = queue.Queue(maxsize=20), read_json(SPOKEN_FILE, {}) or {}, {}
 
@@ -722,7 +727,7 @@ class Daemon:
 
     def on_sharp(self, c, m):
         cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), {})
-        if c.tune.get("busy"):                                 # not the usual picture
+        if c.tune.get("busy") or c.weather:                    # not the usual picture; focusing does not help against fog
             return
         d, ref = self.usual(c.id, m)
         bad = bool(ref and m["value"] < SHARP_BAD * ref)
@@ -823,7 +828,7 @@ class Daemon:
     def ask_tune(self, cid, what):
         c = self.cams.get(cid)
         if c and not c.tune.get("busy"):
-            self.tune_state(c, busy=True, text="Test startet" if what == "Kameratest" else "Alte Werte werden eingestellt" if what.endswith("zurück") else "Werte werden übernommen")
+            self.tune_state(c, busy=True, text="Test startet" if what in TESTS else "Alte Werte werden eingestellt" if what.endswith("zurück") else "Werte werden übernommen")
             self.jobs.put((cid, what))
 
     def tune_check(self):
@@ -845,10 +850,10 @@ class Daemon:
         try:
             ctl = tune.Camera(cam)
             d = self.tuned(cid)
-            if what == "Kameratest":
+            if what in TESTS:
                 if d.get("testing") is not None:
                     raise focus.FocusError("Zuerst müssen die alten Werte zurückgestellt werden")
-                text = self.tune_test(c, cam, ctl)
+                text = self.tune_test(c, cam, ctl, TESTS[what])
             elif what == "Kameratest zurück":
                 ctl.write(d.get("testing") or {})
                 self.tuned(cid, testing=None)
@@ -867,7 +872,7 @@ class Daemon:
                     self.tuned(cid, part, old={k: now[k] for k in found if k in now}, applied=found if part == "day" else True)
                 ctl.write(found)
                 text = "Neue Werte übernommen"
-            if what != "Kameratest":                           # the usual sharpness is another one now
+            if what not in TESTS:                           # the usual sharpness is another one now
                 self.sharp.pop(cid, None)
                 self.save_sharp()
             log("INFO", "%s: Kamerawerte: %s" % (cid, text))
@@ -881,16 +886,24 @@ class Daemon:
             c.tuned_at = time.time()
             c.recheck = sorted(c.recheck + [time.time() + 5])       # alarms were ignored meanwhile
 
-    def tune_test(self, c, cam, ctl):
+    def tune_test(self, c, cam, ctl, want=""):
+        """want: the light the user has chosen, empty = whatever there is now"""
         cars = [{"id": i, "pos": p["pos"]} for i, p in c.presence.items()
                 if p.get("present") and p.get("pos") and not p.get("hidden") and not presence.inside(p["pos"], cam.get("zone"))]
         if not cars:
             raise focus.FocusError("Zum Messen muss mindestens ein eigenes Auto sichtbar geparkt sein")
         night, r, t0 = ctl.night(), self.cfg["recognition"], time.time()
         mode, part = tune.mode(night, t0), "night" if night else "day"
+        if want and mode != want:
+            raise focus.FocusError("Test „%s“ nicht möglich: %s" % (tune.MODES[want], {
+                "dark": "Die Kamera ist im Nachtmodus. Schalte zuerst die Scheinwerfer am Haus ein und warte eine halbe Minute" if want == "light" else "Es ist dunkel. Bitte am Tag testen",
+                "light": "Es ist dunkel. Bitte am Tag testen" if want == "day" else "Die Kamera zeigt gerade ein Farbbild. Schalte zuerst die Scheinwerfer am Haus aus und warte eine halbe Minute",
+                "day": "Es ist noch hell. Bitte nach Einbruch der Dunkelheit testen"}[mode]))
         d = self.tuned(c.id).get(part) or {}
+        if c.weather:
+            raise focus.FocusError(WEATHER + ". Bitte bei guter Sicht testen")
         if night and d.get("applied"):
-            raise focus.FocusError("Die Werte für Dunkelheit sind schon übernommen. Für einen neuen Test zuerst „Wieder wie vorher“ anklicken")
+            raise focus.FocusError("Die Werte für Dunkelheit sind schon übernommen. Für einen neuen Test zuerst „Werte zurücksetzen“ anklicken")
 
         def measure():
             for again in (True, False):
@@ -927,6 +940,8 @@ class Daemon:
             now = ctl.read()
             if all(now.get(k) == n for k, n in old.items()):   # otherwise tune_check goes on trying
                 self.tuned(c.id, testing=None)
+        if max(row["score"] for row in (x["rows"] if night else rows)) < 0.3:
+            raise focus.FocusError("Test nicht auswertbar: Die Kennzeichen der geparkten Autos waren mit keiner Einstellung lesbar. Vermutlich liegt es am Schlechtwetter (Nebel, starker Regen, Schnee) oder an Schmutz auf Kamera oder Kennzeichen. Es gelten wieder die Werte von vorher")
         if night:
             rows = x["rows"]
             self.tuned(c.id, "night", ts=int(time.time()), old=old, before=x["before"], after=x["after"], rows=rows, found=x["found"] or None)
@@ -936,7 +951,7 @@ class Daemon:
             log("INFO", "%s: Kamerawerte (%s): %s: %d %%" % (c.id, tune.MODES[mode], row["text"], round(100 * row["score"])))
         self.tune_state(c, busy=True)
         better = c.tune[part].get("found") and not c.tune[part].get("applied")
-        return "Test bei %s fertig. Es gelten wieder die Werte von vorher%s" % (tune.MODES[mode], "" if better or d.get("applied") else ". Besser als bisher geht es nicht")
+        return "Test „%s“ fertig. Es gelten wieder die Werte von vorher%s" % (tune.MODES[mode], "" if better or d.get("applied") else ". Besser als bisher geht es nicht")
 
     def on_value(self, topic, payload, retained):
         self.proofs.message(topic, payload, retained)
@@ -1000,7 +1015,7 @@ class Daemon:
         except OSError:
             return
         for n in names:
-            m = re.match(r"^(?:scan|flash|flashmail|focus|focusok|tune|tuneset|tuneundo|tunedayset|tunedayundo)\.([a-z0-9_]{1,20})$", n)
+            m = re.match(r"^(?:scan|flash|flashmail|focus|focusok|tune|tunedark|tunelight|tuneday|tuneset|tuneundo|tunedayset|tunedayundo)\.([a-z0-9_]{1,20})$", n)
             path = os.path.join(QUEUE_DIR, n)
             try:
                 age = time.time() - os.path.getmtime(path)
@@ -1014,7 +1029,7 @@ class Daemon:
                     if m.group(1) in self.cams:
                         self.cams[m.group(1)].focus, self.cams[m.group(1)].blur = {}, 0
                 elif n.startswith("tune"):
-                    self.ask_tune(m.group(1), {"tune": "Kameratest", "tuneset": "Kamerawerte", "tuneundo": "Kamerawerte zurück", "tunedayset": "Kamerawerte Tag", "tunedayundo": "Kamerawerte Tag zurück"}[n.split(".")[0]])
+                    self.ask_tune(m.group(1), {"tune": "Kameratest", "tunedark": "Kameratest dark", "tunelight": "Kameratest light", "tuneday": "Kameratest day", "tuneset": "Kamerawerte", "tuneundo": "Kamerawerte zurück", "tunedayset": "Kamerawerte Tag", "tunedayundo": "Kamerawerte Tag zurück"}[n.split(".")[0]])
                 elif n.startswith("focus."):
                     c = self.cams.get(m.group(1))
                     if c and not c.focus.get("busy"):
@@ -1068,6 +1083,9 @@ class Daemon:
         res = {}
         reported, times, repeat = set(), [], self.cfg["repeat_minutes"] * 60
         tracks, view, r_min, final, spots, held, looks, fixes = {}, [], r["min_conf"], set(), {}, set(), {}, {}
+        # behind the garage door nothing can be seen: do not search there
+        expected = [{"id": i, "pos": p["pos"], "width": p.get("width"), "look": p.get("look"), "fix": p.get("fix")} for i, p in c.presence.items()
+                    if p.get("present") and p.get("pos") and not p.get("hidden") and not presence.inside(p["pos"], cam.get("zone"))]
         soft = {}                                              # own vehicles that were read, but not clearly: headlights dazzle the camera
         c.vals["busy"], c.late = 1, 0
         before = self.situation(c)
@@ -1124,9 +1142,7 @@ class Daemon:
             res = self.worker.call({"cmd": "scan", "camera": with_views(cam), "seconds": seconds, "interval": r["interval"],
                                     "threads": r["threads"], "out": picture_file(cid), "vehicles": self.cfg["vehicles"],
                                     "tolerant": r["tolerant"], "whole": r["whole"], "show_unknown": self.cfg["keep_unknown"],
-                                    # behind the garage door nothing can be seen: do not search there
-                                    "expect": [{"id": i, "pos": p["pos"], "width": p.get("width"), "look": p.get("look"), "fix": p.get("fix")} for i, p in c.presence.items()
-                                               if p.get("present") and p.get("pos") and not p.get("hidden") and not presence.inside(p["pos"], cam.get("zone"))],
+                                    "expect": expected,
                                     # after a trigger the car may still be on its way, otherwise do not wait
                                     "wait": seconds if by_hand else 0}, seconds + 150, on_frame)
             self.worker_error = ""
@@ -1150,7 +1166,10 @@ class Daemon:
                     fixes = {i: [t.last[0], t.last[1], t.width] for i, t in tracks.items() if i in ok and i not in held and t.visible}
                 likely = self.likely(c, cam, soft, set(ok) | held, door or c.gate > t0 - GATE_S, vote)
                 tracks.update({i: soft[i]["track"] for i in likely})
-                self.update_presence(c, cam, {i: t for i, t in tracks.items() if i in ok or i in held or i in likely}, view, source, t0, looks, fixes)
+                known = {i: t for i, t in tracks.items() if i in ok or i in held or i in likely}
+                if self.bad_weather(c, cam, res, expected, known, bool(ok or likely), door or c.gate > t0 - GATE_S):
+                    view = []                                  # who cannot be seen now has not left
+                self.update_presence(c, cam, known, view, source, t0, looks, fixes)
                 if door:
                     c.recheck = sorted(c.recheck + [time.time() + s for s in DOOR_RECHECK_S])
         except WorkerError as e:
@@ -1166,7 +1185,7 @@ class Daemon:
             if not road and time.time() - c.said.get("unknown", 0) > 900:
                 c.said["unknown"] = time.time()
                 self.speak("unknown")
-        result = "erkannt" if vote.confirmed_known() else "unbekannt" if foreign else "unsicher" if vote.unsure() or vote.confirmed_unknown() else "nichts"
+        result = "wetter" if c.weather and not vote.confirmed_known() else "erkannt" if vote.confirmed_known() else "unbekannt" if foreign else "unsicher" if vote.unsure() or vote.confirmed_unknown() else "nichts"
         c.last_scan = {"ts": int(t0), "frames": vote.frames, "seconds": round(time.time() - t0, 1), "result": result,
                        "ms": int(sum(times) / len(times)) if times else 0}
         if not c.error and not self.worker_error:
@@ -1180,6 +1199,38 @@ class Daemon:
         elif source != "Nachkontrolle":
             c.idle += 1
         self.take_shots(c)                                     # last, so that no message has to wait for it
+
+    def bad_weather(self, c, cam, res, expected, known, read, gate):
+        """-> True: this scan says nothing about who is there. The picture has much less contrast than usual in this light and no own plate
+        could be read, or all parked cars (at least two) vanished at once without driving. The error is shown from the second time on"""
+        value, light = res.get("clear") or (None, "")
+        vals, now = self.clear.get(c.id, {}).get(light, []), time.time()
+        middle = lambda v: sorted(v)[len(v) // 2]  # noqa: E731
+        # fog also makes the picture brighter: a brightness not known yet is compared with the least contrast that is usual by day or by night
+        others = [middle(v) for k, v in self.clear.get(c.id, {}).items() if k[:1] == light[:1] and len(v) >= CLEAR_MIN]
+        usual = middle(vals) if len(vals) >= CLEAR_MIN else min(others or [0])
+        hazy = bool(value is not None and usual and value < HAZE * usual and not read)
+        gone = len(expected) >= 2 and not known and not gate and not c.turned and now - (c.hazy_ts or now) < GONE_S
+        if not hazy and not gone:
+            if c.weather:
+                log("INFO", "%s: Sicht ist wieder gut" % c.id)
+            c.hazy, c.hazy_ts, c.weather = 0, 0 if known or not expected else c.hazy_ts, 0
+            if read and value and not c.tune.get("busy"):      # only pictures in which a plate can be read are usual ones
+                self.clear = {i: x for i, x in self.clear.items() if i in self.cams}
+                self.clear.setdefault(c.id, {})[light] = (vals + [value])[-CLEAR_KEEP:]
+                try:
+                    write_json(CLEAR_FILE, self.clear)
+                except OSError as e:
+                    log("WARNING", "Kontrastwerte nicht speicherbar: %s" % e)
+            return False
+        c.hazy, c.hazy_ts = c.hazy + 1, c.hazy_ts or now
+        if c.hazy >= 2 and not c.weather:
+            c.weather = int(now)
+            log("WARNING", "%s: %s. %s" % (c.id, WEATHER, "Kontrast %s statt %s" % (value, usual) if hazy else "Alle geparkten Autos sind auf einmal nicht mehr zu sehen"))
+            if self.cfg["notify"]["enabled"] and self.cfg["notify"]["camera"]:
+                notify("Kennzeichenerkennung, Kamera %s: %s." % (cam.get("name") or c.id, WEATHER))
+        c.recheck = sorted(c.recheck + [now + (60 if c.hazy < 2 else 600)])[:4]       # tells by itself when the view is good again
+        return True
 
     def soften(self, soft, p, v, w, h):
         """collects the readings of own vehicles that are not good enough one by one"""
@@ -1840,7 +1891,7 @@ class Daemon:
               "proofs": {str(v["id"]): self.proof_state(v) for v in self.cfg["vehicles"] if v["access"]["proofs"]}}
         for c in list(self.cams.values()):
             st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan, "flash": c.flash,
-                                   "onvif": dict(self.onvif[c.id].state) if c.id in self.onvif else None, "look": c.look, "focus": c.focus, "tune": c.tune, "picture_ts": picture_time(c.id), "turned": c.turned,
+                                   "onvif": dict(self.onvif[c.id].state) if c.id in self.onvif else None, "look": c.look, "focus": c.focus, "tune": c.tune, "weather": c.weather, "picture_ts": picture_time(c.id), "turned": c.turned,
                                    "presence": {str(i): {"present": p.get("present"), "since": p.get("since", 0), "hidden": bool(p.get("hidden"))} for i, p in c.presence.items()}}
         write_json(STATE_FILE, st)
 
@@ -2119,11 +2170,11 @@ def main():
             out = {"ok": True, "message": "An %s gesendet" % z["name"]}
         elif a.action == "proofs":
             out = {"ok": True, "list": proofs.suggest(*proofs.known())}
-        elif a.action in ("trigger", "flash-test", "flash-mail", "focus", "focus-ok", "tune", "tune-set", "tune-undo", "tune-day-set", "tune-day-undo"):
+        elif a.action in ("trigger", "flash-test", "flash-mail", "focus", "focus-ok", "tune", "tune-dark", "tune-light", "tune-day", "tune-set", "tune-undo", "tune-day-set", "tune-day-undo"):
             if not re.match(r"^[a-z0-9_]{1,20}$", a.camera):
                 raise ValueError("Kamera fehlt")
             os.makedirs(QUEUE_DIR, exist_ok=True)
-            open(os.path.join(QUEUE_DIR, {"trigger": "scan.", "flash-test": "flash.", "flash-mail": "flashmail.", "focus": "focus.", "focus-ok": "focusok.", "tune": "tune.", "tune-set": "tuneset.", "tune-undo": "tuneundo.", "tune-day-set": "tunedayset.", "tune-day-undo": "tunedayundo."}[a.action] + a.camera), "w").close()
+            open(os.path.join(QUEUE_DIR, {"trigger": "scan.", "flash-test": "flash.", "flash-mail": "flashmail.", "focus": "focus.", "focus-ok": "focusok.", "tune": "tune.", "tune-dark": "tunedark.", "tune-light": "tunelight.", "tune-day": "tuneday.", "tune-set": "tuneset.", "tune-undo": "tuneundo.", "tune-day-set": "tunedayset.", "tune-day-undo": "tunedayundo."}[a.action] + a.camera), "w").close()
             out = {"ok": True}
         elif a.action == "info-mail":
             with open(a.file, encoding="utf-8") as f:

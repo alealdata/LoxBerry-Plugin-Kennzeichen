@@ -68,7 +68,7 @@ class H(BaseHTTPRequestHandler):
                      "values": {"known": 1, "busy": 0, "courier": 1, "courier_day_1": 2, "courier_day_3": 1, "courier_day_24": 2}, "texts": {"vehicle": "Enyaq", "courier_name": "GLS"}, "error": "", "presence": {"1": {"present": 1, "since": now - 700}, "2": {"present": 0, "since": now - 90000}}, "picture_ts": 0 if EMPTY else 1798458000, "last_scan": {"ts": now - 8, "frames": 2, "seconds": 2.9, "ms": 410, "result": "erkannt"}}}},
                  "events": [{"ts": now - 8, "camera": "einfahrt", "vehicle": "Enyaq", "conf": 99}, {"ts": now - 900, "camera": "einfahrt", "vehicle": "unbekannt", "conf": 93}]}
             r["state"]["proofs"] = {"1": [{"name": p["name"], "ok": p["kind"] == "state", "why": "" if p["kind"] == "state" else "nicht gedrückt"} for p in CFG["vehicles"][0].get("access", {}).get("proofs", [])]} if CFG["vehicles"] else {}
-            r["state"]["cameras"]["einfahrt"]["tune"] = TU
+            r["state"]["cameras"]["einfahrt"].update(tune=TU, weather=now - 600 if os.environ.get("FOG") else 0)
             if FL["ts"]:
                 age = now - FL["ts"]
                 r["state"]["cameras"]["einfahrt"]["flash"] = {"running": age < 5, "ready": age > 1, "test": True, "ts": FL["ts"], "hits": [{"ts": now, "n": 2, "grey": False}] if age > 2 else [], "fps": 14.8, "error": "", **({"mail": "wait" if age < 7 else "sent"} if FL.get("mail") else {})}
@@ -129,12 +129,16 @@ class H(BaseHTTPRequestHandler):
             r = {"ok": True, "config": CFG}
         elif a == "focus_test":
             r = {"ok": True, "message": "Zugang klappt. Fokus steht auf 47 %"}
+        elif a == "backup":
+            r = {"ok": True, "backup": {"type": "kennzeichen-sicherung", "format": 1, "ts": now, "config": CFG, "journal": []}}
+        elif a == "restore":
+            r = {"ok": True, "config": CFG, "missing": ["Einfahrt"]}
         elif a == "tune":
             rows = [{"text": "WDR ein, ISO-Obergrenze 8", "score": .62}, {"text": "WDR aus, ISO-Obergrenze 8", "score": .7}, {"text": "WDR aus, ISO-Obergrenze 12", "score": .94}]
             night = {"ts": now, "rows": [{"text": "wie bisher", "score": .89}, {"text": "ISO-Obergrenze 6", "score": 1}], "found": {"iso": 6}, "old": {"iso": 8}, "applied": True}
             day = {"found": {"dwdr": 0, "diso": 12}, "old": {"dwdr": 1, "diso": 8}, "applied": q["do"] == "dayset", "modes": {"light": {"ts": now, "rows": rows}}}
             TU.clear()
-            TU.update(ok=True, busy=False, text="Test bei Licht am Haus fertig. Es gelten wieder die Werte von vorher" if q["do"] == "test" else "Erledigt", night=night, day=day)
+            TU.update(ok=True, busy=False, text="Test „Scheinwerfer“ fertig. Es gelten wieder die Werte von vorher" if q["do"] in ("dark", "light", "day") else "Erledigt", night=night, day=day)
             r = {"ok": True}
         elif a == "focus":
             r = {"ok": True}

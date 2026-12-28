@@ -21,7 +21,7 @@ VALUES = {"wdr": ("getvideoattr", "setvideoattr", "wdrmodenight", 0, 1),
           "diso": ("getimageattr", "setimageattr", "isomax", 1, 32)}
 NAMES = {"wdr": "WDR bei Nacht", "ir": "Infrarot-Stärke", "iso": "ISO-Obergrenze", "dwdr": "WDR", "diso": "ISO-Obergrenze"}
 KEYS = {"night": ("wdr", "ir", "iso"), "day": ("dwdr", "diso")}
-MODES = {"dark": "Dunkelheit", "light": "Licht am Haus", "day": "Tageslicht"}
+MODES = {"dark": "Dunkelheit", "light": "Scheinwerfer", "day": "Tageslicht"}
 DRIFT = 0.15                                                   # the same values read this differently: the light has changed
 NO_RIGHT = ("Kamera erlaubt diesem Benutzer das Ändern der Bildeinstellungen nicht. Trage bei „Zugang zum Steuern und für ONVIF“ einen "
             "Benutzer ein, der Einstellungen ändern darf")

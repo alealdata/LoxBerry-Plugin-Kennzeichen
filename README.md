@@ -63,7 +63,11 @@ Dass etwas abgegeben wurde, sieht das Plugin nicht; es schließt aus dem Anhalte
 
 **Bildschärfe** (Reiter Kameras, ab 0.9.7): Das Plugin überwacht die Schärfe und stellt die Kamera auf Wunsch scharf, auch nachdem sie sich bewegt hat (`bin/focus.py`): INSTAR, ONVIF oder eigene Adresse, bei Bedarf mit einem eigenen Zugang zum Steuern.
 
-**Kamera für Kennzeichen einstellen** (ab 0.9.10, INSTAR 2K+): testet an den geparkten eigenen Autos WDR, Infrarot-Stärke und ISO-Obergrenze, getrennt bei Dunkelheit, Licht am Haus und Tageslicht (ab 0.9.12), schlägt Werte vor und stellt auf Wunsch alles zurück (`bin/tune.py`).
+**Kamera für Kennzeichen einstellen** (ab 0.9.10, INSTAR 2K+): testet an den geparkten eigenen Autos WDR, Infrarot-Stärke und ISO-Obergrenze, getrennt bei Dunkelheit, mit Scheinwerfern am Haus und bei Tageslicht, je mit eigenem Knopf (ab 0.9.13), schlägt Werte vor und stellt auf Wunsch alles zurück (`bin/tune.py`).
+
+**Schlechtwetter** (ab 0.9.13): Ist bei Nebel, starkem Regen oder Schnee kein Kennzeichen lesbar, erscheint eine Fehlermeldung, und geparkte Autos bleiben solange „da“. Das Plugin schließt aus dem Bild auf das Wetter.
+
+**Sicherung** (ab 0.9.13): Einstellungen und auf Wunsch das Protokoll als Datei herunterladen und wieder einspielen, Passwörter nur auf Wunsch.
 
 **Garage** (ab 0.9.6): Ein Auto, das von der Straße hereinfährt und verschwindet, gilt als da, bis es beim Wegfahren gesehen wird. Entschieden wird nach der Fahrtrichtung (Grundstück und Garage einzeichnen) und nach dem Kontakt am Garagentor.
 

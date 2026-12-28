@@ -56,7 +56,7 @@ function statusBar() {
 }
 
 // ------------------------------------------------------------------ overview
-const RESULT = { erkannt: ["bekanntes Fahrzeug", "ok"], unbekannt: ["unbekanntes Fahrzeug", "warn"], unsicher: ["Kennzeichen nicht sicher lesbar", "warn"], nichts: ["kein Kennzeichen gesehen", "grey"] };
+const RESULT = { erkannt: ["bekanntes Fahrzeug", "ok"], unbekannt: ["unbekanntes Fahrzeug", "warn"], unsicher: ["Kennzeichen nicht sicher lesbar", "warn"], nichts: ["kein Kennzeichen gesehen", "grey"], wetter: ["keine Auswertung, Sicht zu schlecht", "warn"] };
 const since = ts => { const d = new Date(ts * 1000), same = new Date(D.now * 1000).toDateString() === d.toDateString(); return d.toLocaleString("de-AT", same ? { hour: "2-digit", minute: "2-digit" } : { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }); };
 // the picture elements stay the same between two refreshes, so nothing flickers or loads again
 const PICS = {};
@@ -243,25 +243,24 @@ function tuneBox(id, el) {
   const table = rows => `<table class="kz-table"><tr><th>Einstellung</th><th>Sicher gelesen</th></tr>${rows.map((r, i) => `<tr><td>${esc(r.text)}${i || r.text === "wie bisher" ? "" : " (wie bisher)"}</td><td>${pct(r.score)}</td></tr>`).join("")}</table>`;
   const draw = (x, error) => {
     const n = x.night || {}, d = x.day || {}, m = d.modes || {}, off = x.busy || x.testing ? "disabled" : "";
-    const line = (name, rows, ts, how) => `<tr><td>${name}</td><td>${rows ? `<span class="kz-badge ok">getestet</span> ${ts ? esc(since(ts)) : ""}` : `<span class="kz-badge grey">fehlt noch</span> ${how}`}</td></tr>`;
+    const line = (name, key, rows, ts, how) => `<tr><td>${name}</td><td>${rows ? `<span class="kz-badge ok">getestet</span> ${ts ? esc(since(ts)) : ""}` : `<span class="kz-badge grey">fehlt noch</span> ${how}`}</td><td><button class="kz-btn small ghost" type="button" data-do="${key}" aria-label="${name} testen" ${off}>Testen</button></td></tr>`;
     // one set of values of the camera: result, proposal, buttons
     const set = (name, found, applied, old, a, b, note) => found ? `<p><b>${name}, ${applied ? "übernommen" : "Vorschlag"}:</b> ${list(found)}${applied && old ? `<br>Vorher: ${list(old)}` : ""}${note}</p>
-      <div class="kz-row"><button class="kz-btn small" type="button" data-do="${applied ? b : a}" ${off}>${applied ? "Wieder wie vorher" : "Übernehmen"}</button></div>` : "";
+      <div class="kz-row"><button class="kz-btn small" type="button" data-do="${applied ? b : a}" ${off}>${applied ? "Werte zurücksetzen" : "Übernehmen"}</button></div>` : "";
     const open = ["light", "day"].filter(k => !m[k]), tested = Object.keys(m).length;
     const pick = d.found && !d.applied ? d.found : null;
-    const why = pick && open.length ? `<br><small>${open[0] === "day" ? "Bei Tageslicht" : "Mit Licht am Haus"} noch nicht getestet. Die Werte gelten für beides, teste am besten zuerst dort.</small>` : "";
+    const why = pick && open.length ? `<br><small>${open[0] === "day" ? "Bei Tageslicht" : "Mit Scheinwerfern"} noch nicht getestet. Die Werte gelten für beides, teste am besten zuerst dort.</small>` : "";
     el.innerHTML = `<h4>Kamera für Kennzeichen einstellen <a class="kz-helplink" href="index.php?tab=help#h-tune">Hilfe</a></h4>
-      <p>Für INSTAR 2K+. Testet an deinen geparkten Autos, mit welchen Werten die Kamera Kennzeichen am sichersten liest. Das Plugin erkennt selbst, welches Licht gerade ist. Nach dem Test gelten wieder die alten Werte, bis du zustimmst.</p>
-      <table class="kz-table">${line("Dunkelheit", n.rows, n.ts, "Licht am Haus aus")}${line("Licht am Haus", m.light, (m.light || {}).ts, "abends, Licht an")}${line("Tageslicht", m.day, (m.day || {}).ts, "am Tag")}</table>
+      <p>Für INSTAR 2K+. Testet an deinen geparkten Autos, mit welchen Werten die Kamera Kennzeichen am sichersten liest. Teste bei jedem Licht einmal. Nach dem Test gelten wieder die alten Werte, bis du zustimmst.</p>
+      <table class="kz-table">${line("Dunkelheit", "dark", n.rows, n.ts, "abends, Scheinwerfer am Haus aus")}${line("Scheinwerfer", "light", m.light, (m.light || {}).ts, "abends, Scheinwerfer am Haus an")}${line("Tageslicht", "day", m.day, (m.day || {}).ts, "am Tag")}</table>
       ${x.busy ? `<p><span class="kz-badge warn">${esc(x.text || "Läuft")} …</span></p>` : x.text ? (x.ok ? `<p><span class="kz-badge ok">${esc(x.text)}</span></p>` : `<div class="kz-alert">${esc(x.text)}</div>`) : ""}
       ${error ? `<div class="kz-alert">${esc(error)}</div>` : ""}
       ${set("Dunkelheit", n.found, n.applied, n.old, "set", "undo", "")}
-      ${set("Licht am Haus und Tageslicht", d.found, d.applied, d.old, "dayset", "dayundo", why)}
-      ${tested && !d.found ? `<p><b>Licht am Haus und Tageslicht:</b> Deine bisherigen Werte sind schon gut.</p>` : ""}
-      <div class="kz-row"><button class="kz-btn small ${pick || n.found && !n.applied ? "ghost" : ""}" type="button" data-do="test" ${off}>Einstellungen testen</button></div>
-      ${n.rows || tested ? `<details><summary>Messwerte</summary>${n.rows ? "<p><b>Dunkelheit</b></p>" + table(n.rows) : ""}${m.light ? "<p><b>Licht am Haus</b></p>" + table(m.light.rows) : ""}${m.day ? "<p><b>Tageslicht</b></p>" + table(m.day.rows) : ""}</details>` : ""}`;
+      ${set("Scheinwerfer und Tageslicht", d.found, d.applied, d.old, "dayset", "dayundo", why)}
+      ${tested && !d.found ? `<p><b>Scheinwerfer und Tageslicht:</b> Deine bisherigen Werte sind schon gut.</p>` : ""}
+      ${n.rows || tested ? `<details><summary>Messwerte</summary>${n.rows ? "<p><b>Dunkelheit</b></p>" + table(n.rows) : ""}${m.light ? "<p><b>Scheinwerfer</b></p>" + table(m.light.rows) : ""}${m.day ? "<p><b>Tageslicht</b></p>" + table(m.day.rows) : ""}</details>` : ""}`;
     el.querySelectorAll("[data-do]").forEach(b => { b.onclick = () => busy(b, async () => {
-      if (b.dataset.do === "test" && !confirm("Der Test dauert zwei bis drei Minuten. Dabei wird das Bild der Kamera mehrmals heller und dunkler, und Bewegungsalarme werden erst danach ausgewertet. Das Garagentor bricht den Test ab. Das Licht soll währenddessen gleich bleiben. Starten?")) return;
+      if (["dark", "light", "day"].includes(b.dataset.do) && !confirm("Der Test dauert zwei bis drei Minuten. Dabei wird das Bild der Kamera mehrmals heller und dunkler, und Bewegungsalarme werden erst danach ausgewertet. Das Garagentor bricht den Test ab. Das Licht soll währenddessen gleich bleiben. Starten?")) return;
       const r = await api("tune", { id, do: b.dataset.do });
       if (!r.ok) return draw(x, r.error || "Nicht möglich");
       wait(Object.assign({}, x, { busy: true, text: "Startet" }));
@@ -467,7 +466,8 @@ async function hideTool(id, out, done) {
 // neither drawn nor skipped: also cameras from before 0.9.3; only new ones keep no pictures until then
 const undecided = cam => !(cam.hide || []).length && !cam.hide_skip;
 const hideNote = (cam, link) => `<div class="kz-alert"><b>Datenschutz: Öffentliche Grenze fehlt noch.</b> ${cam.hide_ask ? "Bis dahin speichert das Plugin von dieser Kamera keine Bilder." : "Bilder können Straße, Gehsteig oder Nachbargrund zeigen."} ${link ? '<a href="index.php?tab=cameras">Grenze festlegen</a>' : "Lege sie oben fest."} oder <button class="kz-btn small" type="button" data-ignore="hide" data-cam="${esc(cam.id)}">Ignorieren</button></div>`;
-const turnedNote = (cam, s) => undecided(cam) ? hideNote(cam, true) : !s.turned || s.turned.why === "ask" ? ""
+const turnedNote = (cam, s) => (s.weather ? `<div class="kz-alert"><b>Keine Auswertung möglich, vermutlich wegen Schlechtwetter</b> (seit ${esc(since(s.weather))}). Bei Nebel, starkem Regen oder Schnee sind Kennzeichen nicht lesbar. Geparkte Autos bleiben solange „da“. Das Plugin prüft alle 10 Minuten neu. Bleibt die Meldung bei gutem Wetter, sieh nach, ob die Kamera verschmutzt ist.</div>` : "") + viewNote(cam, s);
+const viewNote = (cam, s) => undecided(cam) ? hideNote(cam, true) : !s.turned || s.turned.why === "ask" ? ""
   : `<div class="kz-alert"><b>Die Kamera zeigt etwas anderes als beim Festlegen der öffentlichen Grenze.</b> Deshalb werden keine Bilder gespeichert oder verschickt. Hast du sie geschwenkt, <a href="index.php?tab=cameras">zeichne die Grenze neu</a>. Liegt es nur am Licht, etwa bei Nacht: <button class="kz-btn small" data-same="${esc(cam.id)}">Grenze passt noch</button></div>`;
 
 // ------------------------------------------------------------------ vehicles
@@ -862,6 +862,51 @@ document.addEventListener("click", async e => {
   const what = b.dataset.undo, r = what === "hide" ? await api("save_hide", { id: b.dataset.cam, areas: [], undo: true }) : await api("save_consent", { what, off: true });
   if (r.ok) location.reload();
 });
+// backup of the settings as a file on the computer of the user, and back
+function backupBox(el, note) {
+  el.innerHTML = `<h3>Sicherung <a class="kz-helplink" href="index.php?tab=help#h-backup">Hilfe</a></h3>${note || ""}
+    <p>Sichert alle Einstellungen in eine Datei auf deinem Gerät: Kameras, Fahrzeuge, Bereiche, Zusteller, Sprachausgabe.</p>
+    <div class="kz-form">${check("b-journal", true, "Protokoll „Kommen & Gehen“ mitsichern (ohne Bilder)")}${check("b-secrets", false, "Kamerapasswörter und Schlüssel für Loxone mitsichern")}</div>
+    <p><small><b>Datenschutzhinweis:</b> Die Datei enthält Kennzeichen und auf Wunsch, wann welches Auto da war. Bewahre sie sicher auf und gib sie nicht weiter. Passwörter stehen darin unverschlüsselt, wenn du sie mitsicherst.</small></p>
+    <div class="kz-row"><button class="kz-btn" type="button" data-b="save">Sicherung herunterladen</button><button class="kz-btn ghost" type="button" data-b="pick">Sicherung einspielen</button><input type="file" accept=".json,application/json" hidden></div>
+    ${D.restore_ts ? `<p>Zuletzt eingespielt: ${esc(since(D.restore_ts))} <button class="kz-btn small ghost" type="button" data-b="undo">Einspielen rückgängig</button><br><small>Stellt die Einstellungen von vorher wieder her, 7 Tage lang möglich.</small></p>` : ""}`;
+  const file = el.querySelector("input[type=file]"), b = n => el.querySelector(`[data-b=${n}]`), bad = t => { backupBox(el, `<div class="kz-alert">${esc(t)}</div>`); };
+  b("save").onclick = () => busy(b("save"), async () => {
+    const r = await api("backup", { journal: document.getElementById("b-journal").checked, secrets: document.getElementById("b-secrets").checked });
+    if (!r.ok) return bad(r.error || "Nicht möglich");
+    const d = new Date(r.backup.ts * 1000), two = n => String(n).padStart(2, "0"), a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(r.backup)], { type: "application/json" }));
+    a.download = `Kennzeichen_Sicherung_${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}.json`;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  });
+  b("pick").onclick = () => { file.value = ""; file.click(); };
+  file.onchange = async () => {
+    const f = file.files[0];
+    if (!f) return;
+    if (f.size > 5e6) return bad("Die Datei ist zu groß für eine Sicherung dieses Plugins");
+    let x;
+    try { x = JSON.parse(await f.text()); } catch (e) { x = null; }
+    if (!x || x.type !== "kennzeichen-sicherung" || !x.config) return bad("Das ist keine Sicherung dieses Plugins");
+    const n = k => Array.isArray(x.config[k]) ? x.config[k].length : 0, j = Array.isArray(x.journal) ? x.journal.length : 0;
+    if (!confirm(`Sicherung vom ${new Date(x.ts * 1000).toLocaleString("de-AT")}\n\nKameras: ${n("cameras")}\nFahrzeuge: ${n("vehicles")}\nProtokoll: ${j ? j + " Einträge, werden ergänzt" : "nicht enthalten"}\n\nDie jetzigen Einstellungen werden ersetzt. Einspielen?`)) return;
+    const r = await api("restore", { backup: x });
+    if (!r.ok) return bad(r.error || "Nicht möglich");
+    D = Object.assign(D, await api("get"));
+    settingsTab();
+    backupBox(document.getElementById("s-backup"), `<p><span class="kz-badge ok">Sicherung eingespielt</span></p>${(r.missing || []).length ? `<div class="kz-alert">Passwort fehlt, bitte bei „Kameras“ neu eintragen: ${esc(r.missing.join(", "))}</div>` : ""}`);
+    document.getElementById("s-backup").scrollIntoView({ block: "center" });
+  };
+  if (b("undo")) b("undo").onclick = () => busy(b("undo"), async () => {
+    if (!confirm("Einstellungen von vor dem Einspielen wiederherstellen? Ergänzte Einträge im Protokoll bleiben.")) return;
+    const r = await api("restore_undo");
+    if (!r.ok) return bad(r.error || "Nicht möglich");
+    D = Object.assign(D, await api("get"));
+    settingsTab();
+    backupBox(document.getElementById("s-backup"), '<p><span class="kz-badge ok">Frühere Einstellungen gelten wieder</span></p>');
+  });
+}
+
 function settingsTab() {
   const c = D.config, r = c.recognition, n = c.notify;
   const numf = (id, label, v, min, max, step, small) => `<label>${label}<input id="${id}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(v)}">${small ? `<small>${small}</small>` : ""}</label>`;
@@ -906,6 +951,7 @@ function settingsTab() {
     <div class="kz-row"><button class="kz-btn" data-ssave>Speichern</button></div></div>
   <div class="kz-card"><h3>Benachrichtigungen (LoxBerry)</h3><div class="kz-form">${check("s-n", n.enabled, "Benachrichtigungen senden")}${check("s-ncam", n.camera, "Kamera nicht erreichbar")}${check("s-nwork", n.worker, "Erkennung gestört")}</div>
     <div class="kz-row"><button class="kz-btn" data-ssave>Speichern</button><button class="kz-btn small ghost" id="s-ntest">Testmeldung senden</button></div></div>
+  <div class="kz-card" id="s-backup"></div>
   <div class="kz-card"><h3>Erkennung installieren</h3><p>Lädt rund 350 MB aus dem Internet und dauert einige Minuten. Geschieht bei der Installation des Plugins von selbst; hier nur nötig, wenn oben „fehlt“ oder „Fehler“ steht.</p>
     <div class="kz-row"><button class="kz-btn small ghost" id="s-setup" ${D.setup_running ? "disabled" : ""}>Erkennung installieren</button></div></div>
   <div class="kz-card"><h3>Datenschutz-Bestätigungen</h3>${consentTable()}</div>
@@ -955,6 +1001,7 @@ function settingsTab() {
       own: [...$("k-couriers").querySelectorAll("[data-no]")].map(t => read(t, "Zusteller")).concat([...$("k-own").children].map(t => read(t))) } });
     if (a.ok) { D.config = a.config; toast("Gespeichert"); fill(a.config.courier); }
   }; });
+  backupBox($("s-backup"));
   $("s-ntest").onclick = async () => { const a = await api("notify_test"); if (a.ok) toast(a.message); };
   const log = async name => { const a = await api("log", { name }); if (a.ok) { const p = $("s-logtxt"); p.textContent = a.log || "(leer)"; p.scrollTop = p.scrollHeight; } };
   $("s-setup").onclick = async () => { const a = await api("setup"); if (a.ok) { $("s-setup").disabled = true; toast("Installation gestartet"); setTimeout(() => log("setup"), 3000); } };
