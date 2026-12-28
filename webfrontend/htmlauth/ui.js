@@ -95,6 +95,7 @@ function overview() {
       <p>Letzte Erkennung ${ago(l.ts)}: <span class="kz-badge ${r[1]}">${esc(r[0])}</span>${l.frames ? ` <small>${l.frames} Bilder, ${l.seconds} s, ${l.ms} ms Rechenzeit je Bild</small>` : ""}</p>
       <p>${c.vehicles.filter(x => x.enabled).map(x => { const p = (s.presence || {})[x.id] || {}, on = p.present === 1;
         return `<span class="kz-badge ${on ? "ok" : "grey"}">${esc(x.name)}: ${on ? "da" : p.present === 0 ? "weg" : "noch nicht gesehen"}${p.since && p.present !== null ? ` seit ${since(p.since)}` : ""}</span>`; }).join(" ")}</p>
+      ${c.courier.enabled ? `<p>Zusteller heute: ${v.courier ? `<span class="kz-badge warn">${esc((s.texts || {}).courier_name)} ist gerade da</span> ` : ""}${services(c.courier).filter(x => v["courier_day_" + x[0]]).map(x => { const d = v["courier_day_" + x[0]] === 2; return `<span class="kz-badge ${d ? "ok" : "grey"}">${esc(x[1])}: ${d ? "zugestellt" : "vorbeigefahren, nichts dabei"}</span>`; }).join(" ") || (v.courier ? "" : "noch keiner")}</p>` : ""}
       <button class="kz-btn" data-scan="${esc(cam.id)}" ${v.busy ? "disabled" : ""}>Jetzt erkennen</button><div data-last="${esc(cam.id)}"></div></div>`;
   }).join("") + `<div class="kz-card"><h3>Verlauf</h3>${D.events.length ? `<table class="kz-table"><tr><th>Zeit</th><th>Kamera</th><th>Fahrzeug</th><th>Sicherheit</th></tr>
     ${D.events.map(e => `<tr><td>${new Date(e.ts * 1000).toLocaleString("de-AT")}</td><td>${esc(e.camera)}</td><td>${esc(e.vehicle)}${e.plate ? ` <code>${esc(e.plate)}</code>` : ""}</td><td>${e.conf} %</td></tr>`).join("")}</table>` : "<p>Noch nichts erkannt.</p>"}</div>`;
@@ -219,6 +220,10 @@ function vehiclesTab() {
 }
 
 // ------------------------------------------------------------------ journal
+const EVENTS = { arrived: ["eingetroffen", "ok", "war weg"], left: ["weggefahren", "warn", "war da"], stopped: ["Zusteller ist da", "warn", ""], delivered: ["Zustellung erfolgt", "ok", "war da"],
+  passed: ["vorbeigefahren, nichts dabei", "grey", ""], lettering: ["Aufschrift gelesen", "grey", ""] };
+const SERVICES = ["Post", "DHL", "DPD", "GLS", "UPS", "Amazon", "FedEx", "Hermes"];
+const services = k => SERVICES.map((n, i) => [i + 1, n]).filter(x => !k.off.includes(x[0])).concat(k.own.map((o, i) => [21 + i, o.name]));
 function duration(s) { const m = Math.round(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24); return d ? `${d} T ${h % 24} h` : h ? `${h} h ${m % 60} min` : `${m} min`; }
 async function journalTab(name) {
   const r = await api("journal");
@@ -227,11 +232,12 @@ async function journalTab(name) {
   view.innerHTML = `<div class="kz-card"><h3>Kommen und Gehen</h3>
     <div class="kz-row"><label>Fahrzeug <select id="j-name"><option value="">alle</option>${names.map(n => `<option ${n === name ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
     <a class="kz-btn small ghost" href="ajax.php?action=journal_csv">Als CSV herunterladen</a><button class="kz-btn small ghost" id="j-load">Aktualisieren</button><button class="kz-btn small danger kz-wend" id="j-clear" ${r.journal.length ? "" : "disabled"}>Protokoll löschen</button></div>
-    ${list.length ? `<table class="kz-table"><tr><th>Zeit</th><th>Fahrzeug</th><th>Ereignis</th><th>Dauer</th><th>Kamera</th></tr>${list.map(e => `<tr><td>${new Date(e.ts * 1000).toLocaleString("de-AT")}</td><td>${esc(e.vehicle)}</td>
-      <td><span class="kz-badge ${e.event === "arrived" ? "ok" : "warn"}">${e.event === "arrived" ? "eingetroffen" : "weggefahren"}</span></td><td>${e.seconds ? `${e.event === "arrived" ? "war weg" : "war da"}: ${duration(e.seconds)}` : ""}</td><td>${esc(e.camera)}</td></tr>`).join("")}</table>` : "<p>Noch kein Eintrag.</p>"}
-    <p><small>Nur eigene, eingetragene Fahrzeuge. Die letzten 5000 Einträge bleiben gespeichert, hier stehen die neuesten 1000.</small></p></div>
+    ${list.length ? `<table class="kz-table"><tr><th>Zeit</th><th>Fahrzeug</th><th>Ereignis</th><th>Dauer</th><th>Aufschrift</th><th>Kamera</th></tr>${list.map(e => `<tr><td>${new Date(e.ts * 1000).toLocaleString("de-AT")}</td><td>${esc(e.vehicle)}</td>
+      <td><span class="kz-badge ${(EVENTS[e.event] || EVENTS.lettering)[1]}">${(EVENTS[e.event] || EVENTS.lettering)[0]}</span></td><td>${e.seconds ? `${(EVENTS[e.event] || EVENTS.lettering)[2]}: ${duration(e.seconds)}` : ""}</td><td>${esc(e.text || "")}</td><td>${esc(e.camera)}</td></tr>`).join("")}</table>` : "<p>Noch kein Eintrag.</p>"}
+    <p><small>Eigene Fahrzeuge, Zusteller und gelesene Aufschriften, keine fremden Kennzeichen. Die letzten 5000 Einträge bleiben gespeichert, hier stehen die neuesten 1000.</small></p></div>
     <div class="kz-card kz-hint"><b>So wird entschieden:</b> Bei jeder Auslösung verfolgt das Plugin, wo ein Kennzeichen zuerst und zuletzt zu sehen ist. Taucht es auf und bleibt, ist das Fahrzeug eingetroffen. Bewegt es sich und verschwindet, ist es weggefahren.
-      Verschwindet es im Garagenbereich, gilt es weiter als da, denn dort kann das Tor es verdecken. Den Garagenbereich legst du bei der <a href="index.php?tab=cameras">Kamera</a> fest. Steht ein Fahrzeug bei der ersten Erkennung schon da, gibt es dafür keinen Eintrag.</div>`;
+      Verschwindet es im Garagenbereich, gilt es weiter als da, denn dort kann das Tor es verdecken. Den Garagenbereich legst du bei der <a href="index.php?tab=cameras">Kamera</a> fest. Steht ein Fahrzeug bei der ersten Erkennung schon da, gibt es dafür keinen Eintrag.<br>
+      <b>Zusteller</b> erkennt das Plugin am Text auf dem Fahrzeug. Hält eines an und fährt wieder weg, gilt das als <b>Zustellung erfolgt</b>. Fährt es nur durch das Bild, war der Zusteller heute schon da und hatte nichts dabei. Das setzt voraus, dass auch das Vorbeifahren eine Erkennung auslöst.</div>`;
   $("j-name").onchange = e => journalTab(e.target.value);
   $("j-load").onclick = () => journalTab(name);
   $("j-clear").onclick = async () => { if (!confirm(`Alle ${r.journal.length} angezeigten und älteren Einträge endgültig löschen?`)) return; if ((await api("journal_clear")).ok) { toast("Gelöscht"); journalTab(); } };
@@ -239,10 +245,12 @@ async function journalTab(name) {
 
 // ------------------------------------------------------------------ loxone
 const VALS = [["known", "Bekanntes Fahrzeug erkannt", "0/1"], ["unknown", "Unbekanntes Fahrzeug erkannt", "0/1"], ["vehicle_id", "Nummer des Fahrzeugs", "0 keines, -1 unbekannt"],
-  ["busy", "Erkennung läuft", "0/1"], ["confidence", "Sicherheit der letzten Erkennung", "%"], ["counter", "Zähler, steigt bei jeder Erkennung", "0–999"], ["camera_ok", "Kamera liefert Bilder", "0/1"]];
+  ["busy", "Erkennung läuft", "0/1"], ["confidence", "Sicherheit der letzten Erkennung", "%"], ["counter", "Zähler, steigt bei jeder Erkennung", "0–999"], ["camera_ok", "Kamera liefert Bilder", "0/1"],
+  ["courier", "Zusteller steht gerade da", "0/1"], ["delivered", "Zustellung erfolgt", "Impuls 0/1"], ["passed", "Zusteller vorbeigefahren, nichts dabei", "Impuls 0/1"], ["courier_id", "Nummer des Zustellers", "0 keiner"]];
 function loxoneTab() {
   const c = D.config, p = c.mqtt.prefix, id0 = (c.cameras[0] || { id: "einfahrt" }).id;
-  const vals = VALS.concat(c.vehicles.map(v => ["vehicle_" + v.id, v.name + " erkannt", "0/1"]).concat(c.vehicles.flatMap(v => [["arrived_" + v.id, v.name + " eingetroffen", "Impuls 0/1"], ["left_" + v.id, v.name + " weggefahren", "Impuls 0/1"], ["present_" + v.id, v.name + " anwesend", "0/1, bleibt stehen"]])));
+  const vals = VALS.concat(c.courier.enabled ? services(c.courier).map(([n, name]) => ["courier_day_" + n, name + " heute (Zusteller " + n + ")", "0 noch nicht, 1 nichts dabei, 2 zugestellt"]) : [],
+    c.vehicles.map(v => ["vehicle_" + v.id, v.name + " erkannt", "0/1"]).concat(c.vehicles.flatMap(v => [["arrived_" + v.id, v.name + " eingetroffen", "Impuls 0/1"], ["left_" + v.id, v.name + " weggefahren", "Impuls 0/1"], ["present_" + v.id, v.name + " anwesend", "0/1, bleibt stehen"]])));
   const url = `${TRIGGER_BASE}?key=${c.trigger_key}&camera=${id0}`;
   view.innerHTML = `<div class="kz-card"><h3>1. Auslösen</h3>
     <p>Die Erkennung läuft nur, wenn sie ausgelöst wird, zum Beispiel durch den Bewegungsmelder der Einfahrt oder den Alarm der Kamera. Dann liest sie ${esc(c.recognition.seconds)} s lang Bilder.</p>
@@ -260,7 +268,7 @@ function loxoneTab() {
     <div class="kz-row"><a class="kz-btn small ghost" href="ajax.php?action=template&kind=udp">Vorlage UDP-Eingang</a><a class="kz-btn small ghost" href="ajax.php?action=template&kind=mqtt">Vorlage MQTT-Gateway</a></div>
     <p>Vorlage in Loxone Config: Rechtsklick auf <i>Virtuelle Eingänge</i> bzw. <i>Virtuelle Ausgänge</i> → Vorlage importieren. Es reicht einer der beiden Wege. Beim MQTT-Gateway V2 das Abo <code>${esc(p)}/#</code> ${cbtn(p + "/#")} selbst anlegen.</p>
     <table class="kz-table"><tr><th>Wert</th><th>Bedeutung</th><th></th><th>UDP-Befehlserkennung</th></tr>${vals.map(v => { const r = `${id0} ${v[0]}=\\v`; return `<tr><td><code>${esc(v[0])}</code></td><td>${esc(v[1])}</td><td>${esc(v[2])}</td><td><code>${esc(r)}</code> ${cbtn(r)}</td></tr>`; }).join("")}
-    <tr class="kz-text"><td><code>vehicle</code></td><td>Name des Fahrzeugs</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>last_event</code></td><td>Letztes Kommen oder Gehen, z. B. „Enyaq eingetroffen“</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>event_ts</code></td><td>Zeit der letzten Erkennung</td><td>Text</td><td>nur MQTT</td></tr></table>
+    <tr class="kz-text"><td><code>vehicle</code></td><td>Name des Fahrzeugs</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>last_event</code></td><td>Letztes Kommen oder Gehen, z. B. „Enyaq eingetroffen“</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>last_delivery</code></td><td>Letzte Zustellung, z. B. „Post 28.12. 10:20“</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>courier_today</code></td><td>Alle Zusteller von heute</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>lettering</code></td><td>Zuletzt gelesene Aufschrift</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>event_ts</code></td><td>Zeit der letzten Erkennung</td><td>Text</td><td>nur MQTT</td></tr></table>
     <p>Erkennungen stehen ${esc(c.hold_seconds)} s lang an und gehen dann auf 0 zurück.</p></div>`;
   const collect = extra => Object.assign({ mqtt_enabled: $("s-mqtt").checked, mqtt_prefix: $("s-prefix").value, udp_enabled: $("s-udp").checked, udp_ms: $("s-udpms").value, udp_port: Number($("s-udpport").value) }, extra);
   const store = async extra => { const r = await api("save_settings", { settings: collect(extra) }); if (r.ok) { D.config = r.config; toast("Gespeichert"); redraw(loxoneTab, wLoxone); } };
@@ -291,6 +299,12 @@ function settingsTab() {
     ${check("s-whole", r.whole !== false, "Ganzes Bild absuchen, wenn im Bereich kein eigenes Fahrzeug ist (nach einem Kameraschwenk)")}
     ${check("s-unknown", c.keep_unknown, "Fremde Kennzeichen im Verlauf speichern")}</div>
     <p><small>Fremde Kennzeichen sind personenbezogene Daten. Ausgeschaltet zeigt der Verlauf nur „unbekannt“. Gelesene fremde Kennzeichen sind dann auch im Bild der letzten Erkennung unkenntlich. Kamerabilder werden nicht aufgezeichnet; nur das letzte Vorschaubild und das Bild der letzten Erkennung bleiben bis zum Neustart im Arbeitsspeicher.</small></p></div>
+  <div class="kz-card"><h3>Post und Paketdienste</h3>${(D.state || {}).installed && D.state.lettering === false ? `<div class="kz-alert">Die Texterkennung ist noch nicht geladen. Unten auf „Erkennung installieren“ klicken.</div>` : ""}<div class="kz-form">
+    ${check("k-on", c.courier.enabled, "Zusteller am Text auf dem Fahrzeug erkennen")}${check("k-text", c.courier.lettering, "Aufschriften anderer Fahrzeuge ins Protokoll schreiben (z. B. Firmenname)")}</div>
+    <div class="kz-row">${SERVICES.map((n, i) => check("k-" + (i + 1), !c.courier.off.includes(i + 1), n)).join("")}</div>
+    <label>Weitere Zusteller, je Zeile „Name: Wort, Wort“<textarea id="k-own" rows="3" style="width:100%" placeholder="Gurkerl: gurkerl">${esc(c.courier.own.map(o => `${o.name}: ${o.words.join(", ")}`).join("\n"))}</textarea></label>
+    <p><small>Telefonnummern und Kennzeichen in Aufschriften werden nicht gespeichert. Die weiteren Zusteller haben in Loxone die Nummern 21, 22 … in dieser Reihenfolge.</small></p>
+    <div class="kz-row"><button class="kz-btn" id="k-save">Speichern</button></div></div>
   <div class="kz-card"><h3>Benachrichtigungen (LoxBerry)</h3><div class="kz-form">${check("s-n", n.enabled, "Benachrichtigungen senden")}${check("s-ncam", n.camera, "Kamera nicht erreichbar")}${check("s-nwork", n.worker, "Erkennung gestört")}</div>
     <div class="kz-row"><button class="kz-btn" id="s-save">Speichern</button><button class="kz-btn small ghost" id="s-ntest">Testmeldung senden</button></div></div>
   <div class="kz-card"><h3>Erkennung installieren</h3><p>Lädt rund 350 MB aus dem Internet und dauert einige Minuten. Geschieht bei der Installation des Plugins von selbst; hier nur nötig, wenn oben „fehlt“ oder „Fehler“ steht.</p>
@@ -300,6 +314,10 @@ function settingsTab() {
   $("s-save").onclick = async () => {
     const a = await api("save_settings", { settings: { enabled: on("s-enabled"), seconds: v("s-seconds"), interval: v("s-interval"), min_hits: v("s-hits"), min_conf: v("s-conf"), threads: v("s-threads"),
       hold_seconds: v("s-hold"), repeat_minutes: v("s-repeat"), tolerant: on("s-tolerant"), whole: on("s-whole"), keep_unknown: on("s-unknown"), notify_enabled: on("s-n"), notify_camera: on("s-ncam"), notify_worker: on("s-nwork") } });
+    if (a.ok) { D.config = a.config; toast("Gespeichert"); }
+  };
+  $("k-save").onclick = async () => {
+    const a = await api("save_courier", { courier: { enabled: on("k-on"), lettering: on("k-text"), off: SERVICES.map((n, i) => i + 1).filter(i => !on("k-" + i)), own: $("k-own").value } });
     if (a.ok) { D.config = a.config; toast("Gespeichert"); }
   };
   $("s-ntest").onclick = async () => { const a = await api("notify_test"); if (a.ok) toast(a.message); };

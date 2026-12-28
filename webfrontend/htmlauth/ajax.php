@@ -123,6 +123,23 @@ case 'save_settings':
     }
     save($cfg);
 
+case 'save_courier':
+    $s = isset($in['courier']) && is_array($in['courier']) ? $in['courier'] : fail('Keine Daten');
+    $own = array();
+    foreach (preg_split('/\R/u', isset($s['own']) && is_string($s['own']) ? $s['own'] : '') as $line) {
+        if (trim($line) === '') continue;
+        $a = explode(':', $line, 2);
+        $name = trim($a[0]);
+        $words = array_values(array_filter(array_map('trim', explode(',', isset($a[1]) ? $a[1] : $a[0])), 'strlen'));
+        if ($name === '' || mb_strlen($name) > 40 || !$words || count($words) > 10) fail('Eigene Zusteller: je Zeile „Name: Wort, Wort“, höchstens 10 Wörter');
+        foreach ($words as $w) if (mb_strlen($w) < 3 || mb_strlen($w) > 40) fail('Wort „' . $w . '“: 3 bis 40 Zeichen');
+        $own[] = array('name' => $name, 'words' => $words);
+    }
+    if (count($own) > 10) fail('Höchstens 10 eigene Zusteller');
+    $off = array_values(array_filter(array_map('intval', isset($s['off']) && is_array($s['off']) ? $s['off'] : array()), function ($n) { return $n >= 1 && $n <= 8; }));
+    $cfg['courier'] = array('enabled' => !empty($s['enabled']), 'lettering' => !empty($s['lettering']), 'off' => $off, 'own' => $own);
+    save($cfg);
+
 case 'journal':
     out(array('ok' => true, 'now' => time(), 'journal' => array_slice(kz_json(LBPDATADIR . '/journal.json', array()), 0, 1000)));
 
@@ -135,12 +152,15 @@ case 'journal_csv':
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename="Kommen_und_Gehen.csv"');
     header('Cache-Control: no-store');
-    echo "\xEF\xBB\xBFDatum;Uhrzeit;Kamera;Fahrzeug;Ereignis;Dauer davor (min)\r\n";
+    echo "\xEF\xBB\xBFDatum;Uhrzeit;Kamera;Fahrzeug;Ereignis;Dauer davor (min);Aufschrift\r\n";
     foreach (kz_json(LBPDATADIR . '/journal.json', array()) as $e) {
-        $name = str_replace('"', '""', (string)$e['vehicle']);
-        if (preg_match('/^[=+\-@\t]/', $name)) $name = "'" . $name;       // no formulas in the spreadsheet
-        echo date('d.m.Y;H:i:s', (int)$e['ts']) . ';' . $e['camera'] . ';"' . $name . '";' . ($e['event'] === 'arrived' ? 'eingetroffen' : 'weggefahren') . ';'
-            . (isset($e['seconds']) ? (int)round($e['seconds'] / 60) : '') . "\r\n";
+        $cell = function ($t) {
+            $t = str_replace('"', '""', (string)$t);
+            return '"' . (preg_match('/^[=+\-@\t]/', $t) ? "'" : '') . $t . '"';       // no formulas in the spreadsheet
+        };
+        $what = array('arrived' => 'eingetroffen', 'left' => 'weggefahren', 'stopped' => 'Zusteller ist da', 'delivered' => 'Zustellung erfolgt', 'passed' => 'vorbeigefahren, nichts dabei', 'lettering' => 'Aufschrift gelesen');
+        echo date('d.m.Y;H:i:s', (int)$e['ts']) . ';' . $e['camera'] . ';' . $cell($e['vehicle']) . ';' . (isset($what[$e['event']]) ? $what[$e['event']] : '') . ';'
+            . (isset($e['seconds']) ? (int)round($e['seconds'] / 60) : '') . ';' . $cell(isset($e['text']) ? $e['text'] : '') . "\r\n";
     }
     exit;
 

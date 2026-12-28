@@ -2,7 +2,7 @@
 
 Erkennt eigene Fahrzeuge am Kennzeichen aus dem Bild einer Kamera (z. B. INSTAR 2K+) und meldet sie per UDP und MQTT an den Loxone Miniserver. Alles läuft lokal.
 
-**Voraussetzungen:** LoxBerry 3+, 64 Bit, Python 3.10+, rund 400 MB Platz und 300 MB freier Arbeitsspeicher. AVX ist nicht nötig.
+**Voraussetzungen:** LoxBerry 3+, 64 Bit, Python 3.10+, rund 450 MB Platz und 300 MB freier Arbeitsspeicher. AVX ist nicht nötig.
 
 ## Installation und Updates
 ZIP aus dem [neuesten Release](https://github.com/alealdata/LoxBerry-Plugin-Kennzeichen/releases/latest) in der LoxBerry-Plugin-Verwaltung installieren. Ab 0.3.0 findet der LoxBerry neue Versionen selbst (Onlineupdate).
@@ -24,6 +24,16 @@ Zu jedem eigenen Fahrzeug meldet das Plugin `arrived_N` und `left_N` (Impuls) so
 Bei einer Auslösung liest der Dienst zuerst die Stellen, an denen sich etwas bewegt (fahrende Autos), folgt dem Fahrzeug und sieht zum Schluss das ganze Bild an. Die Entscheidung fällt in `bin/presence.py`: aufgetaucht und geblieben = eingetroffen, bewegt und verschwunden = weggefahren. Im markierten Garagenbereich gilt Verschwinden nicht als Wegfahren (Tor). Nach Bewegung folgen Nachkontrollen nach 30, 90 und 240 s.
 Nach einem Kameraschwenk passt der Garagenbereich nicht mehr; ohne Beleg ändert sich die Anwesenheit nicht.
 
+Beim Start des Dienstes läuft sofort eine Erkennung, damit gleich klar ist, wer da ist.
+
+## Post und Paketdienste
+Fährt ein fremdes Fahrzeug durch das Bild, liest das Plugin danach dessen Aufschrift (`bin/lettering.py`) und sucht Post, DHL, DPD, GLS, UPS, Amazon, FedEx, Hermes und selbst eingetragene Namen.
+- Hält an und fährt wieder weg: `delivered` (Impuls), Tagesstand `courier_day_N` = 2.
+- Fährt nur vorbei: `passed` (Impuls), `courier_day_N` = 1, also heute schon da, aber nichts dabei. Dafür muss auch das Vorbeifahren eine Erkennung auslösen.
+- `courier` = steht gerade da, `courier_id` = Nummer, `last_delivery` und `courier_today` als Text (MQTT). Der Tagesstand geht um Mitternacht auf 0.
+
+Dass etwas abgegeben wurde, sieht das Plugin nicht; es schließt aus dem Anhalten darauf. Andere Aufschriften (Firmennamen) kommen ohne Telefonnummern und Kennzeichen ins Protokoll, abschaltbar.
+
 ## Sicherheit und Datenschutz
 - Ein Kennzeichen lässt sich fälschen: Tor oder Garage nie allein damit öffnen.
 - Nur das eigene Grundstück erfassen. Bilder werden nicht aufgezeichnet (nur das letzte Vorschaubild und das Bild der letzten Erkennung bleiben bis zum Neustart im Arbeitsspeicher, gelesene fremde Kennzeichen darin unkenntlich), fremde Kennzeichen nur auf Wunsch.
@@ -34,6 +44,8 @@ Person, Auto, Paket, Tier. Vorgesehene Stelle: `ANALYZERS` in `bin/worker.py`. O
 
 ## Verwendete Software
 [fast-alpr](https://github.com/ankandrew/fast-alpr) (MIT) mit ONNX Runtime und OpenCV. Bibliotheken und Modelle werden bei der Installation geladen; die Lizenz der Modelldateien ist beim Anbieter nicht eigens angegeben.
+
+Aufschriften: Modelle PP-OCRv6 aus [RapidOCR](https://github.com/RapidAI/RapidOCR) 3.10.1 (Apache 2.0, Modelle von PaddleOCR), mit Prüfsumme geladen.
 
 ## Entwicklung
 `python -m unittest tests/test_discover.py tests/test_kennzeichen.py` · `python tests/ui_server.py .` · `.\build.ps1`

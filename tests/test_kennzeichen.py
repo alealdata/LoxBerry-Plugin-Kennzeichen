@@ -4,6 +4,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp()
 os.environ["LBHOMEDIR"] = TMP
 sys.path.insert(0, os.path.join(HERE, "..", "bin"))
+import lettering
 import plates, presence, worker, kennzeichen as kz  # noqa: E402
 
 CARS = [{"id": 1, "name": "Enyaq", "plate": "RI-123AB", "enabled": True}, {"id": 2, "name": "Combo", "plate": "RI-O5S CD", "enabled": True},
@@ -66,7 +67,7 @@ class Geometry(unittest.TestCase):
 
         class A:
             def __init__(self, area, whole): self.r, self.n = {True: area, False: whole}, []
-            def analyze(self, img, roi): self.n.append(roi); return self.r[bool(roi)]
+            def analyze(self, img, roi, parts=None, tile=0): self.n.append(roi); return self.r[bool(roi)]
         box = lambda t, x: dict(r(t), box=[x, 500, x + 100, 540])  # noqa: E731
         roi = {"x": .5, "y": .1, "w": .4, "h": .4}
         q = lambda **k: dict({"camera": {"roi": roi}, "vehicles": CARS}, **k)  # noqa: E731
@@ -174,6 +175,17 @@ class Service(unittest.TestCase):
             open(os.path.join(kz.QUEUE_DIR, n), "w").close()
         self.d.read_queue()
         self.assertEqual((self.d.jobs.qsize(), os.listdir(kz.QUEUE_DIR)), (1, []))
+
+    def test_first_look(self):
+        d = kz.Daemon()
+        d.first_look(d.apply_config())
+        self.assertEqual(d.jobs.get_nowait(), ("einfahrt", "Start"))
+        d.pending.clear()
+        d.first_look(d.apply_config())                                 # saved again: no new recognition
+        self.assertTrue(d.jobs.empty())
+        d.cfg["cameras"].append({"id": "hof", "url": "http://x/"})
+        d.first_look(d.apply_config())
+        self.assertEqual(d.jobs.get_nowait(), ("hof", "Start"))
 
     def test_templates(self):
         import xml.dom.minidom as x
@@ -306,12 +318,88 @@ class Journal(unittest.TestCase):
         self.assertEqual(drive(EDGE, OUT, IN, end=False), (1, 1, 0, 3))
         self.assertEqual(len(c.recheck), 3)
         self.assertEqual(drive(source="Nachkontrolle")[0], 1)              # behind the door
-        self.assertEqual(asked[-1]["expect"], [1])
+        self.assertEqual(asked[-1]["expect"], [])                          # nothing to search behind it
         j = kz.read_json(kz.JOURNAL_FILE)
         self.assertEqual([(e["event"], e["vehicle"], "seconds" in e) for e in j], [("arrived", "Enyaq", True), ("left", "Enyaq", True)])
         e = kz.Daemon()                                                     # after a restart
         e.apply_config()
         self.assertEqual(e.cams["einfahrt"].vals["present_1"], 1)
+
+
+def said(*texts, at=(100, 100), conf=.95):
+    return [{"text": t, "conf": conf, "size": 100, "at": at} for t in texts]
+
+
+class Lettering(unittest.TestCase):
+    def test_service(self):
+        s = lettering.service_list({"off": [6], "own": [{"name": "Gurkerl", "words": ["gurkerl"]}, {"name": "x", "words": ["ab"]}]})
+        f = lambda *t: (lettering.find_service(said(*t), s) or (0,))[0]  # noqa: E731
+        for text, no in (("Post", 1), ("post.at", 1), ("Österreichische Post", 1), ("dpd", 3), ("DPD.at", 3), ("GLS", 4), ("ups", 5), ("FedEx Express", 7),
+                         ("Hernes", 8), ("gurkerl.at", 21), ("amazon", 0), ("Postler", 0), ("Upsala", 0), ("dpa", 0), ("Poster GmbH", 0), ("", 0)):
+            self.assertEqual(f(text), no, text)
+
+    def test_text_for_people(self):
+        self.assertEqual(lettering.presentable(said("Elektro Huber", "ELEKTRO HUBER", "RI123AB", "W-12345X", "0664 1234567", "2026-12-28-13:15:24", "N")), ["Elektro Huber"])
+        self.assertEqual(lettering.presentable(said("unsicher", conf=.8)), [])
+
+    def test_background(self):
+        self.assertEqual(lettering.added(said("Energie"), said("Energie", at=(105, 98))), [])
+        self.assertEqual(len(lettering.added(said("Energie"), said("Energie", at=(400, 98)))), 1)
+
+    def test_step(self):
+        step, post, box = lettering.courier_step, (1, "Post", 95), [.1, .1, .3, .3]
+        self.assertEqual(step(None, post, None, None, box, 5), ("passed", None))
+        e, st = step(None, post, post, None, box, 5)
+        self.assertEqual((e, st["since"]), ("stopped", 5))
+        self.assertEqual(step(st, None, None, post, None, 9)[0], "")
+        e, st = step(st, None, None, None, None, 9)                         # somebody in front of it
+        self.assertEqual((e, st["missing"]), ("", 1))
+        e, st = step(st, None, None, post, None, 9)
+        self.assertEqual(st["missing"], 0)
+        e, st = step(*[step(st, None, None, None, None, 9)[1]], None, None, None, None, 9)
+        self.assertEqual((e, st), ("delivered", None))
+
+    def test_whole_visit(self):
+        for d in (kz.CFGDIR, kz.DATADIR, kz.LOGDIR, kz.RAMDIR):
+            os.makedirs(d, exist_ok=True)
+        for p in (kz.JOURNAL_FILE, kz.PRESENCE_FILE):
+            if os.path.exists(p):
+                os.remove(p)
+        kz.write_json(kz.CFG_FILE, {"cameras": [{"id": "einfahrt", "url": "http://x/"}], "vehicles": CARS, "mqtt": {"enabled": False}})
+        d = kz.Daemon()
+        d.apply_config()
+        c, ready = d.cams["einfahrt"], kz.ocr_ready
+        kz.ocr_ready = lambda: True
+        self.addCleanup(setattr, kz, "ocr_ready", ready)
+
+        def visit(moving=(), still=(), there=None, foreign=1):
+            d.worker.call = lambda req, timeout, on_frame=None: {"ok": True, "place": [.1, .1, .3, .3], "moving": {"texts": said(*moving)},
+                                                                 "still": {"texts": said(*still)}, "there": there and {"texts": said(*there)}}
+            d.look_for_courier(c, foreign)
+            return c.vals["courier"], c.vals["courier_id"], c.vals["delivered"]
+        self.assertEqual(visit(("GLS",), ("GLS",)), (1, 4, 0))
+        self.assertEqual(visit(there=("GLS",), foreign=0), (1, 4, 0))
+        self.assertEqual(visit(foreign=0), (1, 4, 0))
+        self.assertEqual(visit(foreign=0), (0, 4, 1))
+        self.assertTrue(c.texts["last_delivery"].startswith("GLS "))
+        c.hold_until = 1
+        d.release(c)
+        self.assertEqual((c.vals["delivered"], c.vals["courier_id"]), (0, 0))
+        self.assertEqual((c.vals["courier_day_4"], c.vals["courier_day_3"]), (2, 0))
+        visit(("GLS",))                                                     # drives home: still "delivered", no new entry
+        visit(("Elektro Huber",)); visit(("Elektro Huber",)); visit(("dpd",)); visit(("dpd",))
+        self.assertEqual((c.vals["passed"], c.vals["courier_id"], c.vals["courier_day_3"], c.vals["courier_day_4"]), (1, 3, 1, 2))
+        self.assertIn("DPD: vorbeigefahren, nichts dabei", c.texts["courier_today"])
+        e = kz.Daemon()                                                     # restart, then the next day
+        e.apply_config()
+        self.assertEqual(e.cams["einfahrt"].vals["courier_day_3"], 1)
+        j = kz.read_json(kz.JOURNAL_FILE)
+        kz.write_json(kz.JOURNAL_FILE, [dict(x, ts=x["ts"] - 86400) for x in j])
+        e.courier_day(e.cams["einfahrt"])
+        self.assertEqual((e.cams["einfahrt"].vals["courier_day_3"], e.cams["einfahrt"].texts["courier_today"]), (0, "-"))
+        kz.write_json(kz.JOURNAL_FILE, j)
+        self.assertEqual([(e["event"], e["vehicle"]) for e in kz.read_json(kz.JOURNAL_FILE)],
+                         [("passed", "DPD"), ("lettering", "fremdes Fahrzeug"), ("delivered", "GLS"), ("stopped", "GLS")])
 
 
 IMG = os.environ.get("KZ_TEST_IMAGE")          # photo with plate 5AU5341, needs the recognition libraries (KZ_REAL_PY)

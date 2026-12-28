@@ -22,7 +22,8 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import plates as plate_rules  # noqa: E402
+import lettering  # noqa: E402
+import plates as plate_rules
 
 MAX_PICTURE = 20 * 1024 * 1024
 OUT = None
@@ -64,7 +65,8 @@ def _cuts(length, tile, overlap):
 
 def tiles(w, h, tile=720, overlap=200):
     """overlapping parts, because the detector shrinks every part to 384 px and would lose small plates
-    (measured with a plate of 95 px: detector 0.58 with parts of 960 px, 0.87 with 720 px)"""
+    (measured with a plate of 95 px: detector 0.58 with parts of 960 px, 0.83 with 840 px, 0.87 with 720 px;
+    840 px needs 8 parts for a 2560 x 1440 picture and 1.4 s, 720 px 15 parts and 2.5 s)"""
     return [(x, y, tw, th) for y, th in _cuts(h, tile, overlap) for x, tw in _cuts(w, tile, overlap)]
 
 
@@ -208,11 +210,11 @@ class PlateAnalyzer:
         self.alpr = ALPR(detector_model="yolo-v9-t-384-license-plate-end2end", ocr_model="cct-xs-v2-global-model",
                          detector_providers=cpu, ocr_providers=cpu, detector_sess_options=opts(), ocr_sess_options=opts())
 
-    def analyze(self, img, roi, parts=None):
+    def analyze(self, img, roi, parts=None, tile=840):
         h, w = img.shape[:2]
         rx, ry, rw, rh = roi_pixels(roi, w, h)
         found = []
-        for ox, oy, tw, th in parts or [(rx + x, ry + y, tw, th) for x, y, tw, th in tiles(rw, rh)]:
+        for ox, oy, tw, th in parts or [(rx + x, ry + y, tw, th) for x, y, tw, th in tiles(rw, rh, tile)]:
             for r in self.alpr.predict(img[oy:oy + th, ox:ox + tw].copy()):
                 if not r.ocr or not r.ocr.text:
                     continue
@@ -266,15 +268,15 @@ def save_picture(img, found, out, vehicles=None, tolerant=True, show_unknown=Tru
     os.replace(out + ".tmp", out)
 
 
-def find_plates(a, img, req):
+def find_plates(a, img, req, tile=840):
     """the marked area first; without an own vehicle there also the whole picture (camera was turned).
     Outside the area only own vehicles count: the street and other people's ground are nobody's business."""
     roi, rules = req["camera"].get("roi"), (req.get("vehicles") or [], bool(req.get("tolerant", True)))
     own = lambda r: plate_rules.find_vehicle(r["text"], *rules)  # noqa: E731
-    found = a.analyze(img, roi)
+    found = a.analyze(img, roi, None, tile)
     h, w = img.shape[:2]
     if req.get("whole", True) and roi_pixels(roi, w, h) != (0, 0, w, h) and not any(own(r) for r in found):
-        found = merge_boxes(found + [r for r in a.analyze(img, None) if own(r)])
+        found = merge_boxes(found + [r for r in a.analyze(img, None, None, tile) if own(r)])
     return found
 
 
@@ -284,11 +286,43 @@ def small(img):
     return cv2.GaussianBlur(g, (5, 5), 0)
 
 
-def moving_parts(a, b, w, h, most=5):
-    """parts of the picture in which something moved between two small pictures; None = everything changed (camera turns, light)"""
+def movement(a, b):
     import cv2
     import numpy as np
-    m = cv2.morphologyEx((cv2.absdiff(a, b) > 18).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    return cv2.morphologyEx((cv2.absdiff(a, b) > 18).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+
+
+def moving_object(a, b):
+    """the largest moving thing if it is as big as a vehicle -> box as fractions or None"""
+    import cv2
+    import numpy as np
+    m = cv2.dilate(movement(a, b), np.ones((13, 13), np.uint8))
+    if m.mean() > 0.6:
+        return None
+    n, _lab, st, _c = cv2.connectedComponentsWithStats(m)
+    if n < 2:
+        return None
+    i = 1 + int(st[1:, cv2.CC_STAT_AREA].argmax())
+    x, y, w, h = (int(v) for v in st[i][:4])
+    if w < 32 or h < 20:
+        return None
+    return x / 320.0, y / 180.0, w / 320.0, h / 180.0
+
+
+def cut(img, box):
+    h, w = img.shape[:2]
+    x0, y0, x1, y1 = max(0, int(box[0] * w)), max(0, int(box[1] * h)), min(w, int((box[0] + box[2]) * w)), min(h, int((box[1] + box[3]) * h))
+    return img[y0:y1, x0:x1]
+
+
+# what the last scan leaves for "lettering": the biggest views of a foreign moving vehicle, where it was last, the final picture
+LAST = {"views": [], "place": None, "first": None, "final": None}
+QUIET_S = 4.0            # nothing moved for so long: the scan ends early
+
+
+def moving_parts(a, b, w, h, most=5):
+    """parts of the picture in which something moved between two small pictures; None = everything changed (camera turns, light)"""
+    m = movement(a, b)
     if m.mean() > 0.5:
         return None
     out, todo = [], []
@@ -318,7 +352,9 @@ def scan(req, requests):
     src, st = open_camera(cam), {"n": 0, "best": None, "errors": 0, "stop": False}
     own = lambda p: plate_rules.find_vehicle(p["text"], vehicles, tolerant)  # noqa: E731
     places, seen, begin = {}, set(), time.time()
-    end = begin + base
+    end, wait = begin + base, float(req.get("wait", base))
+    LAST.update(views=[], place=None, first=None, final=None)
+    moved, confirm = False, []
 
     def grab():
         while True:
@@ -332,7 +368,7 @@ def scan(req, requests):
                     raise
                 time.sleep(0.5)
 
-    def look(img, parts, final):
+    def look(img, parts, final, tile=840):
         t = time.time()
         if parts:
             h, w = img.shape[:2]
@@ -340,7 +376,7 @@ def scan(req, requests):
             mid = lambda b: ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)  # noqa: E731
             res = [p for p in a.analyze(img, None, parts) if own(p) or (rx <= mid(p["box"])[0] <= rx + rw and ry <= mid(p["box"])[1] <= ry + rh)]
         else:
-            res = find_plates(a, img, req)
+            res = find_plates(a, img, req, tile)
         st["n"] += 1
         ids = {}
         for p in res:
@@ -350,7 +386,7 @@ def scan(req, requests):
         score = (len(ids), len(res))
         if st["best"] is None or score >= st["best"][0]:            # the most telling picture, otherwise the newest
             st["best"] = (score, img, res)
-        extra = {} if parts else {"view": [int(v) for v in view_of(img)]}
+        extra = {} if parts and not final else {"view": [int(v) for v in view_of(img)]}
         answer(type="frame", n=st["n"], plates=res, ms=int((time.time() - t) * 1000), size=[img.shape[1], img.shape[0]],
                full=not parts, final=final, **extra)
         return ids
@@ -363,19 +399,39 @@ def scan(req, requests):
             pass
 
     try:
-        img = grab()
-        old, last_full = small(img), 0
+        img = LAST["first"] = grab()
+        old, last_full, last_move = small(img), 0, time.time()
         pause(0.2)
         while time.time() < end and not st["stop"]:
             t0 = time.time()
             img = grab()
             now = small(img)
             parts = moving_parts(old, now, img.shape[1], img.shape[0])
+            thing = moving_object(old, now) if parts else None
             old = now
+            if parts is None or parts:
+                last_move, moved = t0, moved or last_full > 0 or bool(parts)
+            elif last_full and not confirm and t0 - last_move > QUIET_S and (moved or t0 - begin > wait):
+                break                                           # nothing moves any more: no reason to wait for the full time
+            if not parts and confirm:                          # the second reading that counts, only where the vehicles stand
+                parts = confirm
+            confirm = []
             if parts or not last_full or parts is None and t0 - last_full > 2:
                 if not parts:
                     last_full = t0
-                for vid, b in look(img, parts, False).items():
+                full, found = not parts, look(img, parts, False)
+                if full:
+                    confirm = [spot(((b[0] + b[2]) / 2.0 / img.shape[1], (b[1] + b[3]) / 2.0 / img.shape[0]), img.shape[1], img.shape[0]) for b in found.values()]
+                if thing:
+                    x, y, w, h = thing
+                    mids = [((b[0] + b[2]) / 2.0 / img.shape[1], (b[1] + b[3]) / 2.0 / img.shape[0]) for b in found.values()]
+                    if any(x <= p[0] <= x + w and y <= p[1] <= y + h for p in mids):
+                        LAST["place"] = None                    # an own vehicle drives: nothing to read
+                    else:
+                        if w * h > 0.4 * max([v[0] for v in LAST["views"]] or [0]):
+                            LAST["place"] = thing               # not the driver who walks to the door afterwards
+                        LAST["views"] = sorted(LAST["views"] + [(w * h, cut(img, thing).copy(), thing)], key=lambda v: -v[0])[:2]
+                for vid, b in found.items():
                     seen.add(vid)
                     x, width = b[0], b[2] - b[0]
                     if vid in places and abs(places[vid][0] - x) + abs(places[vid][1] - b[1]) > 0.3 * width:
@@ -385,9 +441,22 @@ def scan(req, requests):
             else:
                 pause(min(interval, 0.5) - (time.time() - t0))
         if not st["stop"]:
-            there = look(grab(), None, True)
-            if seen | set(req.get("expect") or []) | set(there):    # a second look: one picture alone proves nothing
-                look(grab(), None, True)
+            img = LAST["final"] = grab()
+            h, w = img.shape[:2]
+            spots = {i: (p[0] / float(w), p[1] / float(h)) for i, p in places.items()}
+            for e in req.get("expect") or []:
+                spots.setdefault(e["id"], e["pos"])
+            must = set(spots)
+            there = set()
+            if last_full and spots:                              # quick: only where the own vehicles were last
+                there = set(look(img, [spot(p, w, h) for p in spots.values()], True))
+            if last_full and not spots:
+                look(img, None, True, 720)                       # nobody found: once more with smaller parts
+            elif not last_full or must - there:
+                there |= set(look(img, None, True))
+                if must - there:                                 # one picture alone proves nothing; smaller parts see more
+                    img = LAST["final"] = grab()
+                    look(img, None, True, 720)
     finally:
         src.close()
     if req.get("out") and st["best"]:
@@ -395,7 +464,39 @@ def scan(req, requests):
             save_picture(st["best"][1], st["best"][2], req["out"], vehicles, tolerant, bool(req.get("show_unknown")))
         except (OSError, CameraError):
             pass                                              # the result counts, not the picture
-    return {"frames": st["n"]}
+    return {"frames": st["n"], "foreign": len(LAST["views"])}
+
+
+def spot(pos, w, h, size=560):
+    """part of the picture around a position given as fractions"""
+    sw, sh = min(size, w), min(size, h)
+    return int(min(w - sw, max(0, pos[0] * w - sw / 2))), int(min(h - sh, max(0, pos[1] * h - sh / 2))), sw, sh
+
+
+def read_lettering(req, _requests):
+    """reads the vehicle of the last scan while driving, at the place where it stopped, and at "place" (where one stood before)"""
+    if "reader" not in _loaded:
+        _loaded["reader"] = lettering.Reader(req["folder"], int(req.get("threads") or 2))
+    rd, first, final = _loaded["reader"], LAST["first"], LAST["final"]
+
+    def read(part, box):
+        """texts with their place in the whole picture"""
+        texts = rd.read(part) if min(part.shape[:2]) >= 24 else []
+        return [dict(t, at=(t["at"][0] + box[0] * first.shape[1], t["at"][1] + box[1] * first.shape[0])) for t in texts]
+
+    def one(part, box, new_only=True):
+        texts = read(part, box)
+        if texts and new_only:                                 # what was already written there belongs to the background
+            texts = lettering.added(texts, read(cut(first, box), box))
+        return {"texts": [{k: t[k] for k in ("text", "conf", "size")} for t in texts]}
+    place = LAST["place"]
+    out = {"moving": {"texts": [t for v in LAST["views"] for t in one(v[1], v[2])["texts"]]}, "place": place,
+           "still": one(cut(final, place), place) if final is not None and place else None,
+           "there": one(cut(final, req["place"]), req["place"], False) if final is not None and req.get("place") else None}
+    if final is not None and place:                            # something stands there that was not there before
+        out["stands"] = bool(cut(movement(small(first), small(final)), place).mean() > 0.3)
+    LAST.update(views=[], place=None, first=None, final=None)
+    return out
 
 
 def view_of(img):
@@ -454,7 +555,7 @@ def main():
         req = requests.get()
         if req is None:
             break
-        fn = {"ping": ping, "scan": scan, "picture": picture}.get(req.get("cmd"))
+        fn = {"ping": ping, "scan": scan, "picture": picture, "lettering": read_lettering}.get(req.get("cmd"))
         if not fn:
             continue                                    # a late "stop"
         cam = req.get("camera") or {}

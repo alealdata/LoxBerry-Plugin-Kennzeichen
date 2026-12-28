@@ -27,12 +27,13 @@ function kz_config() {
         'trigger_key' => '',
         'recognition' => array('seconds' => 12, 'interval' => 1.0, 'threads' => 2, 'min_hits' => 2, 'min_conf' => 0.85, 'tolerant' => true, 'whole' => true),
         'hold_seconds' => 10, 'repeat_minutes' => 2, 'keep_unknown' => false,
+        'courier' => array('enabled' => true, 'lettering' => true, 'off' => array(), 'own' => array()),
         'notify' => array('enabled' => true, 'camera' => true, 'worker' => true),
         'cameras' => array(), 'vehicles' => array(),
     );
     foreach ($d as $k => $v) {
         if (!isset($cfg[$k])) $cfg[$k] = $v;
-        elseif (in_array($k, array('mqtt', 'udp', 'recognition', 'notify'), true)) $cfg[$k] = is_array($cfg[$k]) ? array_merge($v, $cfg[$k]) : $v;
+        elseif (in_array($k, array('mqtt', 'udp', 'recognition', 'notify', 'courier'), true)) $cfg[$k] = is_array($cfg[$k]) ? array_merge($v, $cfg[$k]) : $v;
         elseif (is_array($v) && !is_array($cfg[$k])) $cfg[$k] = $v;
     }
     if ($cfg['trigger_key'] === '') {
