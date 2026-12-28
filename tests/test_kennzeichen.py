@@ -1333,11 +1333,11 @@ class Focus(unittest.TestCase):
         T, cam, old = kz.tune, Cam(), {"wdr": 0, "ir": 100, "iso": 16}
         score = lambda: round(1 - abs(cam.v["ir"] - cam.best) / 100.0, 3)  # noqa: E731
         r = T.run(cam, old, score, sleep=lambda s: None)
-        self.assertEqual((r["found"], r["before"], r["after"], cam.v), ({"wdr": 1, "ir": 50}, .5, 1.0, old))
+        self.assertEqual((r["found"], r["before"], r["after"], cam.v), ({"ir": 50}, .5, 1.0, old))
         with self.assertRaises(T.Stopped):
             T.run(cam, old, score, lambda: cam.v["ir"] < 100, lambda s: None)
         self.assertEqual(cam.v, old)
-        self.assertEqual((T.steps("wdr", 1), T.steps("ir", 12), T.steps("iso", 3), T.steps("iso", 2)), ([], [], [2], []))
+        self.assertEqual((T.steps("wdr", 1), T.steps("ir", 12), T.steps("iso", 3), T.steps("iso", 2)), ([0], [], [2], []))
         if os.path.exists(kz.TUNE_FILE):
             os.remove(kz.TUNE_FILE)
         d, c = self.daemon()
@@ -1351,19 +1351,16 @@ class Focus(unittest.TestCase):
         d.do_tune("e", "Kameratest")
         self.assertIn("geparkt", c.tune["text"])
         c.presence[1] = {"present": 1, "pos": [.5, .2], "width": .04}
-        cam.dark = False
         d.do_tune("e", "Kameratest")
-        self.assertIn("Dunkelheit", c.tune["text"])
-        cam.dark = True
-        d.do_tune("e", "Kameratest")
-        self.assertEqual((c.tune["ok"], c.tune["found"], c.tune["applied"], c.tune["testing"], cam.v), (True, {"wdr": 1, "ir": 50}, None, False, old))
+        n = lambda: c.tune["night"]  # noqa: E731
+        self.assertEqual((c.tune["ok"], n()["found"], n().get("applied"), c.tune["testing"], cam.v), (True, {"ir": 50}, None, False, old))
         d.do_tune("e", "Kamerawerte")
         d.do_tune("e", "Kamerawerte")                                      # twice: the first values are the old ones
-        self.assertEqual((cam.v, c.tune["applied"], c.tune["old"]), ({"wdr": 1, "ir": 50, "iso": 16}, True, {"wdr": 0, "ir": 100}))
+        self.assertEqual((cam.v, n()["applied"], n()["old"]), ({"wdr": 0, "ir": 50, "iso": 16}, True, {"ir": 100}))
         d.do_tune("e", "Kameratest")
         self.assertFalse(c.tune["ok"])
         d.do_tune("e", "Kamerawerte zurück")
-        self.assertEqual((cam.v, c.tune["applied"], c.tune["found"]), (old, None, None))
+        self.assertEqual((cam.v, n().get("applied"), n().get("found")), (old, None, None))
         # the camera is lost in the middle of the test: remembered and repeated until it works
         def lost(req, timeout, on_frame=None):
             cam.broken = cam.v["ir"] < 100
@@ -1383,6 +1380,59 @@ class Focus(unittest.TestCase):
         d.cfg["cameras"][0]["focus"]["auto"] = True
         d.on_turned(c)                                                      # it was the test, not the camera
         self.assertEqual(self.jobs(d), [])
+
+    def test_tune_day(self):
+        """one set of values for daylight and floodlight: only what is good in both"""
+        T = kz.tune
+        self.assertEqual([T.mode(False, t) for t in (1798455600, 1798485600, 1782043200)], ["day", "light", "day"])   # 28 Dec 12:00, 20:20, 21 June 14:00
+        with self.assertRaises(kz.focus.FocusError):
+            T.mode(False, 1798471200)                                       # 28 Dec 16:20
+        self.assertEqual(T.mode(True, 1798471200), "dark")
+        self.assertEqual(len(T.grid({"dwdr": 1, "diso": 8})), 8)
+        self.assertEqual(T.grid({"diso": 2}), [{"diso": 2}, {"diso": 3}])
+
+        class Cam:
+            v = {"wdr": 0, "ir": 40, "iso": 6, "dwdr": 1, "diso": 8}
+            def night(self): return False
+            def read(self): return dict(self.v)
+            def write(self, values): self.v.update(values)
+        cam, start = Cam(), dict(Cam.v)
+        cam.v = dict(start)
+        now = ["light"]
+        likes = {"light": lambda v: .9 if v["dwdr"] == 0 and v["diso"] == 12 else .8 if v["dwdr"] == 0 and v["diso"] == 6 else .5, "day": lambda v: .6 if v["diso"] == 12 else .95}
+        if os.path.exists(kz.TUNE_FILE):
+            os.remove(kz.TUNE_FILE)
+        kz.write_json(kz.TUNE_FILE, {"e": {"old": {"iso": 8}, "found": {"iso": 6}, "rows": [], "applied": True}})      # from 0.9.11
+        d, c = self.daemon()
+        for o, k, v in ((T, "Camera", lambda _c: cam), (T, "SETTLE_S", 0), (T, "mode", lambda n, t: now[0]), (kz, "TUNE_WAIT_S", 0)):
+            self.addCleanup(setattr, o, k, getattr(o, k)); setattr(o, k, v)
+        d.worker.call = lambda req, timeout, on_frame=None: {"ok": True, "scores": {"1": likes[now[0]](cam.v)}}
+        c.presence[1] = {"present": 1, "pos": [.5, .2], "width": .04}
+        d.do_tune("e", "Kameratest")
+        self.assertEqual((c.tune["ok"], c.tune["day"]["found"], cam.v), (True, {"dwdr": 0, "diso": 12}, start))
+        self.assertEqual((c.tune["night"]["applied"], c.tune["night"]["old"]), (True, {"iso": 8}))
+        now[0] = "day"
+        d.do_tune("e", "Kameratest")
+        self.assertEqual((sorted(c.tune["day"]["modes"]), c.tune["day"]["found"]), (["day", "light"], {"dwdr": 0, "diso": 6}))
+        d.do_tune("e", "Kamerawerte Tag")
+        self.assertEqual((cam.v, c.tune["day"]["old"]), (dict(start, dwdr=0, diso=6), {"dwdr": 1, "diso": 8}))
+        d.do_tune("e", "Kameratest")                                        # once more although applied: the applied values come back
+        self.assertEqual((c.tune["ok"], cam.v["diso"], c.tune["day"]["first"]), (True, 6, {"dwdr": 1, "diso": 8}))
+        d.do_tune("e", "Kamerawerte Tag zurück")
+        self.assertEqual((cam.v, c.tune["day"].get("applied")), (start, None))
+        d.do_tune("e", "Kamerawerte zurück")
+        self.assertEqual(cam.v["iso"], 8)
+        n = [0]                                                             # a cloud, or the floodlight goes out
+        def drift(req, timeout, on_frame=None):
+            n[0] += 1
+            return {"ok": True, "scores": {"1": .9 if n[0] < 5 else .3}}
+        d.worker.call = drift
+        d.do_tune("e", "Kameratest")
+        self.assertEqual((c.tune["ok"], c.tune["testing"], cam.v["diso"]), (False, False, 8))
+        cam.night = lambda: n[0] > 14
+        d.do_tune("e", "Kameratest")
+        self.assertIn("Licht geändert", c.tune["text"])
+        self.assertEqual((cam.v["diso"], cam.v["dwdr"]), (8, 1))
 
     def test_tune_instar(self):
         url, log = self.serve()

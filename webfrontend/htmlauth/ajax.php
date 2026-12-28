@@ -279,7 +279,7 @@ case 'focus':
     out(kz_cli(empty($in['ok']) ? 'focus' : 'focus-ok', array('camera' => str_in($in, 'id', 20)), 10));
 
 case 'tune':                                               // picture settings of the camera: test, apply, back
-    $do = array('test' => 'tune', 'set' => 'tune-set', 'undo' => 'tune-undo');
+    $do = array('test' => 'tune', 'set' => 'tune-set', 'undo' => 'tune-undo', 'dayset' => 'tune-day-set', 'dayundo' => 'tune-day-undo');
     out(kz_cli(isset($in['do'], $do[(string)$in['do']]) ? $do[(string)$in['do']] : fail('Unbekannt'), array('camera' => str_in($in, 'id', 20)), 10));
 
 case 'onvif_test':

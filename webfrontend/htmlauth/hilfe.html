@@ -84,14 +84,16 @@
 <li><b>„Bild ist scharf“:</b> Damit lernt das Plugin den üblichen Wert neu, etwa nachdem du die Kamera gedreht hast.</li></ul>
 </section>
 <section id="h-tune"><h3>Kamera für Kennzeichen einstellen</h3>
-<p>Nachts überstrahlt das Infrarotlicht der Kamera oft die Kennzeichen, und Scheinwerfer blenden sie. Das Plugin sucht dafür bessere Werte. Das geht derzeit nur mit INSTAR-Kameras der Serie 2K+.</p>
-<ol><li>Bei „Zugang zum Steuern und für ONVIF“ einen Benutzer eintragen, der Einstellungen der Kamera ändern darf, und speichern.</li>
-<li>Bei Dunkelheit „Einstellungen testen“ anklicken. Mindestens ein eigenes Auto muss sichtbar geparkt und als „da“ erkannt sein. Der Test dauert zwei bis drei Minuten.</li>
-<li>Ergebnis ansehen und auf Wunsch „Übernehmen“ anklicken. Die Werte bleiben dann dauerhaft in der Kamera.</li></ol>
-<ul><li><b>Was getestet wird:</b> WDR bei Nacht, Stärke des Infrarotlichts und ISO-Obergrenze. Andere Einstellungen bleiben unverändert.</li>
-<li><b>Während des Tests</b> wird das Bild heller und dunkler. Bewegungsalarme wertet das Plugin erst danach aus. Bewegt sich das Garagentor, bricht es den Test ab und stellt die alten Werte ein.</li>
+<p>Das Plugin sucht Werte, mit denen die Kamera Kennzeichen sicherer liest. Das geht derzeit nur mit INSTAR-Kameras der Serie 2K+.</p>
+<ol><li>Der Kamerabenutzer muss Einstellungen ändern dürfen. Darf er das nicht, bei „Zugang zum Steuern und für ONVIF“ einen anderen eintragen und speichern.</li>
+<li>„Einstellungen testen“ anklicken. Mindestens ein eigenes Auto muss sichtbar geparkt und als „da“ erkannt sein. Der Test dauert zwei bis drei Minuten.</li>
+<li>Den Test bei jedem Licht wiederholen: bei Dunkelheit, abends mit Licht am Haus und bei Tageslicht. Welches gerade ist, erkennt das Plugin selbst.</li>
+<li>Vorschlag ansehen und auf Wunsch „Übernehmen“ anklicken. Die Werte bleiben dann dauerhaft in der Kamera.</li></ol>
+<ul><li><b>Zwei Sätze von Werten:</b> Die Kamera speichert Werte für die Nacht (Schwarzweißbild mit Infrarot) und für den Tag (Farbbild). Der Satz für den Tag gilt auch abends, wenn das Licht am Haus ein Farbbild ermöglicht. Deshalb schlägt das Plugin dafür nur Werte vor, die bei keinem getesteten Licht schlechter sind als bisher.</li>
+<li><b>Was getestet wird:</b> bei Dunkelheit WDR, Stärke des Infrarotlichts und ISO-Obergrenze, sonst WDR und ISO-Obergrenze. Andere Einstellungen bleiben unverändert.</li>
+<li><b>Während des Tests</b> soll das Licht gleich bleiben. Bewegungsalarme wertet das Plugin erst danach aus. Bewegt sich das Garagentor, bricht es den Test ab und stellt die alten Werte ein. In der Dämmerung testet es nicht.</li>
 <li><b>Zurück:</b> „Wieder wie vorher“ stellt deine alten Werte wieder ein. Fällt während des Tests der Strom oder das Netz aus, holt das Plugin das von selbst nach.</li>
-<li><b>Grenzen:</b> Gemessen wird an geparkten Autos. Ob es auch bei Scheinwerfern reicht, zeigt erst eine Fahrt mit Licht. Weniger Infrarot heißt, dass die Kamera nachts weniger weit sieht.</li></ul>
+<li><b>Grenzen:</b> Gemessen wird an geparkten Autos. Fahrende Autos können im Bild verwischen, vor allem wenn die ISO-Obergrenze niedrig ist, weil die Kamera dann vielleicht länger belichtet. Prüfe es mit einer Fahrt. Weniger Infrarot heißt, dass die Kamera nachts weniger weit sieht.</li></ul>
 </section>
 
 <section id="h-onvif"><h3>Alarm der Kamera über ONVIF</h3>

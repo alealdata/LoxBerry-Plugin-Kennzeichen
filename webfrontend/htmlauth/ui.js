@@ -238,19 +238,30 @@ function focusBox(id, el) {
 }
 // picture settings of the camera for reading plates at night: test, look at the result, apply or go back
 function tuneBox(id, el) {
-  const NAMES = { wdr: "WDR bei Nacht", ir: "Infrarot-Stärke", iso: "ISO-Obergrenze" }, val = (k, n) => k === "wdr" ? (n ? "ein" : "aus") : n;
+  const NAMES = { wdr: "WDR", ir: "Infrarot-Stärke", iso: "ISO-Obergrenze", dwdr: "WDR", diso: "ISO-Obergrenze" }, val = (k, n) => k === "wdr" || k === "dwdr" ? (n ? "ein" : "aus") : n;
   const list = v => Object.keys(v || {}).map(k => `${NAMES[k] || esc(k)} ${esc(val(k, v[k]))}`).join(", "), pct = x => Math.round(100 * x) + " %";
+  const table = rows => `<table class="kz-table"><tr><th>Einstellung</th><th>Sicher gelesen</th></tr>${rows.map((r, i) => `<tr><td>${esc(r.text)}${i || r.text === "wie bisher" ? "" : " (wie bisher)"}</td><td>${pct(r.score)}</td></tr>`).join("")}</table>`;
   const draw = (x, error) => {
+    const n = x.night || {}, d = x.day || {}, m = d.modes || {}, off = x.busy || x.testing ? "disabled" : "";
+    const line = (name, rows, ts, how) => `<tr><td>${name}</td><td>${rows ? `<span class="kz-badge ok">getestet</span> ${ts ? esc(since(ts)) : ""}` : `<span class="kz-badge grey">fehlt noch</span> ${how}`}</td></tr>`;
+    // one set of values of the camera: result, proposal, buttons
+    const set = (name, found, applied, old, a, b, note) => found ? `<p><b>${name}, ${applied ? "übernommen" : "Vorschlag"}:</b> ${list(found)}${applied && old ? `<br>Vorher: ${list(old)}` : ""}${note}</p>
+      <div class="kz-row"><button class="kz-btn small" type="button" data-do="${applied ? b : a}" ${off}>${applied ? "Wieder wie vorher" : "Übernehmen"}</button></div>` : "";
+    const open = ["light", "day"].filter(k => !m[k]), tested = Object.keys(m).length;
+    const pick = d.found && !d.applied ? d.found : null;
+    const why = pick && open.length ? `<br><small>${open[0] === "day" ? "Bei Tageslicht" : "Mit Licht am Haus"} noch nicht getestet. Die Werte gelten für beides, teste am besten zuerst dort.</small>` : "";
     el.innerHTML = `<h4>Kamera für Kennzeichen einstellen <a class="kz-helplink" href="index.php?tab=help#h-tune">Hilfe</a></h4>
-      <p>Für INSTAR 2K+. Testet bei Dunkelheit an deinen geparkten Autos, mit welchen Werten die Kamera Kennzeichen am sichersten liest. Danach gelten wieder die alten Werte, bis du zustimmst.</p>
+      <p>Für INSTAR 2K+. Testet an deinen geparkten Autos, mit welchen Werten die Kamera Kennzeichen am sichersten liest. Das Plugin erkennt selbst, welches Licht gerade ist. Nach dem Test gelten wieder die alten Werte, bis du zustimmst.</p>
+      <table class="kz-table">${line("Dunkelheit", n.rows, n.ts, "Licht am Haus aus")}${line("Licht am Haus", m.light, (m.light || {}).ts, "abends, Licht an")}${line("Tageslicht", m.day, (m.day || {}).ts, "am Tag")}</table>
       ${x.busy ? `<p><span class="kz-badge warn">${esc(x.text || "Läuft")} …</span></p>` : x.text ? (x.ok ? `<p><span class="kz-badge ok">${esc(x.text)}</span></p>` : `<div class="kz-alert">${esc(x.text)}</div>`) : ""}
       ${error ? `<div class="kz-alert">${esc(error)}</div>` : ""}
-      ${!x.busy && x.rows ? `<table class="kz-table"><tr><th>Einstellung</th><th>Sicher gelesen</th></tr>${x.rows.map(r => `<tr><td>${esc(r.text)}</td><td>${pct(r.score)}</td></tr>`).join("")}</table>` : ""}
-      ${!x.busy && x.found ? `<p><b>${x.applied ? "Übernommen" : "Vorschlag"}:</b> ${list(x.found)}${x.old ? `<br>${x.applied ? "Vorher" : "Bisher"}: ${list(x.old)}` : ""}</p>` : ""}
-      <div class="kz-row">${x.found && !x.applied && !x.testing ? `<button class="kz-btn small" type="button" data-do="set" ${x.busy ? "disabled" : ""}>Übernehmen</button>` : ""}
-      ${x.applied ? `<button class="kz-btn small" type="button" data-do="undo" ${x.busy ? "disabled" : ""}>Wieder wie vorher</button>` : `<button class="kz-btn small ${x.found ? "ghost" : ""}" type="button" data-do="test" ${x.busy ? "disabled" : ""}>Einstellungen testen</button>`}</div>`;
+      ${set("Dunkelheit", n.found, n.applied, n.old, "set", "undo", "")}
+      ${set("Licht am Haus und Tageslicht", d.found, d.applied, d.old, "dayset", "dayundo", why)}
+      ${tested && !d.found ? `<p><b>Licht am Haus und Tageslicht:</b> Deine bisherigen Werte sind schon gut.</p>` : ""}
+      <div class="kz-row"><button class="kz-btn small ${pick || n.found && !n.applied ? "ghost" : ""}" type="button" data-do="test" ${off}>Einstellungen testen</button></div>
+      ${n.rows || tested ? `<details><summary>Messwerte</summary>${n.rows ? "<p><b>Dunkelheit</b></p>" + table(n.rows) : ""}${m.light ? "<p><b>Licht am Haus</b></p>" + table(m.light.rows) : ""}${m.day ? "<p><b>Tageslicht</b></p>" + table(m.day.rows) : ""}</details>` : ""}`;
     el.querySelectorAll("[data-do]").forEach(b => { b.onclick = () => busy(b, async () => {
-      if (b.dataset.do === "test" && !confirm("Der Test dauert zwei bis drei Minuten. Dabei wird das Nachtbild der Kamera mehrmals heller und dunkler, und Bewegungsalarme werden erst danach ausgewertet. Das Garagentor bricht den Test ab. Starten?")) return;
+      if (b.dataset.do === "test" && !confirm("Der Test dauert zwei bis drei Minuten. Dabei wird das Bild der Kamera mehrmals heller und dunkler, und Bewegungsalarme werden erst danach ausgewertet. Das Garagentor bricht den Test ab. Das Licht soll währenddessen gleich bleiben. Starten?")) return;
       const r = await api("tune", { id, do: b.dataset.do });
       if (!r.ok) return draw(x, r.error || "Nicht möglich");
       wait(Object.assign({}, x, { busy: true, text: "Startet" }));

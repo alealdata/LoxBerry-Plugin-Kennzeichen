@@ -130,11 +130,11 @@ class H(BaseHTTPRequestHandler):
         elif a == "focus_test":
             r = {"ok": True, "message": "Zugang klappt. Fokus steht auf 47 %"}
         elif a == "tune":
+            rows = [{"text": "WDR ein, ISO-Obergrenze 8", "score": .62}, {"text": "WDR aus, ISO-Obergrenze 8", "score": .7}, {"text": "WDR aus, ISO-Obergrenze 12", "score": .94}]
+            night = {"ts": now, "rows": [{"text": "wie bisher", "score": .89}, {"text": "ISO-Obergrenze 6", "score": 1}], "found": {"iso": 6}, "old": {"iso": 8}, "applied": True}
+            day = {"found": {"dwdr": 0, "diso": 12}, "old": {"dwdr": 1, "diso": 8}, "applied": q["do"] == "dayset", "modes": {"light": {"ts": now, "rows": rows}}}
             TU.clear()
-            TU.update(ok=True, busy=False, text={"test": "Test fertig. Die alten Werte gelten wieder", "set": "Neue Werte übernommen", "undo": "Die alten Werte gelten wieder"}[q["do"]])
-            if q["do"] != "undo":
-                TU.update(rows=[{"text": "wie bisher", "score": .62}, {"text": "WDR bei Nacht ein", "score": .7}, {"text": "Infrarot-Stärke 50", "score": .94}],
-                          found={"wdr": 1, "ir": 50}, old={"wdr": 0, "ir": 100}, applied=q["do"] == "set")
+            TU.update(ok=True, busy=False, text="Test bei Licht am Haus fertig. Es gelten wieder die Werte von vorher" if q["do"] == "test" else "Erledigt", night=night, day=day)
             r = {"ok": True}
         elif a == "focus":
             r = {"ok": True}
