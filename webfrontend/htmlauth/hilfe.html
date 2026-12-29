@@ -4,7 +4,7 @@
 <tr><td>Deine Fahrzeuge am Kennzeichen</td><td>Eingetroffen, weggefahren, gerade da</td></tr>
 <tr><td>Post und Paketdienste an der Aufschrift</td><td>Zustellung erfolgt oder nur vorbeigefahren</td></tr>
 <tr><td>Eigene Einträge, z. B. Müllabfuhr oder Rauchfangkehrer</td><td>Ist da, war da, vorbeigefahren</td></tr>
-<tr><td>Lichthupe deiner Fahrzeuge (Prerelease)</td><td>Auslöser für das Garagentor, zusammen mit einem Nachweis</td></tr></table>
+<tr><td>Lichthupe deiner Fahrzeuge (in Erprobung)</td><td>Auslöser für das Garagentor, zusammen mit einem Nachweis</td></tr></table>
 <h4>In sechs Schritten fertig</h4>
 <ol><li>Öffne den Reiter <a href="index.php?tab=wizard">Assistent</a>. Er führt durch alles und speichert jeden Schritt sofort.</li>
 <li>Suche die Kamera und trage Benutzer und Passwort ein. Am besten legst du in der Kamera einen eigenen Benutzer an, der nur Bilder ansehen darf.</li>
@@ -54,7 +54,7 @@
 <li><b>Platz lassen:</b> Ein Auto an der Grenze ragt im Bild nach oben über sie hinaus.</li>
 <li><b>Zusteller:</b> Wer nur auf der gesperrten Straße vorbeifährt, wird nicht mehr erkannt. „Vorbeigefahren, nichts dabei“ entfällt dann. Zustellungen auf deinem Grund werden weiter gemeldet.</li>
 <li><b>Schriftzüge auch auf der Straße lesen:</b> Klicke bei der <a href="index.php?tab=cameras">Kamera</a> auf „Schwärzung aufheben“ und bestätige die Warnung. Die Grenze gilt weiter und ist im Bild als Linie zu sehen: Kennzeichen von der Straße speichert das Plugin nicht, und das Protokoll zeigt „auf der Straße“. Passanten sind dann aber auf Bildern zu sehen. „Wieder schwärzen“ macht das rückgängig.</li>
-<li><b>Ignorieren:</b> Kameras von vor 0.9.3 arbeiten weiter wie bisher, die Übersicht weist aber auf die fehlende Grenze hin. Willst du keine, klicke dort auf „Ignorieren“ und bestätige die Warnung.</li>
+<li><b>Ignorieren:</b> Ohne Grenze weist die Übersicht darauf hin, dass sie fehlt. Willst du keine, klicke dort auf „Ignorieren“ und bestätige die Warnung.</li>
 <li><b>Neue Kamera:</b> Bis du die Grenze festgelegt hast, werden keine Bilder gespeichert. Ist nichts Öffentliches zu sehen, wähle „Ohne Grenze fortfahren“ und bestätige die Warnung.</li>
 <li><b>Kameraschwenk:</b> Zeigt die Kamera etwas anderes als beim Zeichnen, speichert und verschickt das Plugin keine Bilder, und die Übersicht weist darauf hin. Zeichne die Grenze dann neu. Geht nur ein Licht an, erkennt das Plugin das selbst, sobald ein eigenes Auto an derselben Stelle im Bild steht wie vorher. Steht keines da, klicke im Hinweis auf „Grenze passt noch“. Einen kleinen Schwenk erkennt das Plugin unter Umständen nicht.</li>
 <li><b>Nur im Plugin:</b> Aufnahmen und App der Kamera ändert das nicht. Bietet deine Kamera eigene Privatzonen an, richte sie dort zusätzlich ein.</li></ul>
@@ -132,7 +132,7 @@
 <p>Hier stehen Aufschriften fremder Fahrzeuge der letzten 7 Tage. Mit den Knöpfen rechts ordnest du die Aufschrift deinem eigenen Fahrzeug zu oder übernimmst ein fremdes als eigenen Eintrag oder Paketdienst. Kennzeichen erscheinen nur, wenn du „Fremde Kennzeichen speichern“ einschaltest. Vorher zeigt das Plugin einen Datenschutzhinweis, den du bestätigen musst. Lass das Speichern nur so lange an, wie du es brauchst.</p>
 </section>
 
-<section id="h-flash"><h3>Garagentor mit der Lichthupe <span class="kz-badge warn">Prerelease</span></h3>
+<section id="h-flash"><h3>Garagentor mit der Lichthupe <span class="kz-badge warn">in Erprobung</span></h3>
 <p>Zwei Dinge gehören zusammen: <b>Wer ist da?</b> Das klären Kennzeichen und Nachweise. <b>Soll das Tor aufgehen?</b> Das sagst du mit der Lichthupe. Erst wenn beides passt, geht der Auslöser an Loxone.</p>
 <h4>Einrichten</h4>
 <ol><li>Reiter <a href="index.php?tab=vehicles">Fahrzeuge</a>, Karte „Garagentor mit der Lichthupe“: beim Fahrzeug auf <b>„Einrichten“</b> klicken.</li>
@@ -251,8 +251,8 @@
 <tr><td>Prozessorkerne</td><td>3</td><td>Auf 1 oder 2, wenn der LoxBerry sonst zu träge wird</td></tr>
 <tr><td>Rückmeldung steht an</td><td>10 s</td><td>Wie lange Loxone die 1 sieht</td></tr>
 <tr><td>Dasselbe Fahrzeug erst wieder melden nach</td><td>2 min</td><td>Länger, wenn zu viele Meldungen kommen</td></tr>
-<tr><td>Bilder im Protokoll aufheben</td><td>3 Tage, bis 0.9.2: 7 Tage</td><td>0 = keine Bilder. Als falsch markierte bleiben 30 Tage.</td></tr>
-<tr><td>Protokoll aufheben</td><td>90 Tage, bis 0.9.2: ohne Ablauf</td><td>0 = ohne Ablauf, höchstens 5000 Einträge</td></tr>
+<tr><td>Bilder im Protokoll aufheben</td><td>3 Tage</td><td>0 = keine Bilder. Als falsch markierte bleiben 30 Tage.</td></tr>
+<tr><td>Protokoll aufheben</td><td>90 Tage</td><td>0 = ohne Ablauf, höchstens 5000 Einträge</td></tr>
 <tr><td>Ähnliche Zeichen gleich behandeln</td><td>ein</td><td>Ausschalten, wenn zwei Kennzeichen sich nur in O/0, I/1, B/8 oder S/5 unterscheiden</td></tr>
 <tr><td>Ganzes Bild absuchen</td><td>ein</td><td>Ausschalten, wenn die Kamera nie schwenkt und es schneller gehen soll</td></tr></table>
 <p><b>Benachrichtigungen</b> erscheinen im LoxBerry und, wenn dort eingestellt, auch per E-Mail. <b>Protokoll</b> ganz unten zeigt, was Dienst und Installation gemeldet haben.</p>
@@ -288,7 +288,7 @@
 <li><b>Nur das eigene Grundstück erfassen.</b> Richte die Kamera so aus, dass möglichst wenig Straße und Nachbargrund zu sehen ist. Den Rest sperrst du mit „Öffentliche Grenze festlegen“ aus.</li>
 <li><b>Was in Österreich gilt:</b> Laut Datenschutzbehörde darf eine private Kamera Straße und Gehsteig grundsätzlich nicht erfassen (Ausnahme: höchstens 50 cm Gehsteig, wenn Fassade oder Zaun sonst nicht zu schützen sind) und Nachbargrund nur mit Zustimmung. Ein Schild muss vor dem überwachten Bereich gut sichtbar sein. Für Aufnahmen gelten 72 Stunden als Richtwert, länger nur mit Begründung. Nachlesen: <a href="https://dsb.gv.at/faqs/foto-video" target="_blank" rel="noopener">dsb.gv.at</a>. Das Schwärzen im Plugin ändert nichts daran, was die Kamera selbst aufnimmt. In anderen Ländern können andere Regeln gelten.</li>
 <li><b>Das Protokoll</b> zeigt, wann wer kommt und geht. Sag es den Personen im Haushalt und allen, deren Auto du einträgst, und stelle unter „Einstellungen“ eine Löschfrist ein. Die Protokolldatei des Dienstes nennt ebenfalls Fahrzeuge und Zeiten; sie wird bei 1 MB erneuert.</li>
-<li><b>Keine Nutzungsdaten:</b> Das Plugin sendet nichts an seinen Autor. Die verwendete Bibliothek ONNX Runtime meldet von Haus aus Nutzungsdaten an Microsoft. Das ist seit 0.9.3 abgeschaltet, die dafür angelegte Gerätekennung wird gelöscht.</li>
+<li><b>Keine Nutzungsdaten:</b> Das Plugin sendet nichts an seinen Autor. Die verwendete Bibliothek ONNX Runtime meldet von Haus aus Nutzungsdaten an Microsoft. Das ist abgeschaltet, die dafür angelegte Gerätekennung wird gelöscht.</li>
 <li><b>Fremde Kennzeichen</b> sind personenbezogene Daten (DSGVO). Das Plugin speichert sie nur, wenn du es einschaltest und den Hinweis bestätigst: in der Liste 7 Tage, im Verlauf bei den letzten 100 Erkennungen. Beim Ausschalten löscht es sie dort. Für die Speicherung bist du verantwortlich: nur mit gutem Grund, nur so lange wie nötig, nicht weitergeben, mit einem Schild auf die Kamera hinweisen. Auf Bildern macht es gefundene fremde Kennzeichen unkenntlich, Personen nicht.</li>
 <li><b>Eingetragene Kennzeichen</b> von Familie, Besuch oder Handwerkern bleiben, bis du den Eintrag löschst. Hole vorher das Einverständnis ein. Dieser Hinweis ersetzt keine Rechtsberatung.</li>
 <li><b>Bilder</b> liegen nur auf dem LoxBerry. Es gibt keine laufende Aufzeichnung, nur ein kleines Bild je Eintrag. Das Haus verlassen sie nur mit der E-Mail zum Lichthupen-Test, wenn du sie anhakst.</li>

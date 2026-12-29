@@ -5,7 +5,7 @@ Erkennt eigene Fahrzeuge am Kennzeichen aus dem Bild einer Kamera (z. B. INSTAR 
 **Voraussetzungen:** LoxBerry 3 oder 4 mit Debian 12 oder 13 (Python 3.11+), 64 Bit (PC oder Raspberry Pi 4/5 mit 64-Bit-Image), rund 450 MB Platz und 300 MB freier Arbeitsspeicher. AVX ist nicht nötig.
 
 ## Installation und Updates
-ZIP aus dem [neuesten Release](https://github.com/alealdata/LoxBerry-Plugin-Kennzeichen/releases/latest) in der LoxBerry-Plugin-Verwaltung installieren. Ab 0.3.0 findet der LoxBerry neue Versionen selbst (Onlineupdate).
+ZIP aus dem [neuesten Release](https://github.com/alealdata/LoxBerry-Plugin-Kennzeichen/releases/latest) in der LoxBerry-Plugin-Verwaltung installieren. Der LoxBerry findet neue Versionen selbst (Onlineupdate).
 
 Die Installation zeigt im Protokoll eine Datenschutzerklärung. Bestätigt wird sie beim ersten Öffnen des Plugins, dabei geht sie verpflichtend per E-Mail an die im LoxBerry eingetragene Adresse (LoxBerry-Mailserver muss eingerichtet sein); bei einer Neuinstallation holt es vorher keine Kamerabilder. Die Bestätigung (Zeitpunkt, Version, LoxBerry-Benutzer) steht in der Konfiguration des Plugins und lässt sich unter „Einstellungen“ zurücknehmen.
 
@@ -51,37 +51,37 @@ Die Liste ist erweiterbar: Eingebaute Dienste bekommen weitere Texte oder ein Ke
 
 **Protokoll:** Zu jedem Eintrag gehört ein kleines Bild (Standard 7 Tage, einstellbar, 0 = aus). Gefundene fremde Kennzeichen sind darauf unkenntlich, Personen nicht. „Falsch erkannt“ nimmt den Eintrag aus dem Tagesstand und berichtigt die Anwesenheit.
 
-**Garagentor mit der Lichthupe (Prerelease, ab 0.9.0):** Bei „Fahrzeuge“ lässt sich je Fahrzeug einschalten, dass das Plugin nach dem Lesen des Kennzeichens 30 s lang im Videostrom auf zwei- bis dreimaliges Aufblenden achtet. Das Ergebnis steht mit Bild im Protokoll, zusammen mit gewählten Nachweisen aus MQTT (BLE-Anhänger in der Nähe, Tastendruck, Person, Fahrzeugstandort oder ein eigenes Thema). Ist „Auslöser an Loxone senden“ eingeschaltet (ab Werk aus) und stimmt die gewählte Freigabe, gehen `open` (gemeinsam für alle Fahrzeuge) und `open_N` für 3 s auf 1, je Fahrzeug höchstens einmal je Minute. Jedes bekannte Fahrzeug lässt sich einzeln einrichten. In Loxone nur „Auf“ ansteuern, nie umschalten, und nur bei geschlossenem Tor und unscharfer Alarmanlage. Kennzeichen allein ist unsicher: Es lässt sich ausdrucken, und aufblenden kann jeder. Das Ergebnis des Lichthupen-Tests kommt auf Wunsch mit Bild per E-Mail, über den Mailserver des LoxBerry und nur an die dort eingetragene Adresse. Der Videostrom braucht mindestens 8, besser 15 Bilder je Sekunde. Auf grauen Nachtbildern ist zweimaliges Warnblinken (Aufsperren) nicht von der Lichthupe zu unterscheiden.
+**Garagentor mit der Lichthupe (in Erprobung):** Bei „Fahrzeuge“ lässt sich je Fahrzeug einschalten, dass das Plugin nach dem Lesen des Kennzeichens 30 s lang im Videostrom auf zwei- bis dreimaliges Aufblenden achtet. Das Ergebnis steht mit Bild im Protokoll, zusammen mit gewählten Nachweisen aus MQTT (BLE-Anhänger in der Nähe, Tastendruck, Person, Fahrzeugstandort oder ein eigenes Thema). Ist „Auslöser an Loxone senden“ eingeschaltet (ab Werk aus) und stimmt die gewählte Freigabe, gehen `open` (gemeinsam für alle Fahrzeuge) und `open_N` für 3 s auf 1, je Fahrzeug höchstens einmal je Minute. Jedes bekannte Fahrzeug lässt sich einzeln einrichten. In Loxone nur „Auf“ ansteuern, nie umschalten, und nur bei geschlossenem Tor und unscharfer Alarmanlage. Kennzeichen allein ist unsicher: Es lässt sich ausdrucken, und aufblenden kann jeder. Das Ergebnis des Lichthupen-Tests kommt auf Wunsch mit Bild per E-Mail, über den Mailserver des LoxBerry und nur an die dort eingetragene Adresse. Der Videostrom braucht mindestens 8, besser 15 Bilder je Sekunde. Auf grauen Nachtbildern ist zweimaliges Warnblinken (Aufsperren) nicht von der Lichthupe zu unterscheiden.
 
 **Unbekannte Fahrzeuge** (Reiter Fahrzeuge): Beschriftung und, nur wenn eingeschaltet, Kennzeichen der letzten 7 Tage, zum Übernehmen als eigener Eintrag.
 
 Dass etwas abgegeben wurde, sieht das Plugin nicht; es schließt aus dem Anhalten darauf. Andere Aufschriften (Firmennamen) kommen ohne Telefonnummern und Kennzeichen ins Protokoll, abschaltbar.
 
-**Alarm über ONVIF** (Reiter Kameras, ab 0.9.6): Das Plugin holt Bewegungs-, Personen- und Fahrzeugalarme selbst bei der Kamera ab (ONVIF PullPoint, `bin/onvif.py`). Es spricht nur mit der eingetragenen Adresse und schickt das Passwort nie im Klartext. Geprüft gegen eine nachgebaute Kamera.
+**Alarm über ONVIF** (Reiter Kameras): Das Plugin holt Bewegungs-, Personen- und Fahrzeugalarme selbst bei der Kamera ab (ONVIF PullPoint, `bin/onvif.py`). Es spricht nur mit der eingetragenen Adresse und schickt das Passwort nie im Klartext. Geprüft gegen eine nachgebaute Kamera.
 
-**Eigene Bewegungssuche** (Reiter Kameras, ab 0.9.7): Das Plugin holt alle 2 Sekunden ein Bild und startet die Erkennung bei Bewegung (`bin/watch.py`). Das geht mit jeder Kamera, die ein Bild liefert.
+**Eigene Bewegungssuche** (Reiter Kameras): Das Plugin holt alle 2 Sekunden ein Bild und startet die Erkennung bei Bewegung (`bin/watch.py`). Das geht mit jeder Kamera, die ein Bild liefert.
 
-**Bildschärfe** (Reiter Kameras, ab 0.9.7): Das Plugin überwacht die Schärfe und stellt die Kamera auf Wunsch scharf, auch nachdem sie sich bewegt hat (`bin/focus.py`): INSTAR, ONVIF oder eigene Adresse, bei Bedarf mit einem eigenen Zugang zum Steuern.
+**Bildschärfe** (Reiter Kameras): Das Plugin überwacht die Schärfe und stellt die Kamera auf Wunsch scharf, auch nachdem sie sich bewegt hat (`bin/focus.py`): INSTAR, ONVIF oder eigene Adresse, bei Bedarf mit einem eigenen Zugang zum Steuern.
 
-**Kamera für Kennzeichen einstellen** (ab 0.9.10, INSTAR 2K+): testet an den geparkten eigenen Autos WDR, Infrarot-Stärke und ISO-Obergrenze, getrennt bei Dunkelheit, mit Scheinwerfern am Haus und bei Tageslicht, je mit eigenem Knopf (ab 0.9.13), schlägt Werte vor und stellt auf Wunsch alles zurück (`bin/tune.py`).
+**Kamera für Kennzeichen einstellen** (INSTAR 2K+): testet an den geparkten eigenen Autos WDR, Infrarot-Stärke und ISO-Obergrenze, getrennt bei Dunkelheit, mit Scheinwerfern am Haus und bei Tageslicht, je mit eigenem Knopf, schlägt Werte vor und stellt auf Wunsch alles zurück (`bin/tune.py`).
 
-**Schlechtwetter** (ab 0.9.13): Ist bei Nebel, starkem Regen oder Schnee kein Kennzeichen lesbar, erscheint eine Fehlermeldung, und geparkte Autos bleiben solange „da“. Das Plugin schließt aus dem Bild auf das Wetter.
+**Schlechtwetter**: Ist bei Nebel, starkem Regen oder Schnee kein Kennzeichen lesbar, erscheint eine Fehlermeldung, und geparkte Autos bleiben solange „da“. Das Plugin schließt aus dem Bild auf das Wetter.
 
-**Sicherung** (ab 0.9.13): Einstellungen und auf Wunsch das Protokoll als Datei herunterladen und wieder einspielen, Passwörter nur auf Wunsch.
+**Sicherung**: Einstellungen und auf Wunsch das Protokoll als Datei herunterladen und wieder einspielen, Passwörter nur auf Wunsch. Vor jedem Update legt das Plugin selbst ein Backup der Einstellungen am LoxBerry an (die letzten fünf, mit Passwörtern) und bietet es an, wenn eine Kamera fehlt.
 
-**Garage** (ab 0.9.6): Ein Auto, das von der Straße hereinfährt und verschwindet, gilt als da, bis es beim Wegfahren gesehen wird. Entschieden wird nach der Fahrtrichtung (Grundstück und Garage einzeichnen) und nach dem Kontakt am Garagentor.
+**Garage**: Ein Auto, das von der Straße hereinfährt und verschwindet, gilt als da, bis es beim Wegfahren gesehen wird. Entschieden wird nach der Fahrtrichtung (Grundstück und Garage einzeichnen) und nach dem Kontakt am Garagentor.
 
-**Sender im Auto** (ab 0.9.14): Ein Taster oder Anhänger im Auto (z. B. Shelly BLU über MQTT) meldet zusammen mit dem Torkontakt Abfahrt und Ankunft, auch wenn das Kennzeichen nicht lesbar war. Das gilt nur für die Anwesenheit, nie zum Öffnen des Tors.
+**Sender im Auto**: Ein Taster oder Anhänger im Auto (z. B. Shelly BLU über MQTT) meldet zusammen mit dem Torkontakt Abfahrt und Ankunft, auch wenn das Kennzeichen nicht lesbar war. Das gilt nur für die Anwesenheit, nie zum Öffnen des Tors.
 
-**Zusätzliche Auslöser** (Reiter Kameras, ab 0.9.6): Startet die Erkennung auch, wenn sich ein MQTT-Wert ändert, zum Beispiel der Kontakt am Garagentor, eine INSTAR-Kamera über MQTT Alarm meldet oder ein Taster gedrückt wird. Sie läuft dann bis zu 100 s (ab 0.9.14), Nachkontrollen folgen nach 60 und 150 s.
+**Zusätzliche Auslöser** (Reiter Kameras): Startet die Erkennung auch, wenn sich ein MQTT-Wert ändert, zum Beispiel der Kontakt am Garagentor, eine INSTAR-Kamera über MQTT Alarm meldet oder ein Taster gedrückt wird. Sie läuft dann bis zu 100 s, Nachkontrollen folgen nach 60 und 150 s.
 
-**Sprachmitteilungen** (Reiter Sprache, ab 0.9.6, ab Werk aus): Schreibt den Text in virtuelle Texteingänge des Miniservers, die mit dem Eingang TTS der Audio Player verbunden sind. Wählbar je Meldung und Audiozone, mit eigenem Text und Sperrzeiten je Wochentag. Loxone wandelt den Text im Internet in Sprache um; Kennzeichen werden nie angesagt.
+**Sprachmitteilungen** (Reiter Sprache, ab Werk aus): Schreibt den Text in virtuelle Texteingänge des Miniservers, die mit dem Eingang TTS der Audio Player verbunden sind. Wählbar je Meldung und Audiozone, mit eigenem Text und Sperrzeiten je Wochentag. Loxone wandelt den Text im Internet in Sprache um; Kennzeichen werden nie angesagt.
 
 ## Sicherheit und Datenschutz
 - Ein Kennzeichen lässt sich fälschen: Tor oder Garage nie allein damit öffnen.
-- Nur das eigene Grundstück erfassen. Öffentliche Bereiche (höchstens 6 Flächen je Kamera) lassen sich selbst einzeichnen; sie werden gleich nach dem Holen des Bildes geschwärzt, vor Erkennung, Anzeige und Speichern. Wer Schriftzüge auch auf der Straße lesen will, kann die Schwärzung nach einer Warnung aufheben (ab 0.9.15); die Grenze trennt dann weiter Grundstück und Straße. Passt der Blick der Kamera nicht mehr dazu, oder ist bei einer neuen Kamera die Grenze noch nicht festgelegt, werden keine Bilder gespeichert oder verschickt. Bilder werden nicht aufgezeichnet (nur das letzte Vorschaubild und das Bild der letzten Erkennung bleiben bis zum Neustart im Arbeitsspeicher, gelesene fremde Kennzeichen darin unkenntlich), fremde Kennzeichen nur auf Wunsch und nach einem Datenschutzhinweis, den man bestätigen muss.
+- Nur das eigene Grundstück erfassen. Öffentliche Bereiche (höchstens 6 Flächen je Kamera) lassen sich selbst einzeichnen; sie werden gleich nach dem Holen des Bildes geschwärzt, vor Erkennung, Anzeige und Speichern. Wer Schriftzüge auch auf der Straße lesen will, kann die Schwärzung nach einer Warnung aufheben; die Grenze trennt dann weiter Grundstück und Straße. Passt der Blick der Kamera nicht mehr dazu, oder ist bei einer neuen Kamera die Grenze noch nicht festgelegt, werden keine Bilder gespeichert oder verschickt. Bilder werden nicht aufgezeichnet (nur das letzte Vorschaubild und das Bild der letzten Erkennung bleiben bis zum Neustart im Arbeitsspeicher, gelesene fremde Kennzeichen darin unkenntlich), fremde Kennzeichen nur auf Wunsch und nach einem Datenschutzhinweis, den man bestätigen muss.
 - Bilder und Protokoll haben eine einstellbare Löschfrist (bei Neuinstallation 3 und 90 Tage).
-- Keine Nutzungsdaten: Die Telemetrie von ONNX Runtime an Microsoft ist seit 0.9.3 abgeschaltet.
+- Keine Nutzungsdaten: Die Telemetrie von ONNX Runtime an Microsoft ist abgeschaltet.
 - Wer das Plugin betreibt, ist für die Videoüberwachung selbst verantwortlich (Hinweisschild, kein öffentlicher oder fremder Grund, kurze Speicherdauer). Keine Rechtsberatung.
 - Das Kamerapasswort steht in `config/plugins/kennzeichen/kennzeichen.json` (nur für den Benutzer loxberry lesbar).
 
