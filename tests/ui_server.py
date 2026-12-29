@@ -99,6 +99,7 @@ class H(BaseHTTPRequestHandler):
             r = {"ok": True, "size": [2560, 1440], "view": [1] * 576, "ms": 1700, "plates": [{"text": "5AU5341", "vehicle": "", "conf": 1, "enough": True, "width": 91}] if q.get("recognize") else []}
         elif a == "save_roi":
             CFG["cameras"][0]["zone" if q.get("what") == "zone" else "roi"] = q["roi"]
+            print(json.dumps(q), flush=True)
             r = {"ok": True, "config": CFG}
         elif a == "save_area":
             print(json.dumps(q, ensure_ascii=False), flush=True)

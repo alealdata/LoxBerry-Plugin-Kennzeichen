@@ -116,12 +116,11 @@ function kz_restore($b, $now) {
         };
         $video = kz_text($c, 'video', 500);
         if ($video !== '' && !preg_match('#^rtsp://[^\s"\'<>@]+$#i', $video)) $video = '';
-        $box = function ($r) { return is_array($r) && isset($r['x'], $r['y'], $r['w'], $r['h']) && !array_filter(array($r['x'], $r['y'], $r['w'], $r['h']), function ($n) { return !is_numeric($n) || $n < 0 || $n > 1; }) ? array('x' => $r['x'] + 0, 'y' => $r['y'] + 0, 'w' => $r['w'] + 0, 'h' => $r['h'] + 0) : null; };
         $hide = $views = array();
         foreach (isset($c['hide']) && is_array($c['hide']) ? $c['hide'] : array() as $a) { $a = kz_points($a, 3, 44); if ($a) $hide[] = $a; }
         foreach (isset($c['hide_views']) && is_array($c['hide_views']) ? $c['hide_views'] : array() as $v) if (is_array($v) && count($v) === 576 && !array_filter($v, function ($n) { return !is_int($n) || $n < 0 || $n > 255; })) $views[] = array_values($v);
         $n = array('id' => $id, 'name' => kz_text($c, 'name', 60) ?: $id, 'url' => $secret($url, $old ? $old['url'] : null), 'user' => kz_text($c, 'user', 100), 'password' => substr($secret(isset($c['password']) ? $c['password'] : '', $old && isset($old['password']) ? $old['password'] : null), 0, 200),
-                   'roi' => $box(isset($c['roi']) ? $c['roi'] : null), 'zone' => $box(isset($c['zone']) ? $c['zone'] : null), 'areas' => kz_areas(isset($c['areas']) ? $c['areas'] : array()), 'ground' => kz_points(isset($c['ground']) ? $c['ground'] : array(), 3, 40) ?: null,
+                   'roi' => kz_shape(isset($c['roi']) ? $c['roi'] : null), 'zone' => kz_shape(isset($c['zone']) ? $c['zone'] : null), 'areas' => kz_areas(isset($c['areas']) ? $c['areas'] : array()), 'ground' => kz_points(isset($c['ground']) ? $c['ground'] : array(), 3, 40) ?: null,
                    'video' => $secret($video, $old && !empty($old['video']) && kz_site($old['video']) === kz_site($video) ? $old['video'] : null), 'watch' => kz_topics(isset($c['watch']) ? $c['watch'] : array(), array('event', 'alarm', 'state')), 'onvif' => !empty($c['onvif']), 'motion' => null, 'focus' => null,
                    'hide' => $hide, 'hide_views' => array_slice($views, -6), 'hide_skip' => !$hide && isset($c['hide_skip']) && is_numeric($c['hide_skip']) ? (int)$c['hide_skip'] : 0,
                    'hide_show' => $hide && isset($c['hide_show']) && is_numeric($c['hide_show']) ? (int)$c['hide_show'] : 0);

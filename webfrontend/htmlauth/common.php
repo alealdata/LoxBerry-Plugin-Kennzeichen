@@ -81,15 +81,35 @@ function kz_info($cfg) {
 }
 
 // additional areas of a camera: carport, parking place, second garage
+/* an area with corners the user has set: "poly", and the rectangle around it. Older settings only have the rectangle. null = invalid */
+function kz_shape($r) {
+    if (!is_array($r)) return null;
+    $ok = function ($n) { return (is_int($n) || is_float($n)) && $n >= 0 && $n <= 1; };
+    if (isset($r['poly'])) {
+        if (!is_array($r['poly']) || count($r['poly']) < 3 || count($r['poly']) > 40) return null;
+        $p = array();
+        foreach ($r['poly'] as $q) {
+            if (!is_array($q) || !isset($q[0], $q[1]) || !$ok($q[0]) || !$ok($q[1])) return null;
+            $p[] = array(round($q[0], 4), round($q[1], 4));
+        }
+        $x = array_column($p, 0); $y = array_column($p, 1);
+        $out = array('x' => min($x), 'y' => min($y), 'w' => round(max($x) - min($x), 4), 'h' => round(max($y) - min($y), 4), 'poly' => $p);
+    } else {
+        $out = array();
+        foreach (array('x', 'y', 'w', 'h') as $k) { if (!isset($r[$k]) || !$ok($r[$k])) return null; $out[$k] = round($r[$k], 4); }
+    }
+    return $out['w'] >= 0.02 && $out['h'] >= 0.02 ? $out : null;
+}
+
 function kz_areas($list) {
     $out = array();
     foreach (is_array($list) ? $list : array() as $a) {
         if (!is_array($a)) continue;
         $n = isset($a['name']) && is_scalar($a['name']) ? mb_substr(trim(preg_replace('/[\x00-\x1f<>"]+/u', '', (string)$a['name'])), 0, 30) : '';
+        $s = kz_shape($a);
         $r = array('id' => isset($a['id']) ? (int)$a['id'] : 0, 'name' => $n, 'kind' => isset($a['kind']) && $a['kind'] === 'garage' ? 'garage' : 'open');
-        foreach (array('x', 'y', 'w', 'h') as $k) $r[$k] = isset($a[$k]) && is_numeric($a[$k]) ? round(max(0, min(1, (float)$a[$k])), 4) : 0;
-        if ($n === '' || $r['id'] < 1 || $r['w'] < 0.02 || $r['h'] < 0.02 || isset($out[$r['id']])) continue;
-        $out[$r['id']] = $r;
+        if ($n === '' || $r['id'] < 1 || !$s || isset($out[$r['id']])) continue;
+        $out[$r['id']] = $r + $s;
     }
     return array_slice(array_values($out), 0, 6);
 }

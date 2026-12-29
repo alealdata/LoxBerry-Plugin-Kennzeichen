@@ -88,11 +88,7 @@ case 'delete_camera':
 
 case 'save_roi':
     $r = isset($in['roi']) && is_array($in['roi']) ? $in['roi'] : null;
-    if ($r) {
-        $roi = array();
-        foreach (array('x', 'y', 'w', 'h') as $k) $roi[$k] = round((float)num(isset($r[$k]) ? $r[$k] : null, 0, 1, 'Bereich'), 4);
-        $r = $roi['w'] >= 0.02 && $roi['h'] >= 0.02 ? $roi : null;
-    }
+    if ($r && !($r = kz_shape($r))) fail('Bereich: 3 bis 40 Ecken setzen und größer zeichnen');
     foreach ($cfg['cameras'] as &$c) if ($c['id'] === str_in($in, 'id')) $c[str_in($in, 'what') === 'zone' ? 'zone' : 'roi'] = $r;
     unset($c);
     save($cfg);
@@ -108,7 +104,7 @@ case 'save_area':                                          // additional area: n
             if (!$no && count($list) >= 6) fail('Höchstens 6 zusätzliche Bereiche');
             if (!$no) $a['id'] = $no = $ids ? max($ids) + 1 : 1;
             $new = kz_areas(array($a));
-            if (!$new) fail('Bereich: Name eingeben und ein größeres Rechteck ziehen');
+            if (!$new) fail('Bereich: Name eingeben, 3 bis 40 Ecken setzen und größer zeichnen');
             foreach ($list as $o) if ($o['id'] !== $no && mb_strtolower($o['name']) === mb_strtolower($new[0]['name'])) fail('Diesen Namen gibt es schon');
             $k = array_search($no, $ids, true);
             if ($k === false) $list[] = $new[0]; else $list[$k] = $new[0];

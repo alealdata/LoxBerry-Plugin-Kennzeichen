@@ -47,7 +47,10 @@ def area(cam):
         cv2.fillPoly(m, points(cam["ground"]), 1)
     else:
         x, y, w, h = worker.roi_pixels(cam.get("roi"), W * 16, H * 16)
-        m[y // 16:(y + h + 15) // 16, x // 16:(x + w + 15) // 16] = 1
+        if (cam.get("roi") or {}).get("poly"):
+            cv2.fillPoly(m, points(cam["roi"]["poly"]), 1)
+        else:
+            m[y // 16:(y + h + 15) // 16, x // 16:(x + w + 15) // 16] = 1
     for poly in cam.get("hide") or []:
         cv2.fillPoly(m, points(poly), 1 if cam.get("hide_show") else 0)
     m[:H // 20], m[-(H // 20):] = 0, 0                          # clock and name of the camera

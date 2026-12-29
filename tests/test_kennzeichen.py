@@ -465,6 +465,24 @@ class Presence(unittest.TestCase):
                                                      {"present": 1, "hidden": True, "pos": [.6, .6]})], ["-", "Grundstück", "da", "Halle", "Garage"])
         self.assertEqual((kz.place({}, {"present": 1, "hidden": True, "pos": [.6, .6]}), presence.garage_for([], None, {})), ("Garage", None))
 
+    def test_corners(self):
+        """areas with free corners; the rectangle around them alone does not count"""
+        tri = {"x": .2, "y": .2, "w": .6, "h": .6, "poly": [[.2, .2], [.8, .8], [.2, .8]]}
+        self.assertEqual([presence.inside(p, tri) for p in ((.3, .7), (.7, .3), (.9, .9), None)], [True, False, False, False])
+        self.assertEqual(presence.gap((.3, .7), tri), 0)
+        self.assertAlmostEqual(presence.gap((.1, .5), tri), .1)
+        self.assertGreater(presence.gap((.7, .3), tri), .1)
+        cam = {"areas": [dict(tri, id=1, name="Carport", kind="open")], "zone": {"x": 0, "y": .9, "w": 1, "h": .1, "poly": [[0, .9], [1, .9], [1, 1], [0, 1]]}}
+        self.assertEqual([kz.place(cam, {"present": 1, "pos": p}) for p in ([.3, .7], [.7, .3], [.5, .95])], ["Carport", "Grundstück", "Garage"])
+        box = lambda x, y: [x * 1000 - 50, y * 500 - 10, x * 1000 + 50, y * 500 + 10]  # noqa: E731
+        self.assertEqual([worker.in_roi(tri, box(*p), 1000, 500) for p in ((.3, .7), (.7, .3), (.1, .1))], [True, False, False])
+        self.assertEqual([worker.in_roi(q, box(.7, .3), 1000, 500) for q in (None, {"x": .5, "y": 0, "w": .5, "h": .5}, {"x": 0, "y": 0, "w": .5, "h": .5})], [True, True, False])
+
+        class A:
+            def analyze(self, img, roi, parts=None, tile=0): return [{"text": t, "conf": 1, "box": box(.7, .3)} for t in ("X99999Y", "W12345X")]
+        found = worker.find_plates(A(), __import__("numpy").zeros((500, 1000, 3), "uint8"), {"camera": {"roi": tri}, "vehicles": [{"id": 1, "name": "x", "plate": "W-12345X", "enabled": True}]})
+        self.assertEqual([p["text"] for p in found], ["W12345X"])                            # foreign ones only inside the corners
+
     def test_gate(self):
         """nothing drawn: the contact of the garage door decides"""
         T, seen = 10000, lambda *p: track(*p, visible=False)  # noqa: E731
@@ -1716,6 +1734,51 @@ class Movement(unittest.TestCase):
         self.assertTrue(asked[0] and len(asked[0]) <= 3)
         self.assertEqual((len(asked[1]), asked[1][0][2]), (1, 560))         # the second reading around the plate
 
+    def test_edge(self):
+        """a parked car whose plate is only found when looked for at its place; and the own car that drives is no foreign vehicle"""
+        import numpy as np
+        import queue
+        from unittest import mock
+        img = np.random.RandomState(1).randint(60, 120, (9, 16, 3), np.uint8).repeat(160, 0).repeat(160, 1)
+        plate = {"text": "W12345X", "conf": .99, "weakest": .9, "box": [2450, 430, 2550, 500], "region": ""}
+
+        class Src:
+            view = None
+
+            def __init__(self, drive): self.n, self.drive = 0, drive
+
+            def grab(self):
+                time.sleep(0.05)
+                self.n += 1
+                i = img.copy()
+                if self.drive:
+                    x = 200 * min(self.n, 8)
+                    i[400:900, x:x + 700] = 20
+                return i
+
+            def close(self): pass
+
+        def run(drive, expect, find):
+            frames, fake = [], mock.Mock()
+            fake.analyze = find
+            req = {"camera": {"id": "rand", "url": "x"}, "vehicles": [{"id": 1, "name": "x", "plate": "W-12345X", "enabled": True}], "seconds": 5, "wait": 0, "expect": expect}
+            worker.ENDS.clear()
+            with mock.patch.object(worker, "analyzer", lambda *a: fake), mock.patch.object(worker, "answer", lambda **k: frames.append(k)), mock.patch.object(worker, "open_camera", lambda c: Src(drive)), mock.patch.object(worker, "QUIET_S", 0.5):
+                res = worker.scan(req, queue.Queue())
+            return [f for f in frames if f["plates"]], res["foreign"]
+        near = lambda i, roi, parts=None, tile=840: [dict(plate)] if parts and any(p[2] <= 560 and p[0] > 1900 for p in parts) else []  # noqa: E731
+        home = [{"id": 1, "pos": [.977, .323], "width": .04}]
+        self.assertGreaterEqual(len(run(False, home, near)[0]), 2)
+        self.assertEqual(len(run(False, [], near)[0]), 0)
+        seen = [0]
+
+        def late(i, roi, parts=None, tile=840):                              # the plate comes into view only after a while
+            seen[0] += 1
+            return [dict(plate)] if seen[0] > 3 else []
+        self.assertEqual(run(True, [], late)[1], 0)
+        self.assertGreater(run(True, [], lambda *a, **k: [])[1], 0)              # really a foreign one
+        self.assertGreater(run(True, home, near)[1], 0)                           # passes while the own car stands still
+
     def test_stay(self):
         """after the garage door has moved it does not stop looking when nothing moves for a while; an own car that has driven ends it"""
         import numpy as np
@@ -2246,13 +2309,13 @@ class Watch(unittest.TestCase):
         d.report = lambda *a: None
         c.presence[1] = {"present": 1, "pos": [.5, .5], "width": .04, "missing": 0, "look": [1, 2, 3]}
 
-        def scan(stands, plates=(), looks=None):
+        def scan(stands, plates=(), looks=None, once=False):
             def call(req, timeout, on_frame=lambda f: None):
                 if req["cmd"] != "scan":
                     return {"ok": True}
                 self.asked = req["expect"]
                 for final in (False, True):
-                    on_frame({"plates": list(plates), "size": [2560, 1440], "ms": 1, "final": final, "view": list(range(576)), "looks": looks or {}, "stands": stands if final else {}})
+                    on_frame({"plates": [] if once and not final else list(plates), "size": [2560, 1440], "ms": 1, "final": final, "view": list(range(576)), "looks": looks or {}, "stands": stands if final else {}})
                 return {"ok": True}
             d.worker.call = call
             d.scan("einfahrt", "ONVIF (Bewegung)")
@@ -2262,7 +2325,10 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.asked[0]["look"], [4, 5, 6])
         plate = {"text": "RI123AB", "conf": .97, "weakest": .9, "box": [1230, 705, 1330, 735]}
         self.assertEqual(scan({}, [plate], {"1": [7, 8, 9]})[2], [7, 8, 9])
+        for _ in range(3):                                                                   # read once in every scan: it has not left
+            self.assertEqual(scan({}, [plate], once=True)[:2], (1, 0))
         self.assertEqual([scan({})[0], scan({})[0]], [1, 0])                                # really gone
+        self.assertEqual(scan({}, [plate], once=True)[0], 0)                                            # read once: not enough for arriving
         self.assertEqual(scan({"1": [7, 8, 9]})[0], 0)                                       # a place alone brings nobody back
 
     def test_dazzled(self):

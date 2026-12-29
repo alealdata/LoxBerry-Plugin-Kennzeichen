@@ -47,6 +47,13 @@ def answer(**kw):
 
 # ------------------------------------------------------------------ geometry (no image library needed)
 
+def in_roi(roi, box, w, h):
+    """is the middle of a plate inside the drawn search area? roi_pixels only knows the rectangle around it"""
+    x, y, rw, rh = roi_pixels(roi, w, h)
+    mx, my = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+    return x <= mx <= x + rw and y <= my <= y + rh and (not (roi or {}).get("poly") or presence.inside((mx / w, my / h), roi))
+
+
 def roi_pixels(roi, w, h):
     """area as fractions {"x","y","w","h"} -> pixels; anything invalid = whole picture"""
     try:
@@ -486,8 +493,10 @@ def find_plates(a, img, req, tile=840):
     Outside the area only own vehicles count: the street and other people's ground are nobody's business."""
     roi, rules = req["camera"].get("roi"), (req.get("vehicles") or [], bool(req.get("tolerant", True)))
     own = lambda r: plate_rules.find_vehicle(r["text"], *rules)  # noqa: E731
-    found = a.analyze(img, roi, None, tile)
     h, w = img.shape[:2]
+    found = a.analyze(img, roi, None, tile)
+    if roi and roi.get("poly"):
+        found = [r for r in found if own(r) or in_roi(roi, r["box"], w, h)]
     if req.get("whole", True) and roi_pixels(roi, w, h) != (0, 0, w, h) and not any(own(r) for r in found):
         found = merge_boxes(found + [r for r in a.analyze(img, None, None, tile) if own(r)])
     return found
@@ -558,6 +567,7 @@ def moving_parts(a, b, w, h, most=5):
 
 
 FOLLOW_S, FOLLOW_MAX = 6, 30
+OWN_S = 20               # an own car needs so long to cross the yard
 
 
 def scan(req, requests):
@@ -576,6 +586,7 @@ def scan(req, requests):
     LAST.update(views=[], place=None, first=None, final=None)
     SHOTS.clear()
     moved, confirm, strange, standing = False, [], {}, set()
+    drives, home = [], {e["id"]: e["pos"] for e in req.get("expect") or []}      # when an own car was seen driving
     stay, drove = float(req.get("stay") or 0), False         # the garage door has moved: a driver may still be getting in
 
     def grab():
@@ -597,11 +608,13 @@ def scan(req, requests):
         t = time.time()
         if parts:
             h, w = img.shape[:2]
-            rx, ry, rw, rh = roi_pixels(cam.get("roi"), w, h)
-            mid = lambda b: ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)  # noqa: E731
-            res = [p for p in a.analyze(img, None, parts) if own(p) or (rx <= mid(p["box"])[0] <= rx + rw and ry <= mid(p["box"])[1] <= ry + rh)]
+            res = [p for p in a.analyze(img, None, parts) if own(p) or in_roi(cam.get("roi"), p["box"], w, h)]
         else:
             res = find_plates(a, img, req, tile)
+            if not final:                                      # at the edge of the picture a plate is easily missed: look where the own cars are parked
+                have = {v["id"] for v in map(own, res) if v}
+                miss = [spot(e["pos"], img.shape[1], img.shape[0]) for e in req.get("expect") or [] if e["id"] not in have]
+                res = merge_boxes(res + [p for p in a.analyze(img, None, miss) if own(p)]) if miss else res
         st["n"] += 1
         ids, little = {}, None
         for p in res:
@@ -690,16 +703,22 @@ def scan(req, requests):
                             SHOTS["scene"] = shrink(img)
                         if w * h > 0.4 * max([v[0] for v in LAST["views"]] or [0]):
                             LAST["place"] = thing               # not the driver who walks to the door afterwards
-                        LAST["views"] = sorted(LAST["views"] + [(w * h, cut(img, thing).copy(), thing)], key=lambda v: -v[0])[:2]
+                        LAST["views"] = sorted(LAST["views"] + [(w * h, cut(img, thing).copy(), thing, t0)], key=lambda v: -v[0])[:2]
                 for vid, b in found.items():
                     seen.add(vid)
                     x, width = b[0], b[2] - b[0]
+                    if vid not in places and (vid not in home or presence.moved(home[vid], ((b[0] + b[2]) / 2.0 / img.shape[1], (b[1] + b[3]) / 2.0 / img.shape[0]), width / float(img.shape[1]))):
+                        drives.append(t0)
                     if vid in places and abs(places[vid][0] - x) + abs(places[vid][1] - b[1]) > 0.3 * width:
+                        drives.append(t0)
                         end, drove = min(begin + base + FOLLOW_MAX, max(end, time.time() + FOLLOW_S)), True
                     places[vid] = (x, b[1])
                 pause(0.05)
             else:
                 pause(min(interval, 0.5) - (time.time() - t0))
+        if drives:                                             # what drove just before or after was the own car with its plate out of sight
+            LAST["views"] = [v for v in LAST["views"] if all(abs(v[3] - t) > OWN_S for t in drives)]
+            LAST["place"] = LAST["place"] if LAST["views"] else None
         if not st["stop"]:
             img = LAST["final"] = grab()
             h, w = img.shape[:2]

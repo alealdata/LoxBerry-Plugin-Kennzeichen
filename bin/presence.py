@@ -11,7 +11,9 @@ VIEW_SAME = 0.6          # correlation of two small pictures above which the cam
 
 
 def inside(pos, zone):
-    """zone: rectangle {"x", "y", "w", "h"} or polygon [[x, y], ...]"""
+    """zone: polygon [[x, y], ...], or an area {"x", "y", "w", "h"} whose "poly" holds its corners; without one it is a rectangle"""
+    if isinstance(zone, dict) and zone.get("poly"):
+        zone = zone["poly"]
     if isinstance(zone, list):
         if not pos or len(zone) < 3:
             return False
@@ -57,14 +59,25 @@ class Track:
 
 
 def distance(pos, zone):
-    """from a position to the middle of a rectangle"""
+    """from a position to the middle of an area"""
     return ((pos[0] - zone["x"] - zone["w"] / 2.0) ** 2 + ((pos[1] - zone["y"] - zone["h"] / 2.0) * 0.5625) ** 2) ** 0.5
 
 
 def gap(pos, zone):
-    """from a position to the nearest edge of a rectangle, 0 inside"""
+    """from a position to the nearest edge of an area, 0 inside"""
+    if zone.get("poly"):
+        p = zone["poly"]
+        return 0.0 if inside(pos, p) else min(segment(pos, a, b) for a, b in zip(p, p[1:] + p[:1]))
     x, y = max(zone["x"] - pos[0], 0, pos[0] - zone["x"] - zone["w"]), max(zone["y"] - pos[1], 0, pos[1] - zone["y"] - zone["h"])
     return (x ** 2 + (y * 0.5625) ** 2) ** 0.5
+
+
+def segment(pos, a, b):
+    """from a position to the line between two points"""
+    ax, ay, bx, by, x, y = a[0], a[1] * 0.5625, b[0], b[1] * 0.5625, pos[0], pos[1] * 0.5625
+    n = (bx - ax) ** 2 + (by - ay) ** 2
+    t = min(1.0, max(0.0, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / n)) if n else 0.0
+    return ((x - ax - t * (bx - ax)) ** 2 + (y - ay - t * (by - ay)) ** 2) ** 0.5
 
 
 def road(pos, ground):
@@ -73,10 +86,7 @@ def road(pos, ground):
     for a, b in zip(ground, list(ground[1:]) + [ground[0]]):
         if any(a[i] <= 0.02 and b[i] <= 0.02 or a[i] >= 0.98 and b[i] >= 0.98 for i in (0, 1)):
             continue
-        ax, ay, bx, by, x, y = a[0], a[1] * 0.5625, b[0], b[1] * 0.5625, pos[0], pos[1] * 0.5625
-        n = (bx - ax) ** 2 + (by - ay) ** 2
-        t = min(1.0, max(0.0, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / n)) if n else 0.0
-        best = min(best, ((x - ax - t * (bx - ax)) ** 2 + (y - ay - t * (by - ay)) ** 2) ** 0.5)
+        best = min(best, segment(pos, a, b))
     return best
 
 

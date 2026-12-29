@@ -43,7 +43,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.17"
+VERSION = "0.9.18"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -1219,6 +1219,7 @@ class Daemon:
         # behind the garage door nothing can be seen: do not search there
         expected = [{"id": i, "pos": p["pos"], "width": p.get("width"), "look": p.get("look"), "fix": p.get("fix")} for i, p in c.presence.items()
                     if p.get("present") and p.get("pos") and not p.get("hidden") and not in_garage(cam, p["pos"])]
+        stood = set()                                          # own vehicles read at their parking place
         soft = {}                                              # own vehicles that were read, but not clearly: headlights dazzle the camera
         c.vals["busy"], c.late = 1, 0
         before = self.situation(c)
@@ -1248,6 +1249,9 @@ class Daemon:
                 t = tracks.setdefault(v["id"], presence.Track(pos, width))
                 t.add(pos, width)
                 t.visible = t.visible or bool(f.get("final"))
+                s = c.presence.get(v["id"]) or {}              # read once where it is parked: enough to know that it has not left
+                if s.get("present") and s.get("pos") and not s.get("hidden") and not t.moved and not presence.moved(s["pos"], pos, width):
+                    stood.add(v["id"])
             looks.update({int(i): x for i, x in (f.get("looks") or {}).items()})
             for i, x in (f.get("stands") or {}).items():       # its place looks the same: plate unreadable, but the car is there
                 p = c.presence.get(int(i)) or {}
@@ -1300,9 +1304,9 @@ class Daemon:
                 ok = vote.confirmed_known()
                 if cam.get("hide") and not cam.get("hide_show") and not c.turned:
                     fixes = {i: [t.last[0], t.last[1], t.width] for i, t in tracks.items() if i in ok and i not in held and t.visible}
-                likely = self.likely(c, cam, soft, set(ok) | held, door or c.gate > t0 - GATE_S, vote)
+                likely = self.likely(c, cam, soft, set(ok) | held | stood, door or c.gate > t0 - GATE_S, vote)
                 tracks.update({i: soft[i]["track"] for i in likely})
-                known = {i: t for i, t in tracks.items() if i in ok or i in held or i in likely}
+                known = {i: t for i, t in tracks.items() if i in ok or i in held or i in stood or i in likely}
                 if self.bad_weather(c, cam, res, expected, known, bool(ok or likely), door or c.gate > t0 - GATE_S):
                     view = []                                  # who cannot be seen now has not left
                 self.update_presence(c, cam, known, view, source, t0, looks, fixes)
