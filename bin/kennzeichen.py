@@ -45,7 +45,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.25"
+VERSION = "0.9.26"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -425,12 +425,12 @@ class Watcher:
         if not done:
             self.on_event({"type": "end", "error": "Videoauswertung abgebrochen", "fps": 0})
 
-    def longer(self, seconds):
-        """looks at least so long from now on"""
-        if time.time() + seconds + 25 > self.end + 1:
-            self.end = time.time() + seconds + 25
+    def longer(self, seconds, flash=False):
+        """looks at least so long from now on; flash: from now on also for the headlight flash"""
+        if flash or time.time() + seconds + 25 > self.end + 1:
+            self.end = max(self.end, time.time() + seconds + 25)
             try:
-                self.p.stdin.write((json.dumps({"until": time.time() + seconds}) + "\n").encode("utf-8"))
+                self.p.stdin.write((json.dumps({"until": time.time() + seconds, "flash": flash}) + "\n").encode("utf-8"))
                 self.p.stdin.flush()
             except OSError:
                 pass                                           # it has just ended
@@ -1402,11 +1402,11 @@ class Daemon:
         if by_hand and any(v.get("enabled", True) and v["access"]["flash"] for v in self.cfg["vehicles"]):
             self.watch_flash(c, cam, seconds + FLASH_S)
         elif by_hand and self.film_on(cam):
-            self.watch_flash(c, cam, seconds, auto=True)
+            self.watch_flash(c, cam, seconds, auto=True, lights=False)
         elif source not in ("Nachkontrolle", "Start") and self.may_come(c):       # the camera has seen a movement, and a car is on its way
             self.watch_flash(c, cam, seconds + FLASH_S, auto=True)
         elif source not in ("Nachkontrolle", "Start") and self.film_on(cam):      # whoever drives there: its pictures are read afterwards
-            self.watch_flash(c, cam, seconds + 15, auto=True)
+            self.watch_flash(c, cam, seconds + 15, auto=True, lights=False)
 
         def on_frame(f):
             if f.get("film"):                                  # a picture from before, read in between
@@ -1830,18 +1830,20 @@ class Daemon:
             if c.lit:                                          # a flash was there before the fob was heard
                 self.match_flash(c)
 
-    def watch_flash(self, c, cam, seconds, test=False, mail=False, auto=False):
-        """auto: nobody has asked for it, so nothing is reported when it does not work"""
+    def watch_flash(self, c, cam, seconds, test=False, mail=False, auto=False, lights=True):
+        """auto: nobody has asked for it, so nothing is reported when it does not work. lights=False: nobody is expected who may flash,
+        only pictures of the drive are collected; looking for the flash takes three times as much of the processor"""
+        lights = test or lights and any(v.get("enabled", True) and v["access"]["flash"] for v in self.cfg["vehicles"])
         if c.watcher and c.watcher.alive():
             if not test:
                 if not c.flash.get("test"):
-                    c.watcher.longer(seconds)
+                    c.watcher.longer(seconds, lights and not c.flash.get("lights", True))
+                    c.flash["lights"] = lights or c.flash.get("lights", True)
                 return
             c.watcher.stop()
         if auto and (not video_url(cam) or not self.worker.installed() or c.flash.get("error") and time.time() - c.flash.get("ts", 0) < 600):
             return                                             # a wrong password over and over again would lock the user
         url = video_url(cam)
-        lights = test or any(v.get("enabled", True) and v["access"]["flash"] for v in self.cfg["vehicles"])
         c.flash = {"lights": lights, "running": bool(url), "test": test, "ts": int(time.time()), "hits": [], "fps": 0, "error": "" if url else "Adresse des Videostroms fehlt"}
         if mail:
             c.flash["mail"] = "wait"

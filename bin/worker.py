@@ -277,7 +277,8 @@ class Ahead:
 class RtspCamera:
     """keeps only the newest picture, so that slow recognition never works on old ones. every=True: the caller takes each picture himself with next()"""
 
-    def __init__(self, cam, every=False):
+    def __init__(self, cam, every=False, rate=None):
+        """rate: function that tells how many pictures a second next() needs. All are decoded, but turning them into pictures costs more than that"""
         import cv2
         u = urllib.parse.urlsplit(cam["url"])
         url = cam["url"]
@@ -285,11 +286,11 @@ class RtspCamera:
             cred = "%s:%s@" % (urllib.parse.quote(cam["user"], safe=""), urllib.parse.quote(cam.get("password") or "", safe=""))
             url = urllib.parse.urlunsplit((u.scheme, cred + u.netloc, u.path, u.query, ""))
         os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp" + ("|analyzeduration;1500000" if every else "")      # a flash does not wait
-        self.cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG, [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000])
+        self.cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG, [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000] + ([cv2.CAP_PROP_N_THREADS, 2] if every else []))
         if not self.cap.isOpened():
             raise CameraError("Videostrom lässt sich nicht öffnen (Adresse, Benutzer oder Passwort prüfen)")
         self.frame, self.no, self.taken, self.end, self.cam, self.view = None, 0, 0, False, cam, None
-        self.start_pos = None
+        self.start_pos, self.rate, self.sent = None, rate, None
         self.cond = threading.Condition()
         self.thread = threading.Thread(target=self._read, daemon=True)
         if not every:
@@ -298,16 +299,23 @@ class RtspCamera:
     def next(self):
         """-> (time the picture was taken, picture) or None. The network delivers in bursts, the time stamps of the stream do not"""
         import cv2
-        ok, img = self.cap.read()
+        while True:
+            if not self.cap.grab():
+                return None
+            now, pos = time.time(), self.cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+            if self.start_pos is None or pos <= 0 or abs(self.start_pos + pos - now) > 3:
+                self.start_pos = now - pos
+            self.start_pos = min(self.start_pos, now - pos)
+            t = self.start_pos + pos
+            if not self.rate or self.sent is None or not 0 <= t - self.sent < 1.0 / self.rate() - 0.005:
+                break
+        self.sent = t
+        ok, img = self.cap.retrieve()
         if not ok:
             return None
-        now, pos = time.time(), self.cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
-        if self.start_pos is None or pos <= 0 or abs(self.start_pos + pos - now) > 3:
-            self.start_pos = now - pos
-        self.start_pos = min(self.start_pos, now - pos)
         if self.view is None:
             self.view = [int(v) for v in view_of(img)]
-        return self.start_pos + pos, cover(img, self.cam)
+        return t, cover(img, self.cam)
 
     def _read(self):
         while not self.end:

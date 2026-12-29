@@ -53,7 +53,7 @@ class Collector:
         """-> number of pictures that wait to be read, 0 = nothing new"""
         import worker
         n = 0
-        if t - self.last >= EVERY_S:
+        if t - self.last >= EVERY_S - 0.02:                    # the pictures of the video do not come exactly on time
             now = worker.small(img)
             before = next((s for ts, s in reversed(self.old) if t - ts >= 0.35), None)
             self.old = [x for x in self.old if t - x[0] < 1] + [(t, now)]
@@ -61,7 +61,7 @@ class Collector:
             if thing and not SMALL <= thing[2] * thing[3] <= LARGE:
                 thing = None
             wait = SLOW_S if len(waiting(self.folder, self.cid)) >= FULL else EVERY_S
-            if thing and t - self.last >= wait:
+            if thing and t - self.last >= wait - 0.02:
                 self.box, self.after = thing, [t + s for s in AFTER_S]
                 n = self.save(t, img)
             elif not thing and self.after and t >= self.after[0]:

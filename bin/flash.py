@@ -37,8 +37,15 @@ class Flash:
         self.t, self.f, self.checked, self.block = [], [], 0, 0
 
     def feed(self, t, bgr):
+        f = np.asarray(bgr, dtype=np.uint8)
+        grey = f.max(axis=2).astype(np.int16)                  # orange and blue light count as bright, too
+        grey = grey - np.int16(np.median(grey[self.seen]))     # the camera adjusts its exposure
+        g = grey                                               # neighbours: the car rolls on between two flashes
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                g = np.maximum(g, np.roll(np.roll(grey, dy, 0), dx, 1))
         self.t.append(t)
-        self.f.append(np.asarray(bgr, dtype=np.uint8))
+        self.f.append((f, grey, g))                            # worked out once for each picture, not again for each look
         while self.t[0] < t - WINDOW_S:
             self.t.pop(0)
             self.f.pop(0)
@@ -52,20 +59,20 @@ class Flash:
         return hit
 
     def look(self):
-        t, f = np.array(self.t), np.stack(self.f).astype(np.int16)
-        grey = f.max(axis=3)                                   # orange and blue light count as bright, too
-        grey = grey - np.median(grey[:, self.seen], axis=1).astype(np.int16)[:, None, None]       # the camera adjusts its exposure
-        g = grey.copy()                                        # neighbours: the car rolls on between two flashes
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                g = np.maximum(g, np.roll(np.roll(grey, dy, 1), dx, 2))
-        low = np.percentile(g, 35, axis=0)
-        on = g > low + np.maximum(RISE, 0.45 * (g.max(axis=0) - low))
+        g = np.stack([x[2] for x in self.f])
+        top = g.max(axis=0)
+        some = (top - g.min(axis=0) > RISE) & self.seen        # nearly everywhere nothing has become brighter: no need to look closer there
+        if some.sum() < MIN_CELLS:
+            return None
+        low = top.astype(float)
+        low[some] = np.percentile(g[:, some], 35, axis=0)
+        on = g > low + np.maximum(RISE, 0.45 * (top - low))
         step = np.diff(on.astype(np.int8), axis=0)
         ups = (step == 1).sum(axis=0)
         cells = (ups >= 2) & (ups <= 8) & ~on[0] & ~on[-1] & self.seen
         if cells.sum() < MIN_CELLS:
             return None
+        t, f, grey = np.array(self.t), np.stack([x[0] for x in self.f]).astype(np.int16), np.stack([x[1] for x in self.f])
         # the cells that blink together
         groups = {}
         for y, x in zip(*np.nonzero(cells)):
@@ -101,6 +108,9 @@ class Flash:
                 "cells": int(same.sum()), "grey": bool(colourless), "rise": int(np.median((g.max(axis=0) - low)[same]))}
 
 
+LIGHTS, FILM = 15, 10                     # pictures a second: for the flash (eight are enough), only for the pictures of a drive
+
+
 def say(**kw):
     sys.__stdout__.write(json.dumps(kw) + "\n")
     sys.__stdout__.flush()
@@ -115,7 +125,7 @@ class Video:
 
     def start(self):
         self.src = self.open_it()                              # raises if it cannot be opened
-        self.q = queue.Queue(60)
+        self.q = queue.Queue(20)                               # more would only take memory
         threading.Thread(target=self._read, args=(self.src, self.q), daemon=True).start()
 
     @staticmethod
@@ -151,11 +161,13 @@ class Video:
 
 
 def longer(state):
-    """the service tells that it is to look longer: {"until": time}"""
+    """the service tells that it is to look longer: {"until": time}, and that somebody is coming who may flash: "flash": true"""
     for raw in sys.stdin.buffer:
         try:
-            state["until"] = max(state["until"], float(json.loads(raw.decode("utf-8"))["until"]))
-        except (ValueError, KeyError, TypeError):
+            m = json.loads(raw.decode("utf-8"))
+            state["flash"] = state.get("flash") or m.get("flash") is True
+            state["until"] = max(state["until"], float(m["until"]))
+        except (ValueError, KeyError, TypeError, AttributeError):
             pass
 
 
@@ -168,15 +180,16 @@ def main():
     if hasattr(os, "nice"):
         os.nice(5)                                             # before the recognition: a missed picture cannot be read again
     cv2.setNumThreads(1)
+    state = {"flash": req.get("flash", True)}
     try:
-        src = Video(lambda: worker.RtspCamera(req["camera"], every=True))
+        src = Video(lambda: worker.RtspCamera(req["camera"], every=True, rate=lambda: LIGHTS if state["flash"] else FILM))
     except worker.CameraError as e:
         say(type="end", error=worker.mask(e, req["camera"]), fps=0)
         return 1
     look, n, begin, error, img, hits = Flash(), 0, time.time(), "", None, 0
-    state = {"until": begin + float(req["seconds"])}
+    state["until"] = begin + float(req["seconds"])
     threading.Thread(target=longer, args=(state,), daemon=True).start()
-    lights, drive, told, new = req.get("flash", True), None, 0, False      # looks for the headlight flash, collects pictures of the drive
+    drive, told, new = None, 0, False                          # collects pictures of the drive
     keep = []                                                  # (time, picture): the one with the light on is shown in the journal
     try:
         while time.time() < state["until"]:
@@ -203,10 +216,10 @@ def main():
             if new and time.time() - told > 1:
                 told, new = time.time(), False
                 say(type="film")
-            if not lights:
+            if not state["flash"]:
                 continue
-            if not keep or t - keep[-1][0] >= 0.1:             # ten small pictures a second: all of them would take a gigabyte
-                keep.append((t, worker.shrink(img)))
+            if not keep or t - keep[-1][0] >= 0.12:            # some small pictures: all of them would take a gigabyte
+                keep.append((t, cv2.resize(img, (1280, int(img.shape[0] * 1280.0 / img.shape[1]))) if img.shape[1] > 1280 else img))
             while keep[0][0] < t - WINDOW_S:
                 keep.pop(0)
             hit = look.feed(t, cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA))
@@ -222,7 +235,7 @@ def main():
                 say(type="flash", ts=t - hit["ago"], **hit)
         if new:
             say(type="film")
-        if lights and not hits and img is not None and req.get("out"):    # what the camera saw instead
+        if state["flash"] and not hits and img is not None and req.get("out"):    # what the camera saw instead
             try:
                 worker.write_jpeg(img, req["out"], 88)
             except (OSError, worker.CameraError):

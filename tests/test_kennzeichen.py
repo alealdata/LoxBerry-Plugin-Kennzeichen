@@ -2849,7 +2849,7 @@ class Coming(unittest.TestCase):
         class Watcher:
             def __init__(self, cam, seconds, out, on_event, flash=True, folder=""): self.on = True; me.asked.append(("new", seconds))
             def alive(self): return self.on
-            def longer(self, s): me.asked.append(("longer", s))
+            def longer(self, s, flash=False): me.asked.append(("longer", s) + (("flash",) if flash else ()))
             def stop(self): self.on = False
         for x in (mock.patch.object(kz, "Watcher", Watcher), mock.patch.object(self.d.worker, "installed", lambda: True)):
             x.start()
@@ -2886,6 +2886,20 @@ class Coming(unittest.TestCase):
         self.assertEqual(self.light(560), [])
         self.c.near[1] = self.now                                                           # with its plate it is a new drive
         self.assertEqual(self.light(561), [(True, True)])
+
+    def test_lights(self):
+        """any movement: only pictures of the drive. The flash is looked for as soon as somebody comes, also in the running video"""
+        cam = self.d.cfg["cameras"][0]
+        self.d.worker.call = lambda *a: {"ok": True}
+        self.d.film_on = lambda cam: True
+        self.c.presence[1] = {"present": 1}
+        self.d.scan(cam["id"], "ONVIF (Bewegung)")
+        self.assertEqual((len(self.asked), self.asked[0][0], self.c.flash["lights"]), (1, "new", False))
+        self.fob(1, 0)
+        self.fob(500, 1)
+        self.assertEqual((self.asked[1:], self.c.flash["lights"]), ([("longer", kz.COMING_S, "flash")], True))
+        self.d.scan(cam["id"], "Bewegung im Bild")
+        self.assertEqual((self.asked[-1][0], len(self.asked[-1]), self.c.flash["lights"]), ("longer", 2, True))
 
     def test_early(self):
         """the flash was a little earlier than the message of the fob"""
