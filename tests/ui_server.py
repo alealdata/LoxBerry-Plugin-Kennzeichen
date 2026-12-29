@@ -62,7 +62,9 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         q = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         a, now, r = q.get("action"), int(time.time()), {"ok": True, "message": "ok"}
-        if a == "get":
+        if a == "get" and os.path.exists(os.path.join(sys.argv[1], "tests", "updating.tmp")):
+            r = {"ok": False, "updating": True, "error": "Update"}
+        elif a == "get":
             r = {"ok": True, "info": open(os.path.join(WEB, "datenschutz.html"), encoding="utf-8").read(), "info_ok": bool(CFG["consent"]["info"]["ts"]), "config": CFG, "running": True, "stopped_by_user": False, "setup_running": False, "now": now, "mail": True,
                  "state": {"ts": now, "installed": True, "worker_error": "", "mqtt": {"connected": True}, "udp": {}, "waste": {"places": [{"id": "", "name": "Zuhause"}, {"id": "arbeit", "name": "<b>Arbeit</b>"}], "today": ["Altpapier"], "tomorrow": ["Restabfall"], "next": "2027-01-21", "next_names": ["Restabfall"], "done": now - 3600}, "cameras": {"einfahrt": {
                      "values": {"known": 1, "busy": 0, "courier": 1, "courier_day_1": 2, "courier_day_3": 1, "courier_day_24": 2}, "texts": {"vehicle": "Enyaq", "courier_name": "GLS"}, "error": "", "presence": {"1": {"present": 1, "since": now - 700}, "2": {"present": 0, "since": now - 90000}}, "picture_ts": 0 if EMPTY else 1798458000, "last_scan": {"ts": now - 8, "frames": 2, "seconds": 2.9, "ms": 410, "result": "erkannt"}}}},
@@ -80,6 +82,10 @@ class H(BaseHTTPRequestHandler):
             print(json.dumps(q, ensure_ascii=False), flush=True)
             v = next(x for x in CFG["vehicles"] if x["id"] == q["id"])
             v["words"] = v.get("words", []) + q["words"]
+            r = {"ok": True, "config": CFG}
+        elif a == "auto_backups":
+            r = {"ok": True, "rows": [{"name": "kennzeichen-20260101-120000-0.9.21.json", "ts": now - 90000, "version": "0.9.21", "cameras": ["Einfahrt", "<b>Hof</b>"], "ids": ["einfahrt", "hof"], "vehicles": 2}]}
+        elif a == "auto_restore":
             r = {"ok": True, "config": CFG}
         elif a == "suggestions":
             r = {"ok": True, "rows": [x for x in [{"id": 2, "text": "Komm mit", "n": 3}, {"id": 1, "text": "<i>Muster</i>", "n": 2}] if not any(x["text"] in v.get("words", []) + v.get("skip", []) for v in CFG["vehicles"])]}

@@ -18,7 +18,7 @@ async function api(action, data) {
   try {
     const r = await fetch("ajax.php", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ action }, data || {})) });
     const j = await r.json();
-    if (!j.ok && j.error) toast(j.error, true);
+    if (!j.ok && j.error && !(j.updating && action === "get")) toast(j.error, true);
     if (j.ok && action.startsWith("save_")) dirty = false;
     return j;
   } catch (e) { toast("Keine Antwort vom LoxBerry: " + e, true); return { ok: false }; }
@@ -1109,6 +1109,55 @@ document.addEventListener("click", async e => {
   const what = b.dataset.undo, r = what === "hide" ? await api("save_hide", { id: b.dataset.cam, areas: [], undo: true }) : what === "show" ? await api("save_hide_show", { id: b.dataset.cam, on: false }) : await api("save_consent", { what, off: true });
   if (r.ok) location.reload();
 });
+// cameras that are in the last backup of the LoxBerry, but no longer in the settings: offer to bring them back, also before the first setup
+async function lostCameras() {
+  const old = $("kz-lost");
+  if (old) old.remove();
+  const r = await api("auto_backups"), now = D.config.cameras.map(c => c.id);
+  const x = r.ok && r.rows.find(b => b.cameras.length);
+  if (!x) return;
+  const gone = x.cameras.filter((n, i) => !now.includes(x.ids[i])), key = "kz-lost-" + x.name + "-" + gone.join();
+  let no = null;
+  try { no = localStorage.getItem(key); } catch (e) { }
+  if (!gone.length || no) return;
+  const el = document.createElement("div"), when = new Date(x.ts * 1000).toLocaleString("de-AT", { dateStyle: "short", timeStyle: "short" });
+  el.id = "kz-lost";
+  el.className = "kz-alert";
+  el.innerHTML = `<b>${now.length ? "Kamera fehlt: " + esc(gone.join(", ")) : "Es ist keine Kamera eingetragen."}</b> Im letzten Backup vom ${esc(when)} ${x.cameras.length === 1 ? "ist die Kamera" : "sind die Kameras"} ${esc(x.cameras.join(", "))} mit ${x.vehicles} ${x.vehicles === 1 ? "Fahrzeug" : "Fahrzeugen"} gespeichert.
+    <div class="kz-row"><button class="kz-btn small" type="button" data-l="yes">Backup einspielen</button><button class="kz-btn small ghost" type="button" data-l="no">Nicht mehr vorschlagen</button></div>`;
+  $("kz-status").after(el);
+  el.querySelector("[data-l=yes]").onclick = e => busy(e.target, async () => {
+    if (!confirm(`Backup vom ${when} einspielen?\n\nKameras: ${x.cameras.join(", ")}\nFahrzeuge: ${x.vehicles}\n\nDie jetzigen Einstellungen werden ersetzt. Das lässt sich 7 Tage lang rückgängig machen (Einstellungen → Sicherung).`)) return;
+    if ((await api("auto_restore", { name: x.name })).ok) location.reload();
+  });
+  el.querySelector("[data-l=no]").onclick = () => { try { localStorage.setItem(key, "1"); } catch (e) { } el.remove(); };
+}
+// the backups that preupgrade.sh makes on the LoxBerry
+async function autoBackups(el) {
+  const r = await api("auto_backups");
+  if (!el.isConnected) return;
+  if (!r.ok) { el.innerHTML = "<small>Nicht abrufbar</small>"; return; }
+  const when = x => new Date(x.ts * 1000).toLocaleString("de-AT", { dateStyle: "short", timeStyle: "short" });
+  el.innerHTML = r.rows.length ? `<table class="kz-table"><tr><th>Datum</th><th>Version</th><th>Inhalt</th><th></th></tr>${r.rows.map((x, i) => `<tr><td>${esc(when(x))}</td><td>${esc(x.version)}</td>
+      <td>${x.cameras.length ? "Kamera " + esc(x.cameras.join(", ")) : "keine Kamera"}, ${x.vehicles} ${x.vehicles === 1 ? "Fahrzeug" : "Fahrzeuge"}</td><td><button class="kz-btn small ghost" type="button" data-auto="${i}">Zurückholen</button></td></tr>`).join("")}</table>
+    <p><small><b>Datenschutzhinweis:</b> Diese Backups enthalten Kennzeichen, Kamerapasswörter und Schlüssel. Sie bleiben auf dem LoxBerry.</small> <button class="kz-btn small ghost" type="button" data-autoclear>Alle löschen</button></p>`
+    : "<p><small>Noch keines vorhanden. Das erste entsteht beim nächsten Update.</small></p>";
+  el.querySelectorAll("[data-auto]").forEach(b => { b.onclick = () => busy(b, async () => {
+    const x = r.rows[+b.dataset.auto];
+    if (!confirm(`Backup vom ${when(x)} zurückholen?\n\nKameras: ${x.cameras.join(", ") || "keine"}\nFahrzeuge: ${x.vehicles}\n\nDie jetzigen Einstellungen werden ersetzt. Das lässt sich 7 Tage lang rückgängig machen.`)) return;
+    const a = await api("auto_restore", { name: x.name });
+    if (!a.ok) return;
+    D = Object.assign(D, await api("get"));
+    settingsTab();
+    backupBox(document.getElementById("s-backup"), '<p><span class="kz-badge ok">Backup zurückgeholt, Kameras und Fahrzeuge sind wieder da</span></p>');
+    document.getElementById("s-backup").scrollIntoView({ block: "center" });
+  }); });
+  const clear = el.querySelector("[data-autoclear]");
+  if (clear) clear.onclick = () => busy(clear, async () => {
+    if (!confirm("Alle automatischen Backups endgültig löschen? Das lässt sich nicht rückgängig machen. Das nächste Update legt wieder eines an.")) return;
+    if ((await api("auto_clear")).ok) autoBackups(el);
+  });
+}
 // backup of the settings as a file on the computer of the user, and back
 function backupBox(el, note) {
   el.innerHTML = `<h3>Sicherung <a class="kz-helplink" href="index.php?tab=help#h-backup">Hilfe</a></h3>${note || ""}
@@ -1116,7 +1165,9 @@ function backupBox(el, note) {
     <div class="kz-form">${check("b-journal", true, "Protokoll „Kommen & Gehen“ mitsichern (ohne Bilder)")}${check("b-secrets", false, "Kamerapasswörter und Schlüssel für Loxone mitsichern")}</div>
     <p><small><b>Datenschutzhinweis:</b> Die Datei enthält Kennzeichen und auf Wunsch, wann welches Auto da war. Bewahre sie sicher auf und gib sie nicht weiter. Passwörter stehen darin unverschlüsselt, wenn du sie mitsicherst.</small></p>
     <div class="kz-row"><button class="kz-btn" type="button" data-b="save">Sicherung herunterladen</button><button class="kz-btn ghost" type="button" data-b="pick">Sicherung einspielen</button><input type="file" accept=".json,application/json" hidden></div>
-    ${D.restore_ts ? `<p>Zuletzt eingespielt: ${esc(since(D.restore_ts))} <button class="kz-btn small ghost" type="button" data-b="undo">Einspielen rückgängig</button><br><small>Stellt die Einstellungen von vorher wieder her, 7 Tage lang möglich.</small></p>` : ""}`;
+    ${D.restore_ts ? `<p>Zuletzt eingespielt: ${esc(since(D.restore_ts))} <button class="kz-btn small ghost" type="button" data-b="undo">Einspielen rückgängig</button><br><small>Stellt die Einstellungen von vorher wieder her, 7 Tage lang möglich.</small></p>` : ""}
+    <h4>Automatische Backups am LoxBerry</h4><p>Vor jedem Update legt das Plugin selbst ein Backup an und behält die letzten fünf.</p><div id="b-auto"><small>Lade …</small></div>`;
+  autoBackups(el.querySelector("#b-auto"));
   const file = el.querySelector("input[type=file]"), b = n => el.querySelector(`[data-b=${n}]`), bad = t => { backupBox(el, `<div class="kz-alert">${esc(t)}</div>`); };
   b("save").onclick = () => busy(b("save"), async () => {
     const r = await api("backup", { journal: document.getElementById("b-journal").checked, secrets: document.getElementById("b-secrets").checked });
@@ -1442,13 +1493,24 @@ function infoGate() {
   $("g-sure").onchange = e => { $("g-yes").disabled = !e.target.checked || !D.mail; };
   $("g-yes").onclick = () => busy($("g-yes"), async () => { const r = await api("save_consent", { what: "info" }); if (r.ok) { toast("Bestätigt, E-Mail gesendet"); setTimeout(() => location.reload(), 1200); } else { $("g-err").textContent = r.error || "Keine Antwort vom LoxBerry"; $("g-err").hidden = false; } });
 }
+let updating = false;
 async function load() {
   const r = await api("get");
+  if (r.updating) {
+    if (updating) return;
+    updating = true;
+    dirty = false;
+    $("kz-status").innerHTML = "";
+    root.innerHTML = `<div class="kz-card"><h3>Das Plugin wird gerade aktualisiert</h3><p><b>Deine Kameras, Fahrzeuge und Einstellungen sind gesichert</b> und kommen am Ende des Updates zurück. Das dauert meist ein bis zwei Minuten.</p><p>Die Seite lädt danach von selbst neu.</p></div>`;
+    return;
+  }
+  if (r.ok && updating) { location.reload(); return; }
   if (!r.ok) { if (!D) root.textContent = "Fehler beim Laden."; return; }
   const first = !D, cfg = D && D.config;
   D = r;
   if (!first && TAB !== "overview") D.config = cfg;       // an open form keeps its data
   statusBar();
+  if (first) lostCameras();
   if (!D.info_ok && TAB !== "help") infoGate();
   else if (first || TAB === "overview") render();
   else if (TAB === "wizard" && W.step === 0) wInstall();          // shows the progress of the installation

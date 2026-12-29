@@ -46,7 +46,16 @@ function kz_config() {
     return $cfg;
 }
 
+/* While the plugin is being updated its settings lie in a folder of their own (preupgrade.sh, postupgrade.sh). Without this the page would
+   look like a new installation, and what is saved meanwhile would be lost. After half an hour the update has failed: do not lock for ever */
+function kz_updating() {
+    $dir = LBPDATADIR . '.upgrade';
+    clearstatcache();
+    return file_exists($dir . '/kennzeichen.json') && time() - (int)@filemtime($dir) < 1800;
+}
+
 function kz_save_config($cfg) {
+    if (kz_updating()) return false;
     $json = json_encode($cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     if ($json === false) return false;
     $tmp = KZ_CFG . '.' . getmypid() . '.tmp';

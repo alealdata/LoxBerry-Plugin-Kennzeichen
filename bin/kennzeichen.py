@@ -43,7 +43,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.21"
+VERSION = "0.9.22"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))

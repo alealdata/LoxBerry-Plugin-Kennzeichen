@@ -33,6 +33,7 @@ $in = $post ? json_decode((string)file_get_contents('php://input'), true) : $_GE
 if (!is_array($in)) $in = array();
 $action = str_in($in, 'action');
 if (!$post && !in_array($action, array('image', 'event_image', 'template', 'journal_csv'), true)) fail('Nur per POST');
+if (kz_updating()) out(array('ok' => false, 'updating' => true, 'error' => 'Das Plugin wird gerade aktualisiert. Bitte warte, bis das Update fertig ist'));
 $cfg = kz_config();
 
 if (!empty($cfg['consent']['ask']) && in_array($action, array('picture', 'try', 'flash_test', 'trigger', 'discover', 'speech_test', 'onvif_test', 'focus_test', 'focus', 'tune'), true)) fail('Zuerst die Datenschutzerklärung bestätigen');
@@ -538,6 +539,36 @@ case 'restore':
     if (!kz_save_config($new)) fail('Einstellungen nicht speicherbar');
     foreach (glob(KZ_RAM . '/{last,preview,raw,flash}_*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);         // the hidden areas may be others now
     out(array('ok' => true, 'config' => masked($new), 'missing' => $missing));
+
+case 'auto_backups':                                       // made on this LoxBerry before every update (preupgrade.sh)
+    $rows = array();
+    foreach (glob(LBPDATADIR . '.backup/kennzeichen-*.json') ?: array() as $f) {
+        if (!preg_match('/^kennzeichen-(\d{8}-\d{6})(?:-([\d.]+))?\.json$/', basename($f), $m)) continue;
+        $c = kz_json($f, array());
+        if (!isset($c['cameras'], $c['vehicles']) || !is_array($c['cameras']) || !is_array($c['vehicles'])) continue;
+        $t = DateTime::createFromFormat('Ymd-His', $m[1]);
+        $names = $ids = array();
+        foreach ($c['cameras'] as $k) $ids[] = isset($k['id']) ? $k['id'] : '';
+        foreach ($c['cameras'] as $k) $names[] = !empty($k['name']) ? $k['name'] : (isset($k['id']) ? $k['id'] : '?');
+        $rows[] = array('name' => basename($f), 'ts' => $t ? $t->getTimestamp() : filemtime($f), 'version' => isset($m[2]) ? $m[2] : '', 'cameras' => $names, 'ids' => $ids, 'vehicles' => count($c['vehicles']));
+    }
+    usort($rows, function ($a, $b) { return $b['ts'] - $a['ts']; });
+    out(array('ok' => true, 'rows' => $rows));
+
+case 'auto_restore':
+    $name = str_in($in, 'name', 80);
+    $new = preg_match('/^kennzeichen-\d{8}-\d{6}(-[\d.]+)?\.json$/', $name) ? kz_json(LBPDATADIR . '.backup/' . $name, array()) : array();
+    if (!isset($new['cameras'], $new['vehicles']) || !is_array($new['cameras']) || !is_array($new['vehicles'])) fail('Backup nicht gefunden oder beschädigt, es wurde nichts verändert');
+    $um = umask(0077);
+    if (file_put_contents(KZ_BEFORE . '.tmp', json_encode($cfg, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), LOCK_EX) === false || !rename(KZ_BEFORE . '.tmp', KZ_BEFORE)) fail('Bisherige Einstellungen nicht sicherbar, es wurde nichts verändert');
+    umask($um);
+    if (!kz_save_config($new)) fail('Einstellungen nicht speicherbar');
+    foreach (glob(KZ_RAM . '/{last,preview,raw,flash}_*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);         // the hidden areas may be others now
+    out(array('ok' => true, 'config' => masked(kz_config())));
+
+case 'auto_clear':
+    foreach (glob(LBPDATADIR . '.backup/kennzeichen-*.json') ?: array() as $f) if (!@unlink($f)) fail('Backup nicht löschbar');
+    out(array('ok' => true));
 
 case 'restore_undo':
     $old = kz_json(KZ_BEFORE, array());

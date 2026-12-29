@@ -50,6 +50,45 @@ class Backup(unittest.TestCase):
         r = urllib.request.Request("http://127.0.0.1:%d/ajax.php" % PORT, json.dumps(dict(kw, action=action)).encode(), {"Content-Type": "application/json"})
         return json.loads(urllib.request.urlopen(r, timeout=20).read().decode())
 
+    def test_auto(self):
+        back = self.dir + ".backup"
+        os.mkdir(back)
+        try:
+            self.assertEqual(self.post("auto_backups")["rows"], [])
+            for n, d in (("kennzeichen-20260102-030405-0.9.21.json", CFG), ("kennzeichen-20260101-030405.json", dict(CFG, vehicles=[])), ("fremd.json", CFG)):
+                with open(os.path.join(back, n), "w") as f:
+                    json.dump(d, f)
+            rows = self.post("auto_backups")["rows"]
+            self.assertEqual([(r["version"], r["vehicles"], len(r["cameras"])) for r in rows], [("0.9.21", len(CFG["vehicles"]), len(CFG["cameras"])), ("", 0, len(CFG["cameras"]))])
+            self.assertNotIn("geheim", json.dumps(rows))
+            self.assertEqual(rows[0]["ids"], [c["id"] for c in CFG["cameras"]])
+            self.write("kennzeichen.json", dict(CFG, cameras=[]))
+            for bad in ("../kennzeichen.json", "fremd.json", "kennzeichen-20260109-030405.json"):
+                self.assertFalse(self.post("auto_restore", name=bad)["ok"], bad)
+            self.assertEqual(self.read("kennzeichen.json")["cameras"], [])
+            r = self.post("auto_restore", name=rows[0]["name"])
+            self.assertEqual((r["ok"], "geheim1" in json.dumps(r) or "geheim2" in json.dumps(r), self.read("kennzeichen.json")), (True, False, CFG))
+            self.assertTrue(self.post("restore_undo")["ok"])
+            self.assertEqual(self.read("kennzeichen.json")["cameras"], [])
+            self.assertTrue(self.post("auto_clear")["ok"])
+            self.assertEqual(os.listdir(back), ["fremd.json"])
+        finally:
+            shutil.rmtree(back)
+
+    def test_updating(self):
+        up = self.dir + ".upgrade"
+        os.mkdir(up)
+        try:
+            with open(os.path.join(up, "kennzeichen.json"), "w") as f:
+                f.write("{}")
+            for a in ("get", "auto_backups", "restore_undo"):
+                r = self.post(a)
+                self.assertEqual((r["ok"], r.get("updating")), (False, True), a)
+            os.utime(up, (1, 1))                                   # a failed update does not lock for ever
+            self.assertTrue(self.post("auto_backups")["ok"])
+        finally:
+            shutil.rmtree(up)
+
     def test_all(self):
         plain = self.post("backup", journal=True)["backup"]
         self.assertNotIn("geheim", json.dumps(plain))
@@ -101,6 +140,96 @@ class Backup(unittest.TestCase):
         self.assertTrue(self.post("restore", backup=x)["ok"])
         now = self.read("kennzeichen.json")
         self.assertEqual((now["hold_seconds"], now["recognition"]["seconds"], now["keep_unknown"], now["tts"]["enabled"]), (11, 12, False, False))
+
+
+class Upgrade(unittest.TestCase):
+    """preupgrade.sh and postupgrade.sh in a folder of their own, with what LoxBerry does in between"""
+    def setUp(self):
+        self.lb = tempfile.mkdtemp()
+        self.conf, self.data = (os.path.join(self.lb, x, "plugins", "kennzeichen") for x in ("config", "data"))
+        self.bin = os.path.join(self.lb, "bin", "plugins", "kennzeichen")
+        for d in (self.conf, self.data, self.bin):
+            os.makedirs(d)
+        with open(os.path.join(self.bin, "kennzeichen.py"), "w") as f:
+            f.write('VERSION = "0.9.21"\n')
+        self.cfg = os.path.join(self.conf, "kennzeichen.json")
+        self.put(CFG)
+
+    def tearDown(self):
+        subprocess.call(["chmod", "-R", "u+rwX", self.lb])
+        shutil.rmtree(self.lb)
+
+    def put(self, d):
+        with open(self.cfg, "w") as f:
+            json.dump(d, f)
+
+    def get(self):
+        with open(self.cfg) as f:
+            return json.load(f)
+
+    def run_script(self, name):
+        p = subprocess.run(["bash", os.path.join(os.path.dirname(HERE), name), "x", "kennzeichen", "kennzeichen", "0.9.22", self.lb], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        return p.returncode, p.stdout
+
+    def purge(self):
+        """LoxBerry removes the old folders and copies the empty settings of the package"""
+        for d in (self.conf, self.data):
+            shutil.rmtree(d)
+            os.makedirs(d)
+        shutil.copy(os.path.join(os.path.dirname(HERE), "config", "kennzeichen.json"), self.cfg)
+
+    def backups(self):
+        d = self.data + ".backup"
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+    def test_normal(self):
+        for n in range(7):
+            if n:
+                time.sleep(1.1)
+            code, out = self.run_script("preupgrade.sh")
+            self.assertEqual((code, "Backup der Einstellungen angelegt" in out), (0, True), out)
+            self.purge()
+            code, out = self.run_script("postupgrade.sh")
+            self.assertEqual((code, "alles da" in out, self.get(), os.path.exists(self.data + ".upgrade")), (0, True, CFG, False), out)
+        self.assertEqual(len(self.backups()), 5)
+        self.assertTrue(all(b.endswith("-0.9.21.json") for b in self.backups()))
+        d = self.data + ".backup"
+        self.assertEqual({oct(os.stat(p).st_mode & 0o777) for p in [d]} | {oct(os.stat(os.path.join(d, b)).st_mode & 0o777) for b in self.backups()}, {"0o700", "0o600"})
+
+    def test_no_backup_no_update(self):
+        with open(self.data + ".backup", "w"):                     # a file is in the way: like a full disk
+            pass
+        code, out = self.run_script("preupgrade.sh")
+        self.assertEqual((code, "nicht ausgefuehrt" in out, self.get(), os.path.exists(self.data + ".upgrade")), (2, True, CFG, False), out)
+
+    def test_cut_off(self):
+        self.run_script("preupgrade.sh")
+        self.purge()                                               # power failure here; then the update once more
+        code, out = self.run_script("preupgrade.sh")
+        self.assertIn("abgebrochenen Update", out)
+        self.purge()
+        self.run_script("postupgrade.sh")
+        self.assertEqual(self.get(), CFG)
+
+    def test_lost(self):
+        self.run_script("preupgrade.sh")
+        self.purge()
+        shutil.rmtree(self.data + ".upgrade")
+        code, out = self.run_script("postupgrade.sh")
+        self.assertEqual((code, "aus dem Backup zurueckgeholt" in out, self.get()), (0, True, CFG), out)
+
+    def test_broken_copy(self):
+        self.run_script("preupgrade.sh")
+        self.purge()
+        with open(self.data + ".upgrade/kennzeichen.json", "w") as f:
+            f.write("{")
+        self.run_script("postupgrade.sh")
+        self.assertEqual(self.get(), CFG)
+
+    def test_new_installation(self):
+        self.purge()
+        code, out = self.run_script("preupgrade.sh")
+        self.assertEqual((code, self.backups()), (0, []), out)
 
 
 if __name__ == "__main__":

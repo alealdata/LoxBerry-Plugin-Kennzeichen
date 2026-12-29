@@ -263,7 +263,9 @@
 <ul><li><b>Passwörter</b> sind nur enthalten, wenn du es ankreuzt, und stehen dann lesbar in der Datei. Ohne sie behält das Plugin beim Einspielen das vorhandene Passwort, wenn die Kamera dieselbe Adresse hat. Sonst sagt es dir, bei welcher Kamera du es neu einträgst.</li>
 <li><b>Einspielen</b> ersetzt die Einstellungen und ergänzt das Protokoll. „Einspielen rückgängig“ stellt die früheren Einstellungen 7 Tage lang wieder her.</li>
 <li><b>Nicht enthalten</b> sind Bilder, gelernte Bildwerte und die Bestätigung der Datenschutzerklärung. Auf einem neuen LoxBerry bestätigst du sie selbst.</li>
-<li>Vor einem Update des Plugins ist keine Sicherung nötig, die Einstellungen bleiben dabei erhalten.</li></ul>
+<li><b>Vor jedem Update</b> legt das Plugin selbst ein Backup der Einstellungen am LoxBerry an und behält die letzten fünf. Klappt das nicht, bricht das Update ab, bevor etwas geändert wird. Danach prüft es, ob alle Kameras und Fahrzeuge da sind, und holt sie sonst aus dem Backup zurück.</li>
+<li>Fehlt eine Kamera, die im letzten Backup steht, schlägt das Plugin beim Öffnen vor, dieses Backup einzuspielen. Hast du sie absichtlich gelöscht, wähle „Nicht mehr vorschlagen“.</li>
+<li>Selbst zurückholen: Einstellungen → Sicherung → „Automatische Backups am LoxBerry“ → „Zurückholen“. Dieses Backup enthält auch die Passwörter, aber nicht das Protokoll. Beim Deinstallieren wird es gelöscht.</li></ul>
 </section>
 
 <section id="h-trouble"><h3>Wenn etwas nicht klappt</h3>
@@ -272,6 +274,7 @@
 <details><summary>Loxone bekommt keine Werte</summary><p>Prüfe die Kacheln MQTT und UDP. Bei UDP müssen Port und Miniserver stimmen, und der Port darf nicht schon anders benutzt sein („Port prüfen“). Bei MQTT muss das Abo im Gateway eingetragen sein. Alle Werte werden jede Minute wiederholt.</p></details>
 <details><summary>„Keine Auswertung möglich, vermutlich wegen Schlechtwetter“</summary><p>Die Meldung kommt, wenn zweimal hintereinander kein eigenes Kennzeichen lesbar ist und das Bild viel weniger Kontrast hat als sonst, oder wenn mindestens zwei geparkte Autos auf einmal nicht mehr zu sehen sind. Das Plugin kennt das Wetter nicht, es schließt aus dem Bild darauf. Auch eine verschmutzte Kamera oder Spinnweben können die Ursache sein. Damit keine falschen Abfahrten entstehen, bleiben geparkte Autos solange „da“. Was üblich ist, lernt das Plugin aus Bildern mit lesbarem Kennzeichen.</p></details>
 <details><summary>Falscher Stand bei „anwesend“</summary><p>Im Protokoll „Falsch erkannt“ anklicken. Passiert es öfter, Garagenbereich und Grundstück prüfen, besonders nach einem Kameraschwenk.</p></details>
+<details><summary>Während eines Updates fehlen Kameras und Einstellungen</summary><p>Sie sind für ein bis zwei Minuten gesichert und kommen am Ende des Updates von selbst zurück. Warte, bis die Plugin-Verwaltung fertig ist, und lade die Seite neu. Trage inzwischen nichts neu ein.</p></details>
 <details><summary>Post wird nicht erkannt</summary><p>Die Aufschrift muss im Bild lesbar sein. Unter „Kommen &amp; Gehen“ siehst du, welcher Text gelesen wurde. Übernimm ihn mit „übernehmen“ oder ergänze ihn in den Einstellungen.</p></details>
 <details><summary>Kamera nicht erreichbar</summary><p>Prüfe IP-Adresse, Benutzer und Passwort. Vergib der Kamera im Router eine feste Adresse. Beim Videostrom muss RTSP in der Kamera eingeschaltet sein.</p></details>
 <details><summary>Erkennung „fehlt“ oder „Fehler“</summary><p>Einstellungen → „Erkennung installieren“. Das lädt rund 350 MB und dauert einige Minuten. Voraussetzung sind 64 Bit und Debian 12 oder 13. Der Grund steht unter „Protokoll“ → „Installation“.</p></details>
