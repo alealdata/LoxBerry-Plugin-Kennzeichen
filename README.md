@@ -71,7 +71,9 @@ Dass etwas abgegeben wurde, sieht das Plugin nicht; es schließt aus dem Anhalte
 
 **Garage** (ab 0.9.6): Ein Auto, das von der Straße hereinfährt und verschwindet, gilt als da, bis es beim Wegfahren gesehen wird. Entschieden wird nach der Fahrtrichtung (Grundstück und Garage einzeichnen) und nach dem Kontakt am Garagentor.
 
-**Zusätzliche Auslöser** (Reiter Kameras, ab 0.9.6): Startet die Erkennung auch, wenn sich ein MQTT-Wert ändert, zum Beispiel der Kontakt am Garagentor, eine INSTAR-Kamera über MQTT Alarm meldet oder ein Taster gedrückt wird. Sie läuft dann mindestens 40 s, Nachkontrollen folgen nach 60 und 150 s.
+**Sender im Auto** (ab 0.9.14): Ein Taster oder Anhänger im Auto (z. B. Shelly BLU über MQTT) meldet zusammen mit dem Torkontakt Abfahrt und Ankunft, auch wenn das Kennzeichen nicht lesbar war. Das gilt nur für die Anwesenheit, nie zum Öffnen des Tors.
+
+**Zusätzliche Auslöser** (Reiter Kameras, ab 0.9.6): Startet die Erkennung auch, wenn sich ein MQTT-Wert ändert, zum Beispiel der Kontakt am Garagentor, eine INSTAR-Kamera über MQTT Alarm meldet oder ein Taster gedrückt wird. Sie läuft dann bis zu 100 s (ab 0.9.14), Nachkontrollen folgen nach 60 und 150 s.
 
 **Sprachmitteilungen** (Reiter Sprache, ab 0.9.6, ab Werk aus): Schreibt den Text in virtuelle Texteingänge des Miniservers, die mit dem Eingang TTS der Audio Player verbunden sind. Wählbar je Meldung und Audiozone, mit eigenem Text und Sperrzeiten je Wochentag. Loxone wandelt den Text im Internet in Sprache um; Kennzeichen werden nie angesagt.
 

@@ -108,7 +108,7 @@
 
 <section id="h-watch"><h3>Zusätzliche Auslöser</h3>
 <p>Löst die Kamera nicht aus, sieht das Plugin ein Auto nicht. Bei <a href="index.php?tab=cameras">Kameras</a> kannst du deshalb weitere Auslöser wählen, zum Beispiel den Kontakt am Garagentor oder den Taster im Auto. Zur Auswahl steht, was über MQTT ankommt.</p>
-<p>Nach so einem Auslöser läuft die Erkennung mindestens 40 Sekunden und schaut nach 1 und 2,5 Minuten noch einmal nach.</p>
+<p>Nach so einem Auslöser läuft die Erkennung bis zu 100 Sekunden, denn zwischen Tor und Abfahrt vergeht oft mehr als eine Minute. Sie endet früher, wenn ein eigenes Auto gefahren ist, und schaut nach 1 und 2,5 Minuten noch einmal nach.</p>
 <p><b>INSTAR-Kameras:</b> Trage in der Kamera unter „Smarthome“ → „MQTT“ den Broker deines LoxBerry ein. Danach steht hier „Alarm der Kamera“ zur Auswahl. So bleiben die drei Plätze im Alarmserver der Kamera frei. Ist dort die Objekterkennung an, muss unter „Alarm“ → „Aktionen“ auch „Fahrzeuge voraussetzen“ an sein, sonst unterdrückt die Kamera Alarme durch Autos.</p>
 <p><b>Nachts</b> überstrahlt das Infrarotlicht mancher Kameras das Kennzeichen. Verringere dann in der Kamera die Stärke des Infrarotlichts oder die Belichtung. Steht ein eigenes Auto unverändert auf seinem Platz, gilt es auch mit unlesbarem Kennzeichen als da. Dafür merkt sich das Plugin, wie der Stellplatz mit dem Auto aussieht. Sieht ein Kennzeichen einem eigenen zum Verwechseln ähnlich, etwa H statt M oder 8 statt 3, zählt es nicht als fremdes Fahrzeug. Als erkannt gilt es damit aber auch nicht. Blenden Scheinwerfer und wird ein eigenes Kennzeichen mehrmals nur unsicher gelesen, zählt das für Ankunft und Abfahrt, aber nicht für das Garagentor.</p>
 </section>
@@ -169,6 +169,7 @@
 <li><b>Weggefahren:</b> Das Auto fährt aus der Garage oder vom Grundstück zur Straße und verschwindet dort.</li>
 <li><b>Lichthupe erkannt:</b> Die Zeile zeigt, ob Kennzeichen und Nachweise da waren und ob der Auslöser gesendet wurde.</li></ul>
 <p>Die Richtung erkennt das Plugin am besten, wenn du bei der <a href="index.php?tab=cameras">Kamera</a> <b>Grundstück</b> und <b>Garage</b> einzeichnest. Ist der Kontakt am Garagentor als zusätzlicher Auslöser gewählt, hilft auch er: Bewegt sich das Tor und das Auto verschwindet, ist es hinein- oder weggefahren, je nachdem, wo es vorher war.</p>
+<p><b>Sender im Auto:</b> Fährt das Auto aus der Garage, ist das Kennzeichen oft nicht lesbar, etwa bei Dunkelheit. Liegt ein Taster oder Anhänger im Auto, hilft er: Bewegt sich das Tor und der Sender verschwindet, gilt das Auto als weggefahren. Kommt er mit dem Tor zurück, als eingetroffen. Die Meldung kommt zwei bis drei Minuten nach der Abfahrt, im Protokoll steht die richtige Zeit. Nötig sind der Torkontakt als Auslöser und der Sender als Nachweis beim <a href="index.php?tab=vehicles">Fahrzeug</a>, mit Haken bei „Liegt im Auto“. Heißt der Sender wie das Auto, ist der Haken schon gesetzt. Das Tor öffnet das Plugin damit nie.</p>
 <p>Stimmt etwas nicht, klicke auf <b>„Falsch erkannt“</b>. Der Eintrag zählt dann nicht mehr, und die Anwesenheit wird berichtigt. Normale Bilder werden nach der eingestellten Zeit gelöscht (bei Neuinstallation 3 Tage), als falsch markierte nach 30 Tagen.</p>
 </section>
 

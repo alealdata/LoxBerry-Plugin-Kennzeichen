@@ -63,6 +63,19 @@ class Proofs:
                     self.came[k] = now
         return ok, why
 
+    def near(self, p, now=None):
+        """for a tag in a car -> (near?, since when at the latest). None: nothing known; a sender that has stopped says nothing"""
+        now, got = now or time.time(), self.last.get(p["topic"])
+        v, ts = value_of(got[0], p.get("field") or "") if got else (None, 0)
+        if v is None:
+            return None, 0
+        try:                                                    # when it was really received for the last time
+            seen = json.loads(got[0]).get("last_seen")
+        except (ValueError, AttributeError):
+            seen = None
+        ok = isinstance(seen, (int, float)) and not isinstance(seen, bool) and 0 <= now - seen < 1800
+        return equal(v, p["value"]), seen if ok else ts if ts and 0 <= now - ts < 1800 else got[1]
+
     def _check(self, p, now):
         got = self.last.get(p["topic"])
         if not got:
@@ -183,11 +196,21 @@ def known(path=FINDER):
     return out, times
 
 
+def in_car(p, vehicle):
+    """does this tag drive with the car? As the user has set it, otherwise if it is called like the car"""
+    if p.get("kind") == "event":
+        return False
+    if isinstance(p.get("car"), bool):
+        return p["car"]
+    plain = lambda t: re.sub(r"\W", "", str(t or "")).lower()  # noqa: E731
+    return p.get("field") == "is_online" and bool(plain(p.get("name"))) and plain(p.get("name")) == plain(vehicle.get("name"))
+
+
 def clean(vehicle):
     """settings of one vehicle: {"flash": bool, "output": bool, "mode": ..., "proofs": [...]}
     mode "all": plate and all proofs, "any": plate and one of them, "one": one of them, plate not needed, "plate": plate or one of them"""
     a = vehicle.get("access") if isinstance(vehicle.get("access"), dict) else {}
     ps = [p for p in a.get("proofs") or [] if isinstance(p, dict) and p.get("topic") and p.get("name")]
     return {"flash": bool(a.get("flash")), "output": bool(a.get("output")), "mode": a["mode"] if a.get("mode") in MODES else "all",
-            "proofs": [{"name": str(p["name"]), "topic": str(p["topic"]), "field": str(p.get("field") or ""), "value": str(p.get("value") or "1"),
-                        "kind": "event" if p.get("kind") == "event" else "state"} for p in ps]}
+            "proofs": [dict({"name": str(p["name"]), "topic": str(p["topic"]), "field": str(p.get("field") or ""), "value": str(p.get("value") or "1"),
+                             "kind": "event" if p.get("kind") == "event" else "state"}, **({"car": True} if in_car(p, vehicle) else {})) for p in ps]}

@@ -564,6 +564,7 @@ def scan(req, requests):
     LAST.update(views=[], place=None, first=None, final=None)
     SHOTS.clear()
     moved, confirm, strange, standing = False, [], {}, set()
+    stay, drove = float(req.get("stay") or 0), False         # the garage door has moved: a driver may still be getting in
 
     def grab():
         while True:
@@ -650,7 +651,7 @@ def scan(req, requests):
             old = now
             if parts is None or parts:
                 last_move, moved = t0, moved or last_full > 0 or bool(parts)
-            elif last_full and not confirm and t0 - last_move > QUIET_S and (moved or t0 - begin > wait):
+            elif last_full and not confirm and t0 - last_move > QUIET_S and (moved or t0 - begin > wait) and (drove or t0 - begin > stay):
                 break                                           # nothing moves any more: no reason to wait for the full time
             if parts == [] and not confirm and not last_full and t0 - begin < START_S:
                 pause(0.05)                                     # the car may just be starting; the whole picture would block for a second
@@ -682,7 +683,7 @@ def scan(req, requests):
                     seen.add(vid)
                     x, width = b[0], b[2] - b[0]
                     if vid in places and abs(places[vid][0] - x) + abs(places[vid][1] - b[1]) > 0.3 * width:
-                        end = min(begin + base + FOLLOW_MAX, max(end, time.time() + FOLLOW_S))
+                        end, drove = min(begin + base + FOLLOW_MAX, max(end, time.time() + FOLLOW_S)), True
                     places[vid] = (x, b[1])
                 pause(0.05)
             else:

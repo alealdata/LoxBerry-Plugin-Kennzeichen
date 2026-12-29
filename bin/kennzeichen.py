@@ -43,7 +43,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.13"
+VERSION = "0.9.14"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -74,7 +74,8 @@ PRESENCE_FILE = os.path.join(DATADIR, "presence.json")
 JOURNAL_MAX = 5000
 COURIER_S = 45                 # how often to look whether the delivery vehicle is still there
 COURIER_MAX_S, VISIT_MAX_S = 1800, 4 * 3600
-DOOR_S, DOOR_RECHECK_S = 40, (60, 150)                     # a garage door moves long before or after the car is in the picture
+DOOR_S, STAY_S, DOOR_RECHECK_S = 40, 100, (60, 150)        # a garage door moves long before or after the car is in the picture; measured: gone 60 to 80 s after it opened
+TAG_BEFORE_S, TAG_AFTER_S, TAG_AWAY_S, TAG_BACK_S = 180, 60, 180, 900   # a tag in the car falls silent so long after or before the door has moved; shorter silence is a gap in the radio signal
 CLEAR_FILE = os.path.join(DATADIR, "clear.json")              # usual contrast of each camera by kind of light
 HAZE, CLEAR_KEEP, CLEAR_MIN, GONE_S = 0.5, 60, 6, 1800         # hazy below this share, readings kept and needed, how long it may be the weather that all cars are gone
 WEATHER = "Keine Auswertung möglich, vermutlich wegen Schlechtwetter (Nebel, starker Regen oder Schnee)"
@@ -528,7 +529,8 @@ class Camera:
         self.tuned_at = 0
         self.tune = {}                                         # test of the picture settings, for the page
         self.look, self.focus, self.blur = {}, {}, 0           # movement in the picture, sharpness for the page, blurred readings in a row
-        self.gate = 0                                          # last movement of the garage door
+        self.gate, self.gates = 0, []                          # last movement of the garage door, and the ones before
+        self.scanning, self.stay, self.after, self.again = False, False, False, ""   # recognition runs, it waits for a car behind the door, only the lettering is still being read, what came meanwhile
         self.near, self.lit = {}, []                           # plates just confirmed {id: ts}, flashes not used yet
 
 
@@ -554,6 +556,7 @@ class Daemon:
         self.wrong, self.wrong_mtime = read_json(WRONG_FILE, {}) or {}, self._mtime(WRONG_FILE)
         self.worker_error, self.warned = "", {}
         self.proofs = proofs.Proofs()
+        self.tags = {}                                        # tags in the cars: near or not
         self.tune_ts = 0
         self.onvif = {}                                       # camera id: subscription to the alarms of this camera
         self.looker, self.look_ts = None, 0
@@ -974,6 +977,7 @@ class Daemon:
                     m = proofs.CONTACT.search(topic)
                     if m and w["kind"] == "state" and not m.group(2).startswith("input") and cam["id"] in self.cams:
                         self.cams[cam["id"]].gate = time.time()
+                        self.cams[cam["id"]].gates = self.cams[cam["id"]].gates[-19:] + [time.time()]
                     self.trigger(cam["id"], "Auslöser " + w["name"])
 
     def on_command(self, cid, cmd):
@@ -1002,8 +1006,13 @@ class Daemon:
                 return False
             if self.cams[cid].tune.get("busy") and source.startswith(("ONVIF", "Bewegung im Bild", "Nachkontrolle")):
                 return False                              # the test itself changes the picture; it looks again at the end
-            if cid in self.pending:
-                return True                               # already waiting or running
+            if cid in self.pending:                       # already waiting or running
+                c = self.cams[cid]
+                door = source.startswith("Auslöser ") and time.time() - c.gate < 5
+                # a car may drive while the lettering is read; the garage door is worth more than any other running recognition
+                if c.scanning and (c.after or door and not c.stay) and (door or not c.again):
+                    c.again = source
+                return True
             self.pending.add(cid)
         log("INFO", "%s: %s" % (cid, {"Nachkontrolle": source, "Start": "Erkennung beim Start"}.get(source) or "Auslösung durch " + source))
         self.jobs.put((cid, source))
@@ -1060,6 +1069,9 @@ class Daemon:
                 except Exception as e:  # noqa: BLE001
                     log("ERROR", "%s: Kamerawerte: interner Fehler: %s" % (cid, type(e).__name__))
                 continue
+            me = self.cams.get(cid)
+            if me:
+                me.scanning, me.stay, me.after, me.again = True, source.startswith("Auslöser ") and time.time() - me.gate < GATE_S, False, ""
             try:
                 self.scan(cid, source)
             except Exception as e:  # noqa: BLE001
@@ -1067,6 +1079,11 @@ class Daemon:
             finally:
                 with self.lock:
                     self.pending.discard(cid)
+                    again = me.again if me else ""
+                    if me:
+                        me.scanning, me.stay, me.after, me.again = False, False, False, ""
+            if again:
+                self.trigger(cid, again)
 
     def situation(self, c):
         """what a scan can change; the same before and after = nothing has happened"""
@@ -1091,7 +1108,7 @@ class Daemon:
         before = self.situation(c)
         self.publish(c)
         door = source.startswith("Auslöser ")
-        by_hand, seconds = door or source in ("HTTP", "MQTT"), max(r["seconds"], DOOR_S) if door else r["seconds"]
+        by_hand, seconds = door or source in ("HTTP", "MQTT"), max(r["seconds"], STAY_S if t0 - c.gate < GATE_S else DOOR_S) if door else r["seconds"]
         if by_hand and any(v.get("enabled", True) and v["access"]["flash"] for v in self.cfg["vehicles"]):
             self.watch_flash(c, cam, seconds + FLASH_S)
 
@@ -1137,14 +1154,17 @@ class Daemon:
                 c.last_seen[vid] = time.time()
                 if fresh:                                 # a car that is simply parked there is not reported again and again
                     self.report(c, vid, h)
-            return False                                  # look on: does the car stay or leave?
+            return bool(c.again)                          # look on: does the car stay or leave? Only the garage door cuts it short
         try:
             res = self.worker.call({"cmd": "scan", "camera": with_views(cam), "seconds": seconds, "interval": r["interval"],
                                     "threads": r["threads"], "out": picture_file(cid), "vehicles": self.cfg["vehicles"],
                                     "tolerant": r["tolerant"], "whole": r["whole"], "show_unknown": self.cfg["keep_unknown"],
                                     "expect": expected,
                                     # after a trigger the car may still be on its way, otherwise do not wait
-                                    "wait": seconds if by_hand else 0}, seconds + 150, on_frame)
+                                    # behind the garage door a driver may still be getting in: no early end, unless an own car has driven
+                                    "wait": seconds if by_hand else 0, "stay": seconds if door and t0 - c.gate < GATE_S else 0}, seconds + 150, on_frame)
+            if c.again:                                        # cut short, says nothing about who is there
+                return
             self.worker_error = ""
             if not res["ok"]:
                 if res.get("kind") == "camera":
@@ -1191,6 +1211,7 @@ class Daemon:
         if not c.error and not self.worker_error:
             log("INFO", "%s: %s nach %d Bildern (%.1f s, %d ms je Bild)" % (cid, result, vote.frames, c.last_scan["seconds"], c.last_scan["ms"]))
         self.publish(c)
+        c.after = True
         if not c.error and not self.worker_error:
             self.look_for_courier(c, res.get("foreign", 0), foreign, final, source, spots)
         c.done = time.time()
@@ -1631,6 +1652,80 @@ class Daemon:
         if changed:                                       # the disk is written only when something happened
             self.save_presence()
 
+    def tag_check(self):
+        """A tag in the car (key fob) falls silent or comes back together with a movement of the garage door: the car has left or arrived, even if the
+        camera could not read its plate. Only for the presence, never for opening a door"""
+        now = time.time()
+        for v in self.cfg["vehicles"]:
+            for p in v["access"]["proofs"] if v.get("enabled", True) else []:
+                if not p.get("car"):
+                    continue
+                k = (v["id"],) + self.proofs.key(p)
+                here, at = self.proofs.near(p, now)
+                t = self.tags.setdefault(k, {"here": here, "gone": 0, "wait": None}) if here is not None else None
+                if t is None:
+                    continue
+                if here != t["here"]:
+                    if here:
+                        t["wait"] = ("arrived", now) if now - t["gone"] >= TAG_AWAY_S else None
+                        if t.pop("left", None):                # it had been counted as departure
+                            self.tag_back(v, p, now - t["gone"] < TAG_BACK_S, t["gone"], now)
+                    else:
+                        t["gone"], t["wait"] = at, ("left", at)
+                    t["here"] = here
+                if t["wait"]:
+                    done = self.tag_event(v, p, *t["wait"])
+                    if done == "left":
+                        t["left"] = True
+                    if done or now - t["wait"][1] > (TAG_BEFORE_S if here else 2 * TAG_BEFORE_S):
+                        t["wait"] = None
+
+    def tag_back(self, v, p, soon, gone, now):
+        """near again after a departure: if it was short and the door has not moved, it was only a gap in the radio signal"""
+        for c in self.cams.values():
+            old = c.presence.get(v["id"]) or {}
+            if old.get("present") != 0:
+                continue
+            if soon and not any(g > gone + TAG_AFTER_S for g in c.gates):
+                c.presence[v["id"]] = dict(old, present=1, hidden=True, missing=0)
+                c.vals["present_%d" % v["id"]] = 1
+                log("INFO", "%s: %s: „%s“ ist gleich wieder da, ohne dass sich das Tor bewegt hat. Das Auto war nicht weg" % (c.id, v["name"], p["name"]))
+                self.save_presence()
+            else:
+                self.tag_book(c, v, p, "arrived", now)
+
+    def tag_event(self, v, p, event, at):
+        """-> which event has been entered, True: nothing to do, False: the door has not moved (yet)"""
+        for c in list(self.cams.values()):
+            after = TAG_AFTER_S if event == "left" else TAG_BEFORE_S
+            if not any(at - TAG_BEFORE_S <= g <= at + after for g in c.gates):
+                continue
+            cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), {})
+            old = c.presence.get(v["id"]) or {"present": None}
+            if event == "arrived" and old.get("present") == 1 or event == "left" and old.get("present") == 0:
+                return True                                    # the camera has seen it
+            if event == "left" and old.get("present") and old.get("pos") and not old.get("hidden") and not presence.inside(old["pos"], cam.get("zone")):
+                return True                                    # stands in the picture, there the camera decides
+            self.tag_book(c, v, p, event, at)
+            return event
+        return False
+
+    def tag_book(self, c, v, p, event, at):
+        old = c.presence.get(v["id"]) or {"present": None}
+        new = {k: x for k, x in old.items() if k not in ("hidden", "out", "went", "gate")}
+        new.update(present=1 if event == "arrived" else 0, missing=0, since=int(at))
+        if event == "arrived":
+            new["hidden"] = True
+        c.presence[v["id"]] = new
+        c.vals["present_%d" % v["id"]], c.vals["%s_%d" % (event, v["id"])] = new["present"], 1
+        c.texts.update(last_event="%s %s" % (v["name"], EVENT_TEXT[event]), event_ts=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)))
+        c.hold_until = time.time() + self.cfg["hold_seconds"]
+        log("INFO", "%s: %s: Sender „%s“ im Auto %s" % (c.id, v["name"], p["name"], "wieder da" if event == "arrived" else "nicht mehr zu empfangen"))
+        known = old.get("since") and old.get("present") == (0 if event == "arrived" else 1)
+        self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": event, "ts": int(at), "by": p["name"]}, max(0, int(at) - old["since"]) if known else None)
+        self.save_presence()
+        self.publish(c)
+
     def save_presence(self):
         try:
             write_json(PRESENCE_FILE, {i: {str(k): p for k, p in x.presence.items()} for i, x in self.cams.items()}, 0o600)
@@ -1936,6 +2031,7 @@ class Daemon:
                 last = time.time()
                 self.look_check()
                 self.tune_check()
+                self.tag_check()
                 self.counter = (self.counter + 1) % 1000
                 if self.mqtt and self.mqtt.connected:
                     self.mqtt.publish(self.mqtt.prefix + "/status/zaehler", self.counter, retain=False)

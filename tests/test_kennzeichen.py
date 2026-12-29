@@ -1,4 +1,5 @@
 import json, os, sys, tempfile, threading, time, unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp()
@@ -1607,6 +1608,44 @@ class Movement(unittest.TestCase):
         self.assertTrue(asked[0] and len(asked[0]) <= 3)
         self.assertEqual((len(asked[1]), asked[1][0][2]), (1, 560))         # the second reading around the plate
 
+    def test_stay(self):
+        """after the garage door has moved it does not stop looking when nothing moves for a while; an own car that has driven ends it"""
+        import numpy as np
+        import queue
+        img = np.random.RandomState(1).randint(60, 120, (9, 16, 3), np.uint8).repeat(160, 0).repeat(160, 1)
+
+        class Src:
+            view = None
+
+            def __init__(self): self.n = 0
+
+            def grab(self):
+                time.sleep(0.05)
+                self.n += 1
+                i = img.copy()
+                x = 300 + 200 * min(self.n, 8)
+                i[250:550, x:x + 500] = 20                                  # drives, then stands
+                return i
+
+            def close(self): pass
+
+        def run(stay, own):
+            def read(i, roi, parts=None, tile=840):
+                x = int(np.argmax(i[400, :, 0] == 20))
+                return [{"text": "W12345X" if own else "W1X", "conf": .99, "weakest": .9, "box": [x + 200, 390, x + 300, 410], "region": ""}]
+            fake = mock.Mock()
+            fake.analyze = read
+            req = {"camera": {"id": "tor", "url": "x"}, "vehicles": [{"id": 1, "name": "x", "plate": "W-12345X", "enabled": True}], "seconds": 8, "wait": 0, "stay": stay, "expect": []}
+            worker.ENDS.clear()
+            t = time.time()
+            with mock.patch.object(worker, "analyzer", lambda *a: fake), mock.patch.object(worker, "answer", lambda **k: None), mock.patch.object(worker, "open_camera", lambda c: Src()), mock.patch.object(worker, "QUIET_S", 0.5):
+                worker.scan(req, queue.Queue())
+            return time.time() - t
+        short, long, drove = run(0, False), run(6, False), run(6, True)
+        self.assertLess(short, 5)
+        self.assertGreaterEqual(long, 6)
+        self.assertLess(drove, 5.5)
+
     def test_clear(self):
         import cv2
         import numpy as np
@@ -1889,7 +1928,100 @@ class Watch(unittest.TestCase):
         d.worker.call = lambda req, *a: self.asked.append(req) or {"ok": True}
         self.asked = []
         d.scan("einfahrt", "Auslöser Tor")
-        self.assertEqual((self.asked[0]["seconds"], self.asked[0]["wait"], len(c.recheck)), (40, 40, 2))
+        self.assertEqual((self.asked[0]["seconds"], self.asked[0]["wait"], self.asked[0]["stay"], len(c.recheck)), (100, 100, 100, 2))
+        c.gate = 0                                                                          # only a button
+        d.scan("einfahrt", "Auslöser Taste")
+        self.assertEqual((self.asked[1]["seconds"], self.asked[1]["stay"]), (40, 0))
+
+    def test_blind(self):
+        """nothing gets lost while the lettering is read; the garage door cuts another recognition short"""
+        d, c = self.make()
+        ran, booked = [], []
+        d.look_for_courier = lambda *a: ran.append("lettering") or (d.trigger("einfahrt", "Bewegung im Bild") if len(ran) == 2 else None)
+        d.update_presence = lambda *a: booked.append(1)
+
+        def call(req, timeout, on_frame=lambda f: None):
+            ran.append(req["stay"])
+            f = {"plates": [], "size": [2560, 1440], "ms": 1, "final": False, "view": []}
+            if len(ran) == 3:
+                self.assertFalse(on_frame(f))
+                d.trigger("einfahrt", "ONVIF (Bewegung)")                                    # while it looks anyway: nothing to remember
+                self.assertFalse(on_frame(f))
+                d.on_value("shelly/tor/window", "1", False)
+                self.assertTrue(on_frame(f))
+            return {"ok": True}
+        d.worker.call = call
+        d.on_value("shelly/tor/window", "0", True)
+        t = threading.Thread(target=d.scan_loop, daemon=True)
+        t.start()
+        d.trigger("einfahrt", "HTTP")
+        end = time.time() + 10
+        while time.time() < end and (len(ran) < 5 or d.pending):
+            time.sleep(0.05)
+        d.running = False
+        t.join(5)
+        self.assertEqual((ran, len(booked)), ([0, "lettering", 0, 100, "lettering"], 2))     # the one cut short decides nothing
+
+    def tags(self, present=None, **more):
+        d, c = self.make()
+        d.cfg["vehicles"][0]["access"]["proofs"] = [dict(Access.FOB, name="Enyaq", car=True)]
+        c.presence[1] = dict({"present": present, "since": 1}, **more)
+        if os.path.exists(kz.JOURNAL_FILE):
+            os.remove(kz.JOURNAL_FILE)
+
+        def say(here, now, seen=0, gates=()):
+            d.proofs.message(Access.FOB["topic"], json.dumps({"is_online": here, "timestamp": now, "last_seen": seen or now}), False, now)
+            c.gates = list(gates)
+            with mock.patch.object(kz.time, "time", lambda: now):
+                d.tag_check()
+            return c.presence[1].get("present"), [e["event"] for e in kz.read_json(kz.JOURNAL_FILE, []) or []]
+        return d, c, say
+
+    def test_tag(self):
+        """the plate was not readable: the tag in the car and the garage door tell it"""
+        T = int(time.time()) - 5000
+        d, c, say = self.tags()                                                             # nothing known, as after the installation
+        self.assertEqual(say(1, T), (None, []))
+        self.assertEqual(say(0, T + 235, T + 80, [T, T + 90]), (0, ["left"]))               # as measured: open, 80 s, away; reported 155 s later
+        row = kz.read_json(kz.JOURNAL_FILE)[0]
+        self.assertEqual((row["ts"], row["by"], c.vals["left_1"], c.vals["present_1"]), (T + 80, "Enyaq", 1, 0))
+        self.assertEqual(say(0, T + 300, T + 80, [T, T + 90]), (0, ["left"]))
+        self.assertEqual(say(1, T + 3000, 0, [T, T + 90]), (1, ["arrived", "left"]))         # comes back and stands outside
+        self.assertEqual(say(1, T + 3020, 0, [T + 3015]), (1, ["arrived", "left"]))
+
+        d, c, say = self.tags(0)                                                            # the door opens after the tag has come near
+        d.tags.clear()
+        say(0, T, T - 900)
+        self.assertEqual(say(1, T + 1000), (0, []))
+        self.assertEqual(say(1, T + 1040, 0, [T + 1035]), (1, ["arrived"]))
+        self.assertTrue(c.presence[1]["hidden"])
+
+    def test_tag_not(self):
+        T = int(time.time()) - 5000
+        d, c, say = self.tags(1, hidden=True)
+        say(1, T)
+        self.assertEqual(say(0, T + 200, T + 40), (1, []))                                  # no door: only a gap in the radio signal
+        self.assertEqual(say(1, T + 900), (1, []))
+        self.assertEqual(say(0, T + 1200, T + 1000, [T + 990]), (0, ["left"]))              # another car drove, and just then a gap
+        self.assertEqual(say(1, T + 1300, 0, [T + 990, T + 1050])[0], 1)                    # it is taken back
+        d, c, say = self.tags(1, pos=[.5, .5])                                              # stands in the picture: the camera knows better
+        say(1, T)
+        self.assertEqual(say(0, T + 200, T + 40, [T]), (1, []))
+        d, c, say = self.tags(0)                                                            # the camera has seen it leaving
+        say(1, T)
+        self.assertEqual(say(0, T + 200, T + 40, [T]), (0, []))
+        d, c, say = self.tags(1, hidden=True)                                               # the sender has stopped, its last word stays "here"
+        say(1, T)
+        c.gates = [T + 400]
+        d.tag_check()
+        self.assertEqual(c.presence[1]["present"], 1)
+
+    def test_in_car(self):
+        f, car = kz.proofs.in_car, {"name": "Golf Alex"}
+        fob = {"name": "golf-alex", "field": "is_online", "kind": "state"}
+        self.assertTrue(f(fob, car))
+        self.assertEqual([f(dict(fob, **x), car) for x in ({"car": False}, {"name": "Alex"}, {"name": ""}, {"kind": "event", "car": True}, {"field": "anwesend"}, {"name": "x", "car": True})], [False] * 5 + [True])
+        self.assertEqual(kz.proofs.clean({"name": "Taster", "access": {"proofs": [Access.FOB]}})["proofs"][0]["car"], True)
 
     def test_alarm(self):
         """alarm of an INSTAR camera over MQTT: every value but 0, also the same one twice"""

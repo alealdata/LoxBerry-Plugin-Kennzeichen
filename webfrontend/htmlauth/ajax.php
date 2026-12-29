@@ -162,6 +162,7 @@ case 'save_access':                                        // headlight flash an
         if ($name === '' || $topic === '' || preg_match('/[+#\x00-\x1f]/', $topic)) fail('Nachweis: Name und MQTT-Thema ohne + und # angeben');
         $value = str_in($p, 'value', 60);
         $list[] = array('name' => $name, 'topic' => $topic, 'field' => str_in($p, 'field', 60), 'value' => $value === '' ? '1' : $value, 'kind' => str_in($p, 'kind') === 'event' ? 'event' : 'state');
+        if (isset($p['car']) && is_bool($p['car']) && $list[count($list) - 1]['kind'] === 'state') $list[count($list) - 1]['car'] = $p['car'];   // drives with the car
     }
     if (count($list) > 6) fail('Höchstens 6 Nachweise je Fahrzeug');
     $mode = str_in($in, 'mode');
