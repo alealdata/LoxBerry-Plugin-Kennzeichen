@@ -65,6 +65,8 @@ Dass etwas abgegeben wurde, sieht das Plugin nicht; es schließt aus dem Anhalte
 
 **Kamera für Kennzeichen einstellen** (INSTAR 2K+): testet an den geparkten eigenen Autos WDR, Infrarot-Stärke und ISO-Obergrenze, getrennt bei Dunkelheit, mit Scheinwerfern am Haus und bei Tageslicht, je mit eigenem Knopf, schlägt Werte vor und stellt auf Wunsch alles zurück (`bin/tune.py`).
 
+**Kennzeichen zuerst:** Während ein Auto fährt, sammelt `bin/flash.py` bis zu fünf Bilder pro Sekunde aus dem Videostrom (`bin/film.py`, nur im Arbeitsspeicher). `bin/worker.py` liest sie, sobald Zeit ist, auch vergrößert und mit mehr Kontrast. Aus denselben Bildern ergibt sich die Richtung: nähert sich der Garage oder dem Carport oder entfernt sich. Im Protokoll steht „sicher erkannt“ (Kennzeichen und Sender oder Person), „erkannt“, „über Sensoren erkannt“ (kein Kennzeichen lesbar, aber zum Garagentor passen mindestens zwei von Sender, Person und Fahrtrichtung) oder „nicht bestätigt“.
+
 **Adapter** (Reiter Adapter, je Plugin einzeln einschaltbar, `bin/adapters.py`): „Wo ist?“ liefert über MQTT, ob eine Person zu Hause oder auf dem Heimweg ist (keine Positionen). Das Plugin achtet dann genauer auf ihr Auto und trägt nicht erkannte Garagenfahrten nach, wenn genau eine Torbewegung und ein Auto passen. „Shelly Manager“ liefert den Zustand des Garagentors, zusätzliche Auslöser (Bewegungsmelder, Schalter) und Warnungen bei leerer Batterie. „Abfallkalender“ liefert die Abholtermine. Kein Adapter zählt als Nachweis zum Öffnen eines Tors.
 
 **Schlechtwetter**: Ist bei Nebel, starkem Regen oder Schnee kein Kennzeichen lesbar, erscheint eine Fehlermeldung, und geparkte Autos bleiben solange „da“. Das Plugin schließt aus dem Bild auf das Wetter.

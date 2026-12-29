@@ -26,7 +26,8 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import lettering  # noqa: E402
+import film  # noqa: E402
+import lettering
 import plates as plate_rules  # noqa: E402
 import presence
 
@@ -514,8 +515,9 @@ def movement(a, b):
     return cv2.morphologyEx((cv2.absdiff(a, b) > 18).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
 
 
-def moving_object(a, b):
-    """the largest moving thing if it is as big as a vehicle -> box as fractions or None"""
+def moving_object(a, b, join=False):
+    """the largest moving thing if it is as big as a vehicle -> box as fractions or None.
+    join: front and rear of a plain car change, its sides do not; two pieces at the same height are one car"""
     import cv2
     import numpy as np
     m = cv2.dilate(movement(a, b), np.ones((13, 13), np.uint8))
@@ -526,6 +528,11 @@ def moving_object(a, b):
         return None
     i = 1 + int(st[1:, cv2.CC_STAT_AREA].argmax())
     x, y, w, h = (int(v) for v in st[i][:4])
+    for s in st[1:] if join else []:
+        x1, y1, w1, h1 = (int(v) for v in s[:4])
+        gap = max(x, x1) - min(x + w, x1 + w1)
+        if w1 * h1 >= 0.3 * w * h and gap < 110 and min(y + h, y1 + h1) - max(y, y1) > 0.5 * min(h, h1):
+            x, y, w, h = min(x, x1), min(y, y1), max(x + w, x1 + w1) - min(x, x1), max(y + h, y1 + h1) - min(y, y1)
     if w < 32 or h < 20:
         return None
     return x / 320.0, y / 180.0, w / 320.0, h / 180.0
@@ -729,7 +736,10 @@ def scan(req, requests):
                     places[vid] = (x, b[1])
                 pause(0.05)
             else:
-                pause(min(interval, 0.5) - (time.time() - t0))
+                if not (req.get("film") and read_film(req, a)):    # nothing moves: time for the pictures of the drive
+                    pause(min(interval, 0.5) - (time.time() - t0))
+                else:
+                    pause(0)
         who = {vid for _t, vid in drives if vid in st["sure"]}
         drives = [t for t, vid in drives if vid in st["sure"]]      # hardly read: its lettering may tell more
         if drives:                                             # what drove just before or after was the own car with its plate out of sight
@@ -792,6 +802,75 @@ def shrink(img, width=1280):
     import cv2
     h, w = img.shape[:2]
     return cv2.resize(img, (width, int(h * float(width) / w)), interpolation=cv2.INTER_AREA) if w > width else img.copy()
+
+
+FILM = {}                 # what has been read of the last drive: {camera: [(time, was an own plate on it?)]}
+
+
+def read_film(req, a):
+    """reads one picture of the drive, thoroughly: small parts, and a plate that is hard to read once more, enlarged and with more contrast"""
+    import cv2
+    cam = req["camera"]
+    files = film.waiting(req["film"], cam.get("id"))
+    if not files:
+        return False
+    t0 = time.time()
+    done = FILM[cam.get("id")] = [x for x in FILM.get(cam.get("id")) or [] if t0 - x[0] < film.KEEP_S]
+    ts, box, path = film.choose(files, [t for t, _ in done], [t for t, hit in done if hit])
+    img = cv2.imread(path)
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    done.append((ts, False))
+    if img is None:
+        return True
+    h, w = img.shape[:2]
+    x0, y0 = max(0, int((box[0] - 0.04) * w)), max(0, int((box[1] - 0.06) * h))
+    x1, y1 = min(w, int((box[0] + box[2] + 0.04) * w)), min(h, int((box[1] + box[3] + 0.06) * h))
+    res = a.analyze(img, None, [(x0 + x, y0 + y, tw, th) for x, y, tw, th in tiles(x1 - x0, y1 - y0, 640)])
+    least, vehicles, tolerant = float(req.get("min_conf") or 0.85), req.get("vehicles") or [], bool(req.get("tolerant", True))
+    for p in [p for p in res if p["conf"] < least or p.get("weakest", 1) < 0.5]:
+        better = larger(img, p["box"], a)
+        if better and better["conf"] > p["conf"]:
+            p.update({k: better[k] for k in ("text", "conf", "weakest", "region")})
+    for p in res:
+        v = plate_rules.find_vehicle(p["text"], vehicles, tolerant)
+        pos, width = ((p["box"][0] + p["box"][2]) / 2.0 / w, (p["box"][1] + p["box"][3]) / 2.0 / h), (p["box"][2] - p["box"][0]) / float(w)
+        if v and not any(e["id"] == v["id"] and e.get("pos") and not presence.moved(e["pos"], pos, width) for e in req.get("expect") or []):
+            done[-1] = (ts, True)                               # not one that is only parked there
+            remember(cam, ts, 1 + p["conf"], shrink(img))      # the best picture for the journal
+    answer(type="frame", film=True, ts=ts, thing=box, plates=res, size=[w, h], ms=int((time.time() - t0) * 1000))
+    return True
+
+
+def larger(img, box, a):
+    import cv2
+    h, w = img.shape[:2]
+    bw, bh = box[2] - box[0], box[3] - box[1]
+    x0, y0, x1, y1 = max(0, box[0] - bw), max(0, box[1] - 2 * bh), min(w, box[2] + bw), min(h, box[3] + 2 * bh)
+    part = img[y0:y1, x0:x1]
+    if min(part.shape[:2]) < 16:
+        return None
+    lab = cv2.cvtColor(cv2.resize(part, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC), cv2.COLOR_BGR2LAB)
+    lab[:, :, 0] = cv2.createCLAHE(2.0, (4, 4)).apply(lab[:, :, 0])
+    part = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+    found = a.analyze(part, None, [(0, 0, part.shape[1], part.shape[0])])
+    return max(found, key=lambda p: p["conf"]) if found else None
+
+
+def read_films(req, requests):
+    """the same when no recognition runs. Ends as soon as somebody else needs the recognition"""
+    a, end, n = analyzer("plates", int(req.get("threads") or 2)), time.time() + float(req.get("seconds") or 30), 0
+    while time.time() < end and read_film(req, a):
+        n += 1
+        try:
+            q = requests.get(timeout=0.02)
+            if q is None or q.get("cmd") == "stop":
+                break
+        except queue.Empty:
+            pass
+    return {"read": n}
 
 
 def view_id(cam):
@@ -934,12 +1013,14 @@ def sharp(req, _requests):
     src, out = open_camera(req["camera"]), []
     try:
         for _ in range(3):
-            out.append(sharpness(src.grab(), req["camera"]))
+            img = src.grab()
+            out.append(sharpness(img, req["camera"]))
+            light = (clearness(img, req["camera"]) or (0, ""))[1]
             time.sleep(0.2)
     finally:
         src.close()
     vals = sorted(v for v, _n in out if v)
-    return {"value": vals[len(vals) // 2] if vals else None, "night": out[-1][1], "view": src.view}
+    return {"value": vals[len(vals) // 2] if vals else None, "night": out[-1][1], "light": light, "view": src.view}
 
 
 def readable(req, _requests):
@@ -1014,7 +1095,7 @@ def main():
         req = requests.get()
         if req is None:
             break
-        fn = {"ping": ping, "scan": scan, "picture": picture, "lettering": read_lettering, "shot": shot, "sharp": sharp, "readable": readable}.get(req.get("cmd"))
+        fn = {"ping": ping, "scan": scan, "picture": picture, "lettering": read_lettering, "shot": shot, "sharp": sharp, "readable": readable, "film": read_films}.get(req.get("cmd"))
         if not fn:
             continue                                    # a late "stop"
         cam = req.get("camera") or {}

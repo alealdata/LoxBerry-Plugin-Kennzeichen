@@ -1847,6 +1847,43 @@ class Movement(unittest.TestCase):
         worker.remember(cam, t + worker.RECENT_S + 1, .2, base)
         self.assertEqual(len(worker.RECENT), 1)                                              # the old one is gone
 
+    def test_film(self):
+        """pictures of a drive: only while something big moves, few, read with the best place first, deleted after reading"""
+        import film, numpy as np, queue, tempfile
+        base = np.random.RandomState(1).randint(60, 120, (9, 16, 3), np.uint8).repeat(80, 0).repeat(80, 1)
+        folder, at = tempfile.mkdtemp(), lambda x, w=400: np.concatenate([base[:, :x], np.full((720, w, 3), 20, np.uint8), base[:, x + w:]], 1)
+        car = lambda i: np.where((np.arange(720) >= 250)[:, None, None] & (np.arange(720) < 550)[:, None, None], i, base)  # noqa: E731
+        c, t0 = film.Collector(folder, "e"), time.time() - 20
+        for i in range(60):                                                                 # 4 s of nothing at 15 pictures a second
+            self.assertEqual(c.feed(t0 + i / 15.0, base), 0)
+        for i in range(60):                                                                 # 4 s of driving to the right
+            c.feed(t0 + 4 + i / 15.0, car(at(60 + 12 * i)))
+        for i in range(60):
+            c.feed(t0 + 8 + i / 15.0, car(at(768)))
+        got = film.waiting(folder, "e")
+        self.assertTrue(12 <= len(got) <= 24, len(got))
+        self.assertGreater(got[-1][0], t0 + 8.4)                                            # and when it stands still
+        self.assertEqual(film.waiting(folder, "x"), [])
+        z = {"kind": "garage", "name": "Garage", "x": .8, "y": .4, "w": .2, "h": .4}
+        self.assertEqual(film.direction([g[:2] for g in got], [z])[0], "near")
+        self.assertEqual(film.direction([g[:2] for g in got], [dict(z, x=0)])[0], "away")
+        fake, said = mock.Mock(), []
+        fake.analyze = lambda img, roi, parts=None, tile=840: [{"text": "AB123CD", "conf": .95, "weakest": .9, "box": [600, 500, 700, 530], "region": ""}]
+        car1 = {"id": 1, "name": "A", "plate": "AB-123CD", "enabled": True}
+        req = {"cmd": "film", "camera": {"id": "e"}, "film": folder, "vehicles": [car1], "seconds": 20, "expect": []}
+        worker.FILM.clear()
+        with mock.patch.object(worker, "analyzer", lambda *a: fake), mock.patch.object(worker, "answer", lambda **k: said.append(k)):
+            q = queue.Queue()
+            q.put({"cmd": "stop"})
+            self.assertEqual(worker.read_films(req, q), {"read": 1})                       # somebody else is waiting
+            self.assertEqual(worker.read_films(req, q), {"read": len(got) - 1})
+        self.assertEqual((film.waiting(folder), len(said), said[0]["film"]), ([], len(got), True))
+        self.assertLess(abs(said[1]["ts"] - said[0]["ts"]), 1.6)                            # next to the hit
+        with open(os.path.join(folder, film.name("e", 1000, (0, 0, .5, .5))), "wb"):
+            pass
+        film.tidy(folder, time.time() - 5)
+        self.assertEqual(os.listdir(folder), [])
+
     def test_new_car(self):
         """a car that already stands there in the first picture: looked for at once where the picture has changed since the last scan"""
         import numpy as np
@@ -2675,6 +2712,82 @@ class Watch(unittest.TestCase):
         d.looker = None
 
 
+class Film(unittest.TestCase):
+    """the plate is read afterwards in the pictures of the drive, and the entry says whether it is confirmed"""
+    FOB = dict(Access.FOB, car=True)
+
+    def setUp(self):
+        self.d, self.c = Access.make(self, "plate", [self.FOB])
+        self.cam = self.d.cfg["cameras"][0]
+        self.now = time.time()
+        self.d.proofs.message(self.FOB["topic"], '{"is_online": 1, "timestamp": %d}' % self.now, True)
+
+    def rows(self):
+        return kz.read_json(kz.JOURNAL_FILE, []) or []
+
+    def picture(self, ts, thing=(.4, .4, .2, .2), text=CARS[0]["plate"], conf=.95, x=900):
+        self.d.on_film(self.c, {"type": "frame", "film": True, "ts": ts, "thing": thing, "size": [1920, 1080], "ms": 1,
+                                "plates": [{"text": text, "conf": conf, "weakest": conf, "box": [x, 500, x + 100, 530], "region": ""}] if text else []})
+
+    def test_confirm(self):
+        self.d.tag_book(self.c, self.d.cfg["vehicles"][0], {"name": "Taster"}, "arrived", self.now - 5)
+        self.d.annotate()
+        self.assertNotIn("plate", self.rows()[0])
+        self.picture(self.now - 20)
+        self.d.annotate()
+        self.assertNotIn("plate", self.rows()[0])                                          # one picture alone proves nothing
+        self.picture(self.now - 19, conf=.6)
+        self.picture(self.now - 19, text="ZZ999ZZ")
+        self.assertEqual(self.c.read, {})
+        self.picture(self.now - 18)
+        self.d.annotate()
+        self.assertEqual((len(self.rows()), self.rows()[0]["plate"], self.rows()[0]["how"]), (1, True, "tag"))
+        self.assertNotIn("ZZ999ZZ", open(kz.JOURNAL_FILE, encoding="utf-8").read())
+        self.assertEqual(self.c.vals["open_1"], 0)                                          # never opens a gate alone
+
+    def test_parked(self):
+        """it only stands there while somebody else drives"""
+        self.c.presence[1] = {"present": 1, "pos": [950 / 1920.0, 515 / 1080.0], "since": 1}
+        for i in range(4):
+            self.picture(self.now - 10 + i)
+        self.assertEqual(self.c.read, {})
+
+    def test_direction(self):
+        z = {"x": .8, "y": .4, "w": .2, "h": .4}
+        cam = dict(self.cam, zone=z)
+        for i in range(8):
+            self.picture(self.now - 10 + i, (.1 + .08 * i, .4, .2, .2), "")
+        self.assertEqual(self.d.heading(self.c, cam, self.now - 6), ("near", "Garage"))
+        self.assertEqual(self.d.heading(self.c, dict(cam, zone=dict(z, x=0)), self.now - 6), ("away", "Garage"))
+        self.assertEqual(self.d.heading(self.c, cam, self.now - 500), ("", ""))
+        road = [[.9, .9], [1, .9], [1, 1], [.9, 1]]
+        self.assertEqual(self.d.heading(self.c, dict(cam, ground=road), self.now - 6), ("", ""))      # only on the road
+
+    def test_missed(self):
+        """neither fob nor recognition have noticed it: plate, direction and door together are enough, the plate without the door is not"""
+        self.cam.update(zone={"x": .8, "y": .4, "w": .2, "h": .4}, watch=[{"kind": "state", "topic": "tor/contact", "value": "1"}])
+        with mock.patch.object(kz, "has_contact", lambda cam: True):
+            for gates, want in (([], []), ([self.now - 40], ["arrived"])):
+                self.c.presence[1], self.c.read, self.c.reads, self.c.gates = {"present": 0, "since": 1}, {}, [], gates
+                for i in range(6):
+                    self.picture(self.now - 60 + i, (.1 + .1 * i, .4, .2, .2))
+                self.c.film_due = [(0,) + x[1:] for x in self.c.film_due]
+                self.d.film_check()
+                self.assertEqual([(e["event"], e.get("how")) for e in self.rows()], [(w, "plate") for w in want])
+        self.assertEqual((self.rows()[0]["plate"], self.rows()[0]["way"], "by" in self.rows()[0]), (True, "near", False))
+
+    def test_light(self):
+        """less light, less detail: every light has its own usual sharpness"""
+        for _ in range(kz.SHARP_MIN):
+            self.d.on_sharp(self.c, {"value": 258, "night": True, "light": "n2"})
+        for _ in range(kz.SHARP_TIMES + 1):
+            self.d.on_sharp(self.c, {"value": 112, "night": True, "light": "n0"})
+        self.assertFalse(self.c.focus["bad"])
+        for _ in range(kz.SHARP_TIMES):
+            self.d.on_sharp(self.c, {"value": 112, "night": True, "light": "n2"})
+        self.assertTrue(self.c.focus["bad"])
+
+
 class Coming(unittest.TestCase):
     """headlight flash without the camera having read the plate, pictures for entries made by the fob, light instead of a turned camera"""
     FOB = {"name": "Enyaq", "topic": "presence/aggregated/discovery/AA", "field": "is_online", "value": "1", "kind": "state"}
@@ -2690,7 +2803,7 @@ class Coming(unittest.TestCase):
         self.asked, me = [], self
 
         class Watcher:
-            def __init__(self, cam, seconds, out, on_event): self.on = True; me.asked.append(("new", seconds))
+            def __init__(self, cam, seconds, out, on_event, flash=True, folder=""): self.on = True; me.asked.append(("new", seconds))
             def alive(self): return self.on
             def longer(self, s): me.asked.append(("longer", s))
             def stop(self): self.on = False

@@ -26,7 +26,7 @@ function kz_config() {
         'mqtt' => array('enabled' => true, 'prefix' => 'kennzeichen'),
         'udp' => array('enabled' => false, 'ms' => '1', 'port' => 7072),
         'trigger_key' => '',
-        'recognition' => array('seconds' => 12, 'interval' => 1.0, 'threads' => 3, 'min_hits' => 2, 'min_conf' => 0.85, 'tolerant' => true, 'whole' => true),
+        'recognition' => array('seconds' => 12, 'interval' => 1.0, 'threads' => 3, 'min_hits' => 2, 'min_conf' => 0.85, 'tolerant' => true, 'whole' => true, 'film' => true),
         'hold_seconds' => 10, 'repeat_minutes' => 2, 'keep_unknown' => false,
         'courier' => array('enabled' => true, 'lettering' => true, 'off' => array(), 'own' => array(), 'more' => array()),
         'notify' => array('enabled' => true, 'camera' => true, 'worker' => true, 'waste' => true),
@@ -135,6 +135,7 @@ function kz_weeks($journal, $wrong, $now, $most = 5) {
         while ($w < $most && $e['ts'] < $weeks[$w]['from']) $w++;
         if ($w >= $most) continue;
         $how = isset($e['how']) && in_array($e['how'], array('plate', 'soft', 'gone', 'tag', 'person'), true) ? $e['how'] : (isset($e['by']) ? 'tag' : 'old');
+        if (!empty($e['plate'])) $how = 'plate';                       // read afterwards in the pictures of the drive
         $keys = array('n', isset($e['k'], $wrong[$e['k']]) ? 'wrong' : $how);
         foreach ($keys as $k) $weeks[$w][$k]++;
         if (isset($e['light'], $light[$e['light']])) foreach ($keys as $k) $light[$e['light']][$k]++;

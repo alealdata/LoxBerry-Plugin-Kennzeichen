@@ -54,7 +54,7 @@ class Persons:
             n = int(float(text))
         except (ValueError, OverflowError):
             n = None                                            # the person was removed there
-        p = self.who.setdefault(rest[1], {"home": None, "coming": 0, "eta": None, "ts": 0, "came": 0})
+        p = self.who.setdefault(rest[1], {"home": None, "coming": 0, "eta": None, "ts": 0, "came": 0, "went": 0})
         p["ts"] = now
         if len(rest) == 3:
             if rest[2] in ("coming", "eta"):
@@ -63,8 +63,7 @@ class Persons:
         old, p["home"] = p["home"], n if n in (0, 1) else None
         if retained or old is None or p["home"] is None or old == p["home"]:
             return None                                         # what the broker has kept is no news
-        if p["home"]:
-            p["came"] = now
+        p["came" if p["home"] else "went"] = now
         return rest[1], "arrived" if p["home"] else "left"
 
     def minutes(self, key, now):

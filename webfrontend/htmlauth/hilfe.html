@@ -176,6 +176,13 @@
 
 <section id="h-journal"><h3>Kommen &amp; Gehen</h3>
 <p>Das Protokoll zeigt, wer wann gekommen und gefahren ist, mit kleinem Bild. Oben filterst du nach Fahrzeug oder Kategorie und lädst alles als CSV für Excel herunter.</p>
+<p><b>Das Kennzeichen entscheidet. Ist keines lesbar, helfen die Sensoren:</b></p>
+<table class="kz-table"><tr><th>Anzeige</th><th>Bedeutung</th></tr>
+<tr><td><span class="kz-badge ok">sicher erkannt</span></td><td>Kennzeichen gelesen, dazu passt der Sender im Auto oder „Wo ist?“</td></tr>
+<tr><td><span class="kz-badge ok">erkannt</span></td><td>Kennzeichen gelesen, oder undeutlich gelesen und bestätigt</td></tr>
+<tr><td><span class="kz-badge ok">über Sensoren erkannt</span></td><td>Kennzeichen nicht lesbar, aber zum Garagentor passen mindestens zwei von drei Hinweisen: Sender im Auto, „Wo ist?“, Fahrtrichtung</td></tr>
+<tr><td><span class="kz-badge warn">nicht bestätigt</span></td><td>Kennzeichen nicht sicher gelesen, und es gibt zu wenige Hinweise oder die Fahrtrichtung passt nicht</td></tr></table>
+<p><b>Nachlesen:</b> Während ein Auto fährt, sammelt das Plugin mehrere Bilder pro Sekunde aus dem Videostrom und liest sie danach in Ruhe. Aus denselben Bildern erkennt es, ob sich das Auto der Garage oder dem Carport nähert oder sich entfernt. Bestätigung und Richtung kommen daher bis zu 5 Minuten nach dem Eintrag dazu. Nötig ist ein Videostrom der Kamera. Abschalten kannst du es bei den Einstellungen.</p>
 <ul><li><b>Eingetroffen:</b> Das Kennzeichen taucht auf und bleibt.</li>
 <li><b>In der Garage:</b> Fährt ein Auto von der Straße herein und verschwindet, merkt sich das Plugin: Es ist da. Das bleibt so, auch wenn die Kamera es nicht mehr sieht.</li>
 <li><b>Weggefahren:</b> Das Auto fährt aus der Garage oder vom Grundstück zur Straße und verschwindet dort.</li>
@@ -246,6 +253,7 @@
 
 <section id="h-adapters"><h3>Adapter zu anderen Plugins</h3>
 <p>Im Reiter Adapter verbindest du die Kennzeichenerkennung mit anderen Plugins auf demselben LoxBerry. Jeder Adapter hat einen eigenen Schalter. „Wo ist?“ und Shelly brauchen MQTT. Ein Adapter öffnet nie ein Tor.</p>
+<p>Fehlt eines der Plugins „Wo ist?“ oder Shelly Manager, klicke im Reiter Adapter auf „Installieren“. Die Plugin-Verwaltung öffnet sich mit der richtigen Adresse, dort gibst du deine SecurePIN ein.</p>
 <h4>Wo ist?</h4>
 <ol><li>Im Plugin „Wo ist?“ beim Reiter Anwesenheit für jede Person einen Eintrag anlegen.</li><li>Hier ankreuzen, wer welches Auto fährt, Adapter einschalten und speichern.</li></ol>
 <ul><li><b>Jemand kommt nach Hause:</b> Das Plugin wertet jeden Alarm der Kamera sofort aus. Für das Auto dieser Person genügen zwei schlecht lesbare Bilder, wenn es sich bewegt.</li>
@@ -273,6 +281,7 @@
 <tr><td>Bilder im Protokoll aufheben</td><td>3 Tage</td><td>0 = keine Bilder. Als falsch markierte bleiben 30 Tage.</td></tr>
 <tr><td>Protokoll aufheben</td><td>90 Tage</td><td>0 = ohne Ablauf, höchstens 5000 Einträge</td></tr>
 <tr><td>Ähnliche Zeichen gleich behandeln</td><td>ein</td><td>Ausschalten, wenn zwei Kennzeichen sich nur in O/0, I/1, B/8 oder S/5 unterscheiden</td></tr>
+<tr><td>Während der Fahrt viele Bilder sammeln</td><td>ein</td><td>Ausschalten, wenn der LoxBerry bei jeder Fahrt zu träge wird</td></tr>
 <tr><td>Ganzes Bild absuchen</td><td>ein</td><td>Ausschalten, wenn die Kamera nie schwenkt und es schneller gehen soll</td></tr></table>
 <p><b>Benachrichtigungen</b> erscheinen im LoxBerry und, wenn dort eingestellt, auch per E-Mail. <b>Protokoll</b> ganz unten zeigt, was Dienst und Installation gemeldet haben.</p>
 </section>

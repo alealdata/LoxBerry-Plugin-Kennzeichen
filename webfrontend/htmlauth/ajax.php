@@ -397,7 +397,7 @@ case 'save_settings':
         $cfg['enabled'] = !empty($s['enabled']);
         $cfg['recognition'] = array('seconds' => (int)num($s['seconds'], 2, 60, 'Dauer'), 'interval' => (float)num($s['interval'], 0.3, 10, 'Abstand'),
             'threads' => (int)num($s['threads'], 1, 4, 'Prozessorkerne'), 'min_hits' => (int)num($s['min_hits'], 1, 10, 'Übereinstimmungen'),
-            'min_conf' => round(num($s['min_conf'], 50, 100, 'Sicherheit') / 100, 2), 'tolerant' => !empty($s['tolerant']), 'whole' => !empty($s['whole']));
+            'min_conf' => round(num($s['min_conf'], 50, 100, 'Sicherheit') / 100, 2), 'tolerant' => !empty($s['tolerant']), 'whole' => !empty($s['whole']), 'film' => !empty($s['film']));
         $cfg['hold_seconds'] = (int)num($s['hold_seconds'], 1, 600, 'Anzeigedauer');
         $cfg['repeat_minutes'] = (int)num($s['repeat_minutes'], 0, 1440, 'Wiederholsperre');
         $cfg['keep_unknown'] = !empty($s['keep_unknown']);
@@ -549,7 +549,7 @@ case 'restore':
     }
     umask($um);
     if (!kz_save_config($new)) fail('Einstellungen nicht speicherbar');
-    foreach (glob(KZ_RAM . '/{last,preview,raw,flash}_*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);         // the hidden areas may be others now
+    foreach (glob(KZ_RAM . '/{{last,preview,raw,flash}_,film/}*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);         // the hidden areas may be others now
     out(array('ok' => true, 'config' => masked($new), 'missing' => $missing));
 
 case 'auto_backups':                                       // made on this LoxBerry before every update (preupgrade.sh)
@@ -575,7 +575,7 @@ case 'auto_restore':
     if (file_put_contents(KZ_BEFORE . '.tmp', json_encode($cfg, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), LOCK_EX) === false || !rename(KZ_BEFORE . '.tmp', KZ_BEFORE)) fail('Bisherige Einstellungen nicht sicherbar, es wurde nichts verändert');
     umask($um);
     if (!kz_save_config($new)) fail('Einstellungen nicht speicherbar');
-    foreach (glob(KZ_RAM . '/{last,preview,raw,flash}_*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);         // the hidden areas may be others now
+    foreach (glob(KZ_RAM . '/{{last,preview,raw,flash}_,film/}*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);         // the hidden areas may be others now
     out(array('ok' => true, 'config' => masked(kz_config())));
 
 case 'auto_clear':
@@ -587,14 +587,14 @@ case 'restore_undo':
     if (!isset($old['cameras'], $old['vehicles'])) fail('Frühere Einstellungen nicht gefunden');
     if (!kz_save_config($old)) fail('Einstellungen nicht speicherbar');
     @unlink(KZ_BEFORE);
-    foreach (glob(KZ_RAM . '/{last,preview,raw,flash}_*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);
+    foreach (glob(KZ_RAM . '/{{last,preview,raw,flash}_,film/}*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);
     out(array('ok' => true, 'config' => masked($old)));
 
 case 'journal_csv':
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename="Kommen_und_Gehen.csv"');
     header('Cache-Control: no-store');
-    echo "\xEF\xBB\xBFDatum;Uhrzeit;Kamera;Fahrzeug;Ereignis;Dauer davor (min);Aufschrift;Kategorie\r\n";
+    echo "\xEF\xBB\xBFDatum;Uhrzeit;Kamera;Fahrzeug;Ereignis;Dauer davor (min);Aufschrift;Kategorie;Kennzeichen gelesen;Bestätigt durch\r\n";
     foreach (kz_json(LBPDATADIR . '/journal.json', array()) as $e) {
         $cell = function ($t) {
             $t = str_replace('"', '""', (string)$t);
@@ -602,7 +602,9 @@ case 'journal_csv':
         };
         $what = array('arrived' => 'eingetroffen', 'left' => 'weggefahren', 'stopped' => 'Zusteller ist da', 'delivered' => 'Zustellung erfolgt', 'passed' => 'vorbeigefahren, nichts dabei', 'here' => 'ist da', 'gone' => 'war da', 'by' => 'vorbeigefahren', 'lettering' => 'Aufschrift gelesen', 'flash' => 'Lichthupe erkannt');
         echo date('d.m.Y;H:i:s', (int)$e['ts']) . ';' . $e['camera'] . ';' . $cell($e['vehicle']) . ';' . (isset($what[$e['event']]) ? $what[$e['event']] : '') . ';'
-            . (isset($e['seconds']) ? (int)round($e['seconds'] / 60) : '') . ';' . $cell(isset($e['text']) ? $e['text'] : (isset($e['proofs']) ? implode(', ', array_map(function ($p) { return $p['name'] . ($p['ok'] ? ': ja' : ': nein'); }, $e['proofs'])) : '')) . ';' . $cell(isset($e['category']) ? $e['category'] : ($e['id'] ? 'eigenes Fahrzeug' : '')) . "\r\n";
+            . (isset($e['seconds']) ? (int)round($e['seconds'] / 60) : '') . ';' . $cell(isset($e['text']) ? $e['text'] : (isset($e['proofs']) ? implode(', ', array_map(function ($p) { return $p['name'] . ($p['ok'] ? ': ja' : ': nein'); }, $e['proofs'])) : '')) . ';' . $cell(isset($e['category']) ? $e['category'] : ($e['id'] ? 'eigenes Fahrzeug' : '')) . ';'
+            . (!in_array($e['event'], array('arrived', 'left'), true) || !isset($e['how']) ? '' : (!empty($e['plate']) || $e['how'] === 'plate' ? 'ja' : 'nein')) . ';'
+            . $cell(implode(', ', array_filter(array(isset($e['by']) && (!isset($e['how']) || $e['how'] !== 'person') ? 'Sender ' . $e['by'] : '', !empty($e['person']) || isset($e['how']) && $e['how'] === 'person' ? 'Wo ist?' : '')))) . "\r\n";
     }
     exit;
 

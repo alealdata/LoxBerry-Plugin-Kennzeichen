@@ -4,6 +4,7 @@
 
 One JSON request on stdin (camera, seconds, out), JSON lines on stdout:
   {"type": "ready", "size": [w, h]}   {"type": "flash", "n": 2, "ts": ..., "pos": [x, y], "grey": false}   {"type": "end", "fps": 14.2}
+  {"type": "film"}: pictures of something that drives are waiting on the RAM disk, only if the request names a folder in "film"
 It decides nothing: a flash can be imitated by everybody.
 
 Told apart from
@@ -162,6 +163,7 @@ def main():
     req = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import cv2
+    import film
     import worker
     if hasattr(os, "nice"):
         os.nice(5)                                             # before the recognition: a missed picture cannot be read again
@@ -174,6 +176,7 @@ def main():
     look, n, begin, error, img, hits = Flash(), 0, time.time(), "", None, 0
     state = {"until": begin + float(req["seconds"])}
     threading.Thread(target=longer, args=(state,), daemon=True).start()
+    lights, drive, told, new = req.get("flash", True), None, 0, False      # looks for the headlight flash, collects pictures of the drive
     keep = []                                                  # (time, picture): the one with the light on is shown in the journal
     try:
         while time.time() < state["until"]:
@@ -194,6 +197,14 @@ def main():
                 look = Flash(bright if bright.any() else None)
                 if worker.turned(req["camera"], src.src.view):
                     req["out"] = ""                             # no picture: the public area would be on it
+                elif req.get("film"):
+                    drive = film.Collector(req["film"], req["camera"]["id"])
+            new = bool(drive and drive.feed(t, img)) or new
+            if new and time.time() - told > 1:
+                told, new = time.time(), False
+                say(type="film")
+            if not lights:
+                continue
             if not keep or t - keep[-1][0] >= 0.1:             # ten small pictures a second: all of them would take a gigabyte
                 keep.append((t, worker.shrink(img)))
             while keep[0][0] < t - WINDOW_S:
@@ -209,7 +220,9 @@ def main():
                 except (OSError, worker.CameraError):
                     pass
                 say(type="flash", ts=t - hit["ago"], **hit)
-        if not hits and img is not None and req.get("out"):    # what the camera saw instead
+        if new:
+            say(type="film")
+        if lights and not hits and img is not None and req.get("out"):    # what the camera saw instead
             try:
                 worker.write_jpeg(img, req["out"], 88)
             except (OSError, worker.CameraError):

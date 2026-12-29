@@ -36,6 +36,7 @@ import mailer
 import onvif
 import plates
 import focus
+import film
 import adapters
 import presence
 import proofs
@@ -44,7 +45,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.23"
+VERSION = "0.9.24"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -67,13 +68,15 @@ WASTE_FILE = os.path.join(DATADIR, "waste.json")              # which messages h
 UNKNOWN_MAX, UNKNOWN_S = 50, 7 * 86400
 VIEWS_FILE = os.path.join(DATADIR, "views.json")              # what the camera shows in other light, learned from the parked cars
 TUNE_FILE = os.path.join(DATADIR, "tune.json")                # picture settings of the camera: old values, proposal
-FOCUS_FILE = os.path.join(DATADIR, "focus.json")              # usual sharpness of each camera by day and by night
+FOCUS_FILE = os.path.join(DATADIR, "focus.json")              # usual sharpness of each camera for each kind of light
 TUNE_WAIT_S = 5
 OWN_RE = r"^(?:dark|light|day) (?:[a-z]+=[0-9]{1,3},?){0,3}$"       # values of the user for one light
 TESTS = {"Kameratest": "", "Kameratest dark": "dark", "Kameratest light": "light", "Kameratest day": "day"}
 SOFT_CONF = 0.5                                                # readings of an own plate below that are worthless
 COMING_S = 180                                                 # so long the headlight flash is looked for after a proof has come near
 SHOT_S = 150                                                   # so long a picture for an entry without the camera may still turn up
+FILM_DIR = os.path.join(RAMDIR, "film") if RAMDIR.startswith("/dev/shm/") else ""      # pictures of a drive, only in the memory, never on the disk
+DRIVE_S, NOTE_S = 150, 300                                    # a plate read in these pictures belongs to an entry so near; so long an entry is completed
 LATE_S = 600                                                   # a drive entered later than that gives no impulse and no announcement
 HOW_S = 300                                                    # a departure belongs to the drive that was seen so long before
 CALM_S, CALM_MAX_S = 6, 600                                       # an alarm waits so long whether anything moves at all; at the latest then a real look
@@ -114,7 +117,7 @@ DEFAULTS = {
     "mqtt": {"enabled": True, "prefix": "kennzeichen"},
     "udp": {"enabled": False, "ms": "1", "port": 7072},
     "trigger_key": "",
-    "recognition": {"seconds": 12, "interval": 1.0, "threads": 3, "min_hits": 2, "min_conf": 0.85, "tolerant": True, "whole": True},
+    "recognition": {"seconds": 12, "interval": 1.0, "threads": 3, "min_hits": 2, "min_conf": 0.85, "tolerant": True, "whole": True, "film": True},
     "hold_seconds": 10,
     "repeat_minutes": 2,
     "keep_unknown": False,
@@ -402,11 +405,11 @@ def learn_view(cam, view):
 class Watcher:
     """bin/flash.py for one camera: looks for a headlight flash while a vehicle arrives"""
 
-    def __init__(self, cam, seconds, out, on_event):
+    def __init__(self, cam, seconds, out, on_event, flash=True, folder=""):
         self.on_event, self.end = on_event, time.time() + seconds + 25      # opening the video, also a second time
         env = dict(os.environ, HOME=MODEL_HOME, USERPROFILE=MODEL_HOME, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", ORT_DISABLE_TELEMETRY="1")
         self.p = subprocess.Popen([VENV_PY, os.path.join(BINDIR, "flash.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=DATADIR)
-        self.p.stdin.write((json.dumps({"camera": cam, "seconds": seconds, "out": out}) + "\n").encode("utf-8"))      # never as argument: it holds the password
+        self.p.stdin.write((json.dumps({"camera": cam, "seconds": seconds, "out": out, "flash": flash, "film": folder}) + "\n").encode("utf-8"))      # never as argument: it holds the password
         self.p.stdin.flush()
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -592,7 +595,7 @@ class Camera:
         self.presence, self.recheck = {}, []
         self.sent, self.full = {}, 0
         self.watcher, self.flash = None, {}                    # headlight flash: process and what the page shows
-        self.opened = {}
+        self.opened, self.film_due = {}, []                    # when a gate was opened; plates read afterwards that may still have to be entered
         self.idle, self.late, self.done = 0, 0, 0              # alarms of the camera without any result in a row, one put off, end of the last scan
         self.begun, self.quiet, self.saved = 0, 0, 0           # start of the last complete scan, last alarm without any movement, how many of them
         self.light, self.how = "", {}                          # day, light (floodlights) or dark; how own cars were recognised {id: (kind, ts)}
@@ -602,6 +605,7 @@ class Camera:
         self.look, self.focus, self.blur = {}, {}, 0           # movement in the picture, sharpness for the page, blurred readings in a row
         self.gate, self.gates = 0, []                          # last movement of the garage door, and the ones before
         self.scanning, self.stay, self.after, self.again = False, False, False, ""   # recognition runs, it waits for a car behind the door, only the lettering is still being read, what came meanwhile
+        self.reads, self.things, self.read = [], [], {}        # from the pictures of the drive: readings of own plates, what moved where, confirmed {id: [times]}
         self.near, self.lit = {}, []                           # plates just confirmed {id: ts}, flashes not used yet
 
 
@@ -623,6 +627,7 @@ class Daemon:
         self.cams, self.jobs = {}, queue.Queue()
         self.pending, self.lock = set(), threading.RLock()
         self.worker, self.events = Worker(), read_json(EVENTS_FILE, []) or []
+        self.notes, self.films, self.film_ts = [], set(), 0    # entries that may still be confirmed, cameras with a waiting job
         self.flash_from, self.begun = {}, time.time()          # proofs that have already started looking for the headlight flash
         self.shots, self.waste, self.waste_ts, self.tidy_ts = [], {}, 0, 0
         self.wrong, self.wrong_mtime = read_json(WRONG_FILE, {}) or {}, self._mtime(WRONG_FILE)
@@ -798,8 +803,8 @@ class Daemon:
 
     # ---- sharpness of the picture
     def usual(self, cid, m):
-        """readings of this camera by day or night; a camera that looks somewhere else starts anew"""
-        d = self.sharp.setdefault(cid, {}).setdefault("night" if m.get("night") else "day", {"vals": [], "view": None})
+        """readings of this camera in the same light: without the floodlight the same picture has fewer details. A camera that looks somewhere else starts anew"""
+        d = self.sharp.setdefault(cid, {}).setdefault(m.get("light") or ("night" if m.get("night") else "day"), {"vals": [], "view": None})
         if m.get("view"):
             if d["view"] and not presence.same_view(d["view"], m["view"]):
                 d["vals"] = []
@@ -1225,6 +1230,9 @@ class Daemon:
                                  "tag": True if True in near else False if False in near else None})
             others = [e["ts"] for e in (read_json(JOURNAL_FILE, []) or [])[:200] if e.get("id") and e["id"] not in own and e.get("event") in ("arrived", "left") and e.get("k") not in self.wrong]
             vid, t = adapters.missed(event, at, cars, c.gates, others)
+            way = self.heading(c, cam, t)[0] if vid else ""
+            if way == ("away" if event == "arrived" else "near"):      # the pictures show the opposite
+                vid, t = 0, "die Bilder zeigen die andere Richtung"
             if vid:
                 self.tag_book(c, next(v for v in self.cfg["vehicles"] if v["id"] == vid), {"name": "Wo ist?"}, event, t, "person")
             else:
@@ -1330,6 +1338,12 @@ class Daemon:
                 if self.shots and self.cams:                   # a headlight flash after the end of the recognition
                     self.take_shots(next(iter(self.cams.values())))
                 continue
+            if source == "Nachlesen":
+                try:
+                    self.do_film(cid)
+                except Exception as e:  # noqa: BLE001
+                    log("ERROR", "%s: Nachlesen: interner Fehler: %s" % (cid, type(e).__name__))
+                continue
             if source == "Scharfstellen":                      # one after the other: a recognition must not see a blurred picture
                 try:
                     self.do_focus(cid)
@@ -1386,10 +1400,17 @@ class Daemon:
         by_hand, seconds = door or source in ("HTTP", "MQTT"), max(r["seconds"], STAY_S if t0 - c.gate < GATE_S else DOOR_S) if door else r["seconds"]
         if by_hand and any(v.get("enabled", True) and v["access"]["flash"] for v in self.cfg["vehicles"]):
             self.watch_flash(c, cam, seconds + FLASH_S)
+        elif by_hand and self.film_on(cam):
+            self.watch_flash(c, cam, seconds, auto=True)
         elif source not in ("Nachkontrolle", "Start") and self.may_come(c):       # the camera has seen a movement, and a car is on its way
             self.watch_flash(c, cam, seconds + FLASH_S, auto=True)
+        elif source not in ("Nachkontrolle", "Start") and self.film_on(cam):      # whoever drives there: its pictures are read afterwards
+            self.watch_flash(c, cam, seconds + 15, auto=True)
 
         def on_frame(f):
+            if f.get("film"):                                  # a picture from before, read in between
+                self.on_film(c, f)
+                return bool(c.again)
             times.append(f["ms"])
             still = self.parked(c, f)                          # before the vote: a misread plate of a parked car is no foreign vehicle
             vote.add(f["plates"])
@@ -1439,6 +1460,7 @@ class Daemon:
             res = self.worker.call({"cmd": "scan", "camera": with_views(cam), "seconds": seconds, "interval": r["interval"],
                                     "threads": r["threads"], "out": picture_file(cid), "vehicles": self.cfg["vehicles"],
                                     "tolerant": r["tolerant"], "whole": r["whole"], "show_unknown": self.cfg["keep_unknown"],
+                                    "film": FILM_DIR if self.film_on(cam) else "", "min_conf": r["min_conf"],
                                     "expect": expected,
                                     # after a trigger the car may still be on its way, otherwise do not wait
                                     # behind the garage door a driver may still be getting in: no early end, unless an own car has driven
@@ -1652,6 +1674,126 @@ class Daemon:
                 time.sleep(0.5)
 
     # ---- headlight flash: the trigger for a gate, if plate or proofs of the vehicle allow it. The test sends nothing
+    # ---- pictures of the drive, read afterwards
+    def film_on(self, cam):
+        return bool(FILM_DIR and self.cfg["recognition"].get("film") and video_url(cam) and not cam.get("hide_ask"))
+
+    def film_ready(self, c):
+        """pictures are waiting. A running recognition reads them itself when it has time"""
+        if c.id not in self.films:
+            self.films.add(c.id)
+            self.jobs.put((c.id, "Nachlesen"))
+
+    def do_film(self, cid):
+        self.films.discard(cid)
+        c, cam = self.cams.get(cid), next((x for x in self.cfg["cameras"] if x["id"] == cid), None)
+        if not c or not cam or not self.film_on(cam) or not film.waiting(FILM_DIR, cid):
+            return
+        r = self.cfg["recognition"]
+
+        def on_frame(f):
+            self.on_film(c, f)
+            return not self.jobs.empty()                       # whatever happens now is more important
+        try:
+            self.worker.call({"cmd": "film", "camera": with_views(cam), "film": FILM_DIR, "seconds": 30, "vehicles": self.cfg["vehicles"], "tolerant": r["tolerant"], "threads": r["threads"],
+                              "min_conf": r["min_conf"], "expect": [{"id": i, "pos": p["pos"]} for i, p in c.presence.items() if p.get("present") and p.get("pos") and not p.get("hidden")]}, 90, on_frame)
+        except WorkerError as e:
+            log("WARNING", "%s: Bilder der Fahrt nicht lesbar: %s" % (cid, e))
+            film.tidy(FILM_DIR, time.time())
+            return
+        if film.waiting(FILM_DIR, cid):
+            self.film_ready(c)
+
+    def on_film(self, c, f):
+        """one picture of the drive has been read"""
+        r, (w, h), ts, now = self.cfg["recognition"], f["size"], f["ts"], time.time()
+        c.things = [x for x in c.things if now - x[0] < film.KEEP_S] + [(ts, tuple(f["thing"]))]
+        c.reads = [x for x in c.reads if now - x[0] < film.KEEP_S]
+        for p in f["plates"]:
+            v = plates.find_vehicle(p["text"], self.cfg["vehicles"], r["tolerant"])
+            if not v or p["conf"] < r["min_conf"] or p.get("weakest", 1) < 0.5:
+                continue
+            x1, y1, x2, y2 = p["box"]
+            pos, width, s = ((x1 + x2) / 2.0 / w, (y1 + y2) / 2.0 / h), (x2 - x1) / float(w), c.presence.get(v["id"]) or {}
+            if s.get("present") and s.get("pos") and not s.get("hidden") and not presence.moved(s["pos"], pos, width):
+                continue                                       # only parked there while something else drives
+            c.reads.append((ts, v["id"], p["conf"]))
+            mine = [x for x in c.reads if x[1] == v["id"] and abs(x[0] - ts) <= 60]
+            if len(mine) >= r["min_hits"] and not any(abs(t - ts) <= DRIVE_S for t in c.read.get(v["id"]) or []):
+                self.film_read(c, v, max(x[0] for x in mine), max(x[2] for x in mine), len(mine))
+
+    def film_read(self, c, v, ts, conf, n):
+        """the plate of this car was on the pictures of the drive"""
+        now = time.time()
+        c.read[v["id"]] = [t for t in c.read.get(v["id"]) or [] if now - t < 3600] + [ts]
+        log("INFO", "%s: %s: Kennzeichen in den Bildern der Fahrt gelesen (%d Bilder, %d %%)" % (c.id, v["name"], n, round(100 * conf)))
+        if now - ts < 90 and now - c.last_seen.get(v["id"], 0) > self.cfg["repeat_minutes"] * 60:
+            c.last_seen[v["id"]] = now
+            self.report(c, v["id"], {"hits": n, "conf": conf})
+        if v["access"]["flash"] and now - ts <= FLASH_S and not any(g > ts for g in c.gates):
+            with self.lock:                                    # it counts from when the plate was seen, not from now
+                c.near[v["id"]] = max(ts, c.near.get(v["id"], 0))
+            self.match_flash(c)
+        c.film_due = c.film_due + [(now + 100, v["id"], ts)]
+
+    def heading(self, c, cam, at, before=60, after=60):
+        """-> ("near" | "away" | "", name of the area) of what drove around this time"""
+        own = [x for x in c.things if not public(cam, (x[1][0] + x[1][2] / 2.0, x[1][1] + x[1][3] / 2.0))]       # not who passes on the road
+        way, z = film.direction(film.drive(own, at, before, after), garages(cam) + [a for a in cam.get("areas") or [] if a["kind"] == "open"])
+        return way, (z.get("name") or "Garage") if z else ""
+
+    def film_check(self):
+        """the plate was read afterwards, and neither the recognition nor the fob has noticed that the car has come or gone"""
+        now = time.time()
+        for c in list(self.cams.values()):
+            cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), {})
+            for due in [d for d in c.film_due if now >= d[0]]:
+                c.film_due.remove(due)
+                vid, ts = due[1:]
+                v, p = next((x for x in self.cfg["vehicles"] if x["id"] == vid), None), c.presence.get(vid) or {}
+                if not v or not garages(cam) or not has_contact(cam) or p.get("since", 0) >= ts - DRIVE_S:
+                    continue
+                way = self.heading(c, cam, ts)[0]
+                if p.get("present") == 0 and way != "away" and any(ts - 30 <= g <= ts + 120 for g in c.gates):
+                    self.tag_book(c, v, {"name": ""}, "arrived", ts, "plate")
+                elif p.get("present") == 1 and p.get("hidden") and way == "away" and any(ts - 180 <= g <= ts + 30 for g in c.gates):
+                    self.tag_book(c, v, {"name": ""}, "left", ts, "plate")
+        self.annotate()
+
+    def annotate(self):
+        """The plate decides, everything else confirms it: completes the newest entries with what else says so"""
+        now, new = time.time(), {}
+        self.notes = [n for n in self.notes if now < n["until"]]
+        for n in self.notes:
+            c, cam, v = self.cams.get(n["camera"]), next((x for x in self.cfg["cameras"] if x["id"] == n["camera"]), {}), next((x for x in self.cfg["vehicles"] if x["id"] == n["id"]), None)
+            if not c or not v:
+                continue
+            got, came = {}, n["event"] == "arrived"
+            if n["how"] == "plate" or any(abs(t - n["ts"]) <= DRIVE_S for t in c.read.get(v["id"]) or []):
+                got["plate"] = True
+            for p in v["access"]["proofs"]:
+                if p.get("car") and (self.proofs.near(p, now)[0] is True and now - self.proofs.since(p) < 1800 if came else self.proofs.near(p, now)[0] is False):
+                    got["by"] = p["name"]
+            who = [self.persons.who.get(k) or {} for k in adapters.drivers(self.cfg["woist"]).get(v["id"], [])] if self.cfg["woist"]["enabled"] and self.persons.online else []
+            if any(p.get("home") == 1 and now - p.get("came", 0) < 1800 if came else p.get("home") == 0 and now - p.get("went", 0) < 5400 for p in who):
+                got["person"] = True                           # not who it was
+            way, area = self.heading(c, cam, n["ts"])
+            if way:
+                got.update(way=way, area=area)
+            if {k: x for k, x in got.items() if n["got"].get(k) != x}:
+                n["got"].update(got)
+                new[n["k"]] = dict(n["got"])
+        if not new:
+            return
+        with self.lock:
+            rows = read_json(JOURNAL_FILE, []) or []
+            for e in rows[:200]:
+                e.update(new.get(e.get("k"), {}))
+            try:
+                write_json(JOURNAL_FILE, rows, 0o600)
+            except OSError as e:
+                log("ERROR", "Protokoll nicht speicherbar: %s" % e)
+
     def may_come(self, c):
         """does a car with the headlight flash come home? Its fob has just appeared, or it is away"""
         way = self.on_way()
@@ -1659,10 +1801,10 @@ class Daemon:
                                                                        or any(self.proofs.fresh(p) for p in v["access"]["proofs"])) for v in self.cfg["vehicles"])
 
     def flash_check(self):
-        """the fob in the car comes near: look for the headlight flash at once, whether or not the camera has noticed the car"""
-        now = time.time()
+        """the fob in the car comes near: look at the video at once, whether or not the camera has noticed the car"""
+        now, every = time.time(), any(self.film_on(cam) for cam in self.cfg["cameras"])
         for v in self.cfg["vehicles"]:
-            for p in v["access"]["proofs"] if v.get("enabled", True) and v["access"]["flash"] else []:
+            for p in v["access"]["proofs"] if v.get("enabled", True) and (v["access"]["flash"] or every) else []:
                 fresh = self.proofs.fresh(p, now)              # first: this is what notices the coming and going
                 k, at = (v["id"],) + self.proofs.key(p), self.proofs.since(p)
                 if at <= self.flash_from.get(k, self.begun) or not fresh:
@@ -1673,7 +1815,7 @@ class Daemon:
                 for cam in self.cfg["cameras"]:
                     c = self.cams.get(cam["id"])
                     if c and video_url(cam):
-                        log("INFO", "%s: %s: „%s“ ist gekommen, die Lichthupe wird beobachtet" % (c.id, v["name"], p["name"]))
+                        log("INFO", "%s: %s: „%s“ ist gekommen, der Videostrom wird beobachtet" % (c.id, v["name"], p["name"]))
                         self.watch_flash(c, cam, COMING_S, auto=True)
         for c in list(self.cams.values()):
             if c.lit:                                          # a flash was there before the fob was heard
@@ -1690,7 +1832,8 @@ class Daemon:
         if auto and (not video_url(cam) or not self.worker.installed() or c.flash.get("error") and time.time() - c.flash.get("ts", 0) < 600):
             return                                             # a wrong password over and over again would lock the user
         url = video_url(cam)
-        c.flash = {"running": bool(url), "test": test, "ts": int(time.time()), "hits": [], "fps": 0, "error": "" if url else "Adresse des Videostroms fehlt"}
+        lights = test or any(v.get("enabled", True) and v["access"]["flash"] for v in self.cfg["vehicles"])
+        c.flash = {"lights": lights, "running": bool(url), "test": test, "ts": int(time.time()), "hits": [], "fps": 0, "error": "" if url else "Adresse des Videostroms fehlt"}
         if mail:
             c.flash["mail"] = "wait"
         if not url or not self.worker.installed():
@@ -1704,7 +1847,7 @@ class Daemon:
             pass
         me = c.flash                                           # a late answer of an earlier process must not change this one
         try:
-            c.watcher = Watcher(dict(with_views(cam), url=url), seconds, os.path.join(RAMDIR, "flash_%s.jpg" % c.id), lambda m: self.flash_event(c, me, m))
+            c.watcher = Watcher(dict(with_views(cam), url=url), seconds, os.path.join(RAMDIR, "flash_%s.jpg" % c.id), lambda m: self.flash_event(c, me, m), lights, FILM_DIR if self.film_on(cam) else "")
         except OSError as e:
             c.flash.update(running=False, error=str(e))
             self.start_mail(c, me)
@@ -1716,6 +1859,9 @@ class Daemon:
             self.watch_flash(c, cam, FLASH_TEST_S, True, mail)
 
     def flash_event(self, c, me, m):
+        if m["type"] == "film":
+            self.film_ready(c)
+            return
         if me is not c.flash:
             return
         if m["type"] == "ready":
@@ -1723,8 +1869,8 @@ class Daemon:
         elif m["type"] == "end":
             me.update(running=False, fps=m.get("fps") or 0, error=m.get("error") or "")
             if me["error"]:
-                log("WARNING", "%s: Lichthupe: %s" % (c.id, me["error"]))
-            elif not me["hits"]:
+                log("WARNING", "%s: Lichthupe und Bilder der Fahrt: %s" % (c.id, me["error"]))
+            elif not me["hits"] and me.get("lights", True):
                 log("INFO", "%s: keine Lichthupe gesehen (%s Bilder/s)" % (c.id, me["fps"]))
             self.start_mail(c, me)
         elif m["type"] == "flash":
@@ -2119,14 +2265,16 @@ class Daemon:
         if how == "tag" or time.time() - at < LATE_S:           # an impulse that comes much too late would only confuse
             c.vals["%s_%d" % (event, v["id"])] = 1
             c.hold_until = time.time() + self.cfg["hold_seconds"]
-        if how == "tag":
+        if how == "plate":
+            log("INFO", "%s: %s: Fahrt um %s laut Kennzeichen in den Bildern der Fahrt und Garagentor" % (c.id, v["name"], time.strftime("%H:%M", time.localtime(at))))
+        elif how == "tag":
             log("INFO", "%s: %s: Sender „%s“ im Auto %s" % (c.id, v["name"], p["name"], "wieder da" if event == "arrived" else "nicht mehr zu empfangen"))
         else:
             log("INFO", "%s: %s: Fahrt um %s nachgetragen, laut Wo ist? und Garagentor" % (c.id, v["name"], time.strftime("%H:%M", time.localtime(at))))
         known = old.get("since") and old.get("present") == (0 if event == "arrived" else 1)
         # the camera has not read the plate, but it may have seen the car; the fob is noticed later than the car leaves
-        near = [at - 180, at + 90] if how == "person" or event == "left" else [at - 120, time.time() + SHOT_S]
-        self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": event, "ts": int(at), "by": p["name"], "how": how, "light": c.light}, max(0, int(at) - old["since"]) if known else None,
+        near = [at - 180, at + 90] if how in ("person", "plate") or event == "left" else [at - 120, time.time() + SHOT_S]
+        self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": event, "ts": int(at), "how": how, "light": c.light, **({"by": p["name"]} if p["name"] else {})}, max(0, int(at) - old["since"]) if known else None,
                    {"near": near, "camera": c.id, "until": time.time() + SHOT_S, "next": time.time() + 45})
         self.save_presence()
         self.publish(c)
@@ -2155,6 +2303,8 @@ class Daemon:
             self.shots.append((ev["k"], ev["ts"], shot))
         if seconds is not None:
             ev["seconds"] = seconds
+        if ev["event"] in ("arrived", "left") and ev.get("id") and ev.get("how"):
+            self.notes = self.notes[-19:] + [{"k": ev["k"], "id": ev["id"], "event": ev["event"], "ts": ev["ts"], "how": ev["how"], "camera": c.id, "until": time.time() + NOTE_S, "got": {}}]
         log("INFO", "%s: %s %s" % (c.id, ev["vehicle"], EVENT_TEXT[ev["event"]]))
         try:
             with self.lock:                                    # a flash and the recognition may write at the same time
@@ -2470,6 +2620,10 @@ class Daemon:
                 self.tune_check()
                 self.tag_check()
                 self.flash_check()
+                self.film_check()
+                if FILM_DIR and last - self.film_ts >= 60:
+                    self.film_ts = last
+                    film.tidy(FILM_DIR, last - film.KEEP_S)
                 self.person_check()
                 if self.cfg["shelly"]["enabled"] and last - self.shelly_ts >= 600:
                     self.shelly_check()

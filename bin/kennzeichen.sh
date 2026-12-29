@@ -60,6 +60,7 @@ stop() {
         [ -n "$pids" ] && kill -9 $pids 2>/dev/null
     fi
     rm -f "$DATADIR/daemon.pid"
+    rm -rf "${RAMDIR:?}/film"      # pictures of a drive that nobody will read any more
     echo "stopped"
 }
 

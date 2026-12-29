@@ -162,10 +162,12 @@ def look(cam):
                         time.sleep(PAUSE_S)
                         continue
                     if sharp and t0 >= due and not (m and m.hits):
-                        value, night = worker.sharpness(whole(), cam)
+                        full = whole()
+                        value, night = worker.sharpness(full, cam)
+                        light = (worker.clearness(full, cam) or (0, ""))[1]
                         due = time.time() + SHARP_S
                         if value:
-                            say(type="sharp", id=cam["id"], value=value, night=night, view=src.view)
+                            say(type="sharp", id=cam["id"], value=value, night=night, light=light, view=src.view)
                 pause = HOT_S if m and m.hits else IDLE_S if motion else 10
                 time.sleep(max(0.2, pause - (time.time() - t0)))
         except worker.CameraError as e:
