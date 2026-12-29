@@ -177,7 +177,9 @@ function kz_restore_journal($b, $now, $pic, $most) {
         $n = array('ts' => $e['ts'], 'camera' => $e['camera'], 'k' => $e['k'], 'id' => isset($e['id']) && is_int($e['id']) ? $e['id'] : 0, 'vehicle' => $e['vehicle'], 'event' => $e['event']);
         if (isset($e['seconds']) && is_numeric($e['seconds'])) $n['seconds'] = $e['seconds'] + 0;
         if (isset($e['service']) && is_int($e['service'])) $n['service'] = $e['service'];
-        foreach (array('text', 'category', 'by', 'how', 'light') as $k) if (isset($e[$k]) && is_string($e[$k])) $n[$k] = $e[$k];
+        foreach (array('text', 'category', 'by', 'how', 'light', 'way', 'area') as $k) if (isset($e[$k]) && is_string($e[$k])) $n[$k] = $e[$k];
+        foreach (array('plate', 'person') as $k) if (isset($e[$k]) && $e[$k] === true) $n[$k] = true;
+        if (isset($e['conf']) && is_int($e['conf']) && $e['conf'] > 0 && $e['conf'] <= 100) $n['conf'] = $e['conf'];
         if (isset($e['proofs']) && is_array($e['proofs'])) foreach ($e['proofs'] as $p) if (is_array($p) && isset($p['name']) && is_string($p['name'])) $n['proofs'][] = array('name' => $p['name'], 'ok' => !empty($p['ok']));
         if (isset($e['pic']) && is_string($e['pic']) && preg_match('/^\d{1,12}_[0-9a-f]{8}\.jpg$/', $e['pic']) && $pic($e['pic'])) $n['pic'] = $e['pic'];
         $rows[$e['k']] = $n;

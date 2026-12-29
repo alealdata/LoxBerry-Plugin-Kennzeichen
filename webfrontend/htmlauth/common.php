@@ -123,6 +123,27 @@ function kz_words($list) {
 
 /* how well the recognition works: drives of the own vehicles per week (newest first) and per light. how: plate, soft (hardly legible),
    gone (only noticed that the car is missing), tag (sensor in the car), person (adapter Wo ist?); entries of older versions have none */
+// the history: what has driven, the newest first. Own cars from the journal, foreign ones and drives without coming or leaving from the service
+function kz_history($events, $journal, $wrong, $most = 50) {
+    $rows = array();
+    $near = function ($e, $list) { foreach ($list as $x) if ($x['id'] === $e['id'] && abs($x['ts'] - $e['ts']) < 150) return $x; return null; };
+    $own = array_values(array_filter($events, function ($e) { return !empty($e['id']) && isset($e['ts']); }));
+    foreach ($journal as $e) {
+        if (count($rows) >= $most) break;
+        if (empty($e['id']) || !isset($e['ts'], $e['event']) || !in_array($e['event'], array('arrived', 'left'), true) || isset($e['k'], $wrong[$e['k']])) continue;
+        $e = array_intersect_key($e, array_flip(array('ts', 'camera', 'vehicle', 'id', 'event', 'conf', 'how', 'by', 'plate', 'person', 'way', 'area')));
+        if (!isset($e['conf']) && (!isset($e['how']) || $e['how'] === 'plate') && !isset($e['by']) && ($x = $near($e, $own))) $e['conf'] = $x['conf'];
+        $rows[] = $e;
+    }
+    $drives = $rows;
+    foreach ($events as $e) {
+        if (!isset($e['ts'])) continue;
+        if (empty($e['id']) || isset($e['event']) && $e['event'] === 'moved' && !$near($e, $drives)) $rows[] = $e;      // others only stood there
+    }
+    usort($rows, function ($a, $b) { return $b['ts'] - $a['ts']; });
+    return array_slice($rows, 0, $most);
+}
+
 function kz_weeks($journal, $wrong, $now, $most = 5) {
     $empty = array('n' => 0, 'plate' => 0, 'soft' => 0, 'gone' => 0, 'tag' => 0, 'person' => 0, 'old' => 0, 'wrong' => 0);
     $first = strtotime('monday this week', $now);

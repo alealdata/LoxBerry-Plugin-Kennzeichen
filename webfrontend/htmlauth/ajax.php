@@ -50,7 +50,7 @@ case 'get':
               'mail' => !empty($mail['EMAIL']) && isset($mail['ACTIVATE_MAIL']) && in_array(strtolower((string)$mail['ACTIVATE_MAIL']), array('1', 'true', 'on', 'yes', 'enabled'), true),
               'setup_running' => file_exists(LBPLOGDIR . '/setup.running') && time() - filemtime(LBPLOGDIR . '/setup.running') < 1800,
               'restore_ts' => file_exists(KZ_BEFORE) ? filemtime(KZ_BEFORE) : 0,
-              'events' => array_slice(kz_json(LBPDATADIR . '/events.json', array()), 0, 50)));
+              'events' => kz_history(kz_json(LBPDATADIR . '/events.json', array()), kz_json(LBPDATADIR . '/journal.json', array()), kz_json(LBPDATADIR . '/wrong.json', array()))));
 
 case 'save_camera':
     $c = isset($in['camera']) && is_array($in['camera']) ? $in['camera'] : fail('Keine Daten');

@@ -2788,6 +2788,50 @@ class Film(unittest.TestCase):
         self.assertTrue(self.c.focus["bad"])
 
 
+class History(unittest.TestCase):
+    """only what drives gets an entry"""
+    def setUp(self):
+        if os.path.exists(kz.EVENTS_FILE):
+            os.remove(kz.EVENTS_FILE)
+        self.d, self.c = Access.make(self, "plate", [])
+
+    def scan(self, xs, text=CARS[0]["plate"], source="HTTP"):
+        def call(req, timeout, on_frame=None):
+            for n, x in enumerate(xs):
+                on_frame({"type": "frame", "n": n + 1, "ms": 1, "size": [1920, 1080], "full": True, "final": n == len(xs) - 1, "view": list(range(576)),
+                          "plates": [{"text": text, "conf": .97, "weakest": .9, "box": [x, 500, x + 100, 530], "region": ""}]})
+            return {"ok": True, "foreign": 0}
+        with mock.patch.object(self.d.worker, "call", call), mock.patch.object(self.d, "watch_flash", lambda *a, **k: None):
+            self.d.scan("einfahrt", source)
+        return [(e["id"], e.get("event"), e["conf"]) for e in self.d.events]
+
+    def test_own(self):
+        n = self.c.vals["counter"]
+        self.assertEqual(self.scan([900] * 3), [])                                          # stands there when it is seen for the first time
+        self.assertEqual((self.c.vals["counter"], self.c.vals["vehicle_1"]), (n + 1, 1))    # the Miniserver is told as before
+        self.assertEqual(self.scan([900] * 3), [])
+        self.assertEqual(self.scan([900, 1000, 1200, 1200]), [(1, "moved", 97)])
+        self.assertEqual(self.scan([1200, 1300, 1400, 1400]), [(1, "moved", 97)])           # the same drive
+        self.d.events[0]["ts"] -= 1000
+        self.assertEqual(len(self.scan([500] * 3)), 2)                                      # stands somewhere else now
+
+    def test_foreign(self):
+        self.assertEqual(self.scan([900] * 3, "ZZ999ZZ", "Start"), [])
+        self.assertEqual(self.scan([900] * 3, "ZZ999ZZ"), [])
+        n = self.c.vals["counter"]
+        self.assertEqual(self.scan([300, 400, 500], "ZZ999ZZ"), [(0, None, 97)])
+        self.assertEqual(self.scan([500] * 3, "ZZ999ZZ"), [(0, None, 97)])
+        self.assertEqual(self.c.vals["counter"], n + 2)
+
+    def test_order(self):
+        """a drive that is entered later stands where it belongs"""
+        now = time.time()
+        self.d.drove(self.c, 1, .9, now)
+        self.d.drove(self.c, 2, .9, now - 500)
+        self.d.drove(self.c, 2, .9, now + 5)
+        self.assertEqual([e["id"] for e in kz.read_json(kz.EVENTS_FILE)], [2, 1, 2])
+
+
 class Coming(unittest.TestCase):
     """headlight flash without the camera having read the plate, pictures for entries made by the fob, light instead of a turned camera"""
     FOB = {"name": "Enyaq", "topic": "presence/aggregated/discovery/AA", "field": "is_online", "value": "1", "kind": "state"}

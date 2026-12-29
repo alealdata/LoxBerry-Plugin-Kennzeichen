@@ -142,6 +142,23 @@ class Backup(unittest.TestCase):
         self.assertEqual((now["hold_seconds"], now["recognition"]["seconds"], now["keep_unknown"], now["tts"]["enabled"]), (11, 12, False, False))
 
 
+class HistoryRows(Backup):
+    test_all = test_auto = test_updating = None
+
+    def test_rows(self):
+        row = lambda ts, event, i=3, **kw: dict({"ts": ts, "camera": "hof", "id": i, "vehicle": "Auto", "event": event}, **kw)  # noqa: E731
+        self.write("journal.json", [row(9000, "arrived", k="0000000a", how="tag", by="Taster", plate=True, person=True, way="near", area="Garage"), row(5000, "left", k="0000000b"), row(4000, "left", k="0000000c", how="plate"), row(3000, "lettering", 0)])
+        self.write("wrong.json", {"0000000c": {"ts": 1, "note": ""}})
+        self.write("events.json", [row(9050, "moved", conf=90), {"ts": 8000, "camera": "hof", "id": 0, "vehicle": "unbekannt", "conf": 91}, row(7000, "moved", conf=92), {"ts": 6000, "camera": "hof", "id": 3, "vehicle": "Auto", "conf": 93},
+                                   {"ts": 4990, "camera": "hof", "id": 3, "vehicle": "Auto", "conf": 94}])
+        self.assertEqual([(e["ts"], e.get("event"), e.get("conf")) for e in self.post("get")["events"]], [(9000, "arrived", None), (8000, None, 91), (7000, "moved", 92), (5000, "left", 94)])
+        b = self.post("backup", journal=True)["backup"]
+        self.write("journal.json", [])
+        self.assertTrue(self.post("restore", backup=b, journal=True)["ok"])
+        e = self.read("journal.json")[0]
+        self.assertEqual([e.get(k) for k in ("plate", "person", "way", "area")], [True, True, "near", "Garage"])
+
+
 class AdapterSettings(Backup):
     test_all = test_auto = test_updating = None
 

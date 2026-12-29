@@ -100,8 +100,9 @@ function overview() {
         return `<span class="kz-badge ${on ? "ok" : "grey"}">${esc(x.name)}: ${on ? (p.place && !["-", "Grundstück", "da"].includes(p.place) ? "da, " + esc(p.place) : p.hidden ? "in der Garage" : "da") : p.present === 0 ? "weg" : "noch nicht gesehen"}${p.since && p.present !== null ? ` seit ${since(p.since)}` : ""}</span>`; }).join(" ")}</p>
       ${c.courier.enabled ? `<p>Heute: ${v.courier ? `<span class="kz-badge warn">${esc((s.texts || {}).courier_name)} ist gerade da</span> ` : ""}${services(c.courier).filter(x => v["courier_day_" + x[0]]).map(x => { const d = v["courier_day_" + x[0]] === 2; return `<span class="kz-badge ${d ? "ok" : "grey"}">${x[2] === "visit" && x[3] !== x[1] ? esc(x[3]) + " " : ""}${esc(x[1])}: ${x[2] === "visit" ? (d ? "war da" : "vorbeigefahren") : d ? "zugestellt" : "vorbeigefahren, nichts dabei"}</span>`; }).concat(services(c.courier).filter(x => x[2] === "visit" && v["seen_" + x[0]]).map(x => `<span class="kz-badge warn">${esc(x[1])} erkannt</span>`)).join(" ") || (v.courier ? "" : "noch keine")}</p>` : ""}
       <button class="kz-btn" data-scan="${esc(cam.id)}" ${v.busy ? "disabled" : ""}>Jetzt erkennen</button><div data-last="${esc(cam.id)}"></div></div>`;
-  }).join("") + `<div class="kz-card"><h3>Verlauf</h3>${c.keep_unknown ? plateNote() : ""}${D.events.length ? `<table class="kz-table"><tr><th>Zeit</th><th>Kamera</th><th>Fahrzeug</th><th>Sicherheit</th></tr>
-    ${D.events.map(e => `<tr><td>${new Date(e.ts * 1000).toLocaleString("de-AT")}</td><td>${esc(e.camera)}</td><td>${esc(e.vehicle)}${e.plate ? ` <code>${esc(e.plate)}</code>` : ""}</td><td>${e.conf} %</td></tr>`).join("")}</table>` : "<p>Noch nichts erkannt.</p>"}</div>`;
+  }).join("") + `<div class="kz-card"><h3>Verlauf</h3>${c.keep_unknown ? plateNote() : ""}${D.events.length ? `<table class="kz-table"><tr><th>Zeit</th><th>Fahrzeug</th><th>Ereignis</th><th>Erkannt</th><th>Kamera</th></tr>
+    ${D.events.map(e => `<tr><td>${new Date(e.ts * 1000).toLocaleString("de-AT")}</td><td>${esc(e.vehicle)}${!e.id && e.plate ? ` <code>${esc(e.plate)}</code>` : ""}</td><td>${e.id ? `<span class="kz-badge ${(EVENTS[e.event] || MOVED)[1]}">${(EVENTS[e.event] || MOVED)[0]}</span>` : ""}</td><td>${e.id && (e.how || e.by) ? driveText(e) : ""}${e.conf ? ` ${e.conf} %` : !e.how && !e.by ? "–" : ""}</td><td>${esc(e.camera)}</td></tr>`).join("")}</table>
+    <p><small>Neueste zuerst. Autos, die nur dastehen, bekommen keinen Eintrag.</small></p>` : "<p>Noch nichts erkannt.</p>"}</div>`;
   root.querySelectorAll("[data-last]").forEach(b => { const cam = c.cameras.find(x => x.id === b.dataset.last); lastPicture(cam, st[cam.id] || {}, b); });
   bindSame(root);
   root.querySelectorAll("[data-scan]").forEach(b => { b.onclick = async () => { const r = await api("trigger", { id: b.dataset.scan }); if (r.ok) { toast("Erkennung gestartet"); setTimeout(load, 1200); } }; });
@@ -904,6 +905,7 @@ function adopt(x, done) {
 // ------------------------------------------------------------------ journal
 const EVENTS = { arrived: ["eingetroffen", "ok", "war weg"], left: ["weggefahren", "warn", "war da"], stopped: ["Zusteller ist da", "warn", ""], delivered: ["Zustellung erfolgt", "ok", "war da"],
   passed: ["vorbeigefahren, nichts dabei", "grey", ""], here: ["ist da", "warn", ""], gone: ["war da", "ok", "Dauer"], by: ["vorbeigefahren", "grey", ""], lettering: ["Aufschrift gelesen", "grey", ""], flash: ["Lichthupe erkannt", "grey", ""] };
+const MOVED = ["gefahren", "grey", ""];
 const SERVICES = ["Post", "DHL", "DPD", "GLS", "UPS", "Amazon", "FedEx", "Hermes"];
 const isCourier = o => /^zusteller$/i.test(o.category || "Zusteller");
 const services = k => SERVICES.map((n, i) => [i + 1, n, "courier", "Zusteller"]).filter(x => !k.off.includes(x[0])).concat(k.own.map((o, i) => [o.no || 21 + i, o.name, isCourier(o) ? "courier" : "visit", o.category || "Zusteller"]));

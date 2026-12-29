@@ -45,7 +45,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.24"
+VERSION = "0.9.25"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -605,6 +605,7 @@ class Camera:
         self.look, self.focus, self.blur = {}, {}, 0           # movement in the picture, sharpness for the page, blurred readings in a row
         self.gate, self.gates = 0, []                          # last movement of the garage door, and the ones before
         self.scanning, self.stay, self.after, self.again = False, False, False, ""   # recognition runs, it waits for a car behind the door, only the lettering is still being read, what came meanwhile
+        self.sure, self.stand = {}, []                         # how sure an own plate was read {id: (percent, time)}, where foreign cars stand [(x, y, time)]
         self.reads, self.things, self.read = [], [], {}        # from the pictures of the drive: readings of own plates, what moved where, confirmed {id: [times]}
         self.near, self.lit = {}, []                           # plates just confirmed {id: ts}, flashes not used yet
 
@@ -1394,7 +1395,7 @@ class Daemon:
         hints, sure = {}, set()                                # own vehicles that were read too badly to count, and those that count
         soft = {}                                              # own vehicles that were read, but not clearly: headlights dazzle the camera
         c.vals["busy"], c.late = 1, 0
-        before = self.situation(c)
+        before, stay = self.situation(c), {i: dict(p) for i, p in c.presence.items()}
         self.publish(c)
         door = source.startswith("Auslöser ")
         by_hand, seconds = door or source in ("HTTP", "MQTT"), max(r["seconds"], STAY_S if t0 - c.gate < GATE_S else DOOR_S) if door else r["seconds"]
@@ -1450,6 +1451,7 @@ class Daemon:
                 if source == "Nachkontrolle" or t and was.get("present") and not t.moved and not presence.moved(was.get("pos"), t.last, t.width):
                     continue                              # simply stands where it stood: not worth a message
                 reported.add(vid)
+                c.sure[vid] = (int(round(100 * h["conf"])), time.time())
                 self.plate_seen(c, vid)
                 fresh = time.time() - c.last_seen.get(vid, 0) > repeat
                 c.last_seen[vid] = time.time()
@@ -1504,6 +1506,10 @@ class Daemon:
                     if t.moved or not (c.presence.get(i) or {}).get("present"):
                         c.how[i] = ("soft" if i in likely else "plate", time.time())
                 self.update_presence(c, cam, known, view, source, t0, looks, fixes)
+                for i in [i for i in ok if i in tracks and i not in held]:
+                    t, was = tracks[i], stay.get(i) or {}
+                    if t.moved or was.get("present") and was.get("pos") and not was.get("hidden") and presence.same_view(was.get("view"), view) and presence.moved(was["pos"], t.last, t.width):
+                        self.drove(c, i, ok[i]["conf"])
                 sure = set(known)
                 hints = {i: dict(s, view=view, t0=t0) for i, s in soft.items() if i not in known}
                 if door:
@@ -1517,7 +1523,7 @@ class Daemon:
         if not vote.confirmed_known() and unknown and source != "Nachkontrolle":
             text, h = max(unknown.items(), key=lambda kv: (kv[1]["hits"], kv[1]["conf"]))
             road = has_border(cam) and all(public(cam, p) for p in spots.get(text, [])[-1:])
-            self.report(c, 0, h, "" if road else text)            # no plates from the public road
+            self.report(c, 0, h, "" if road else text, not self.standing(c, spots.get(text) or [], source))      # no plates from the public road
             if not road and time.time() - c.said.get("unknown", 0) > 900:
                 c.said["unknown"] = time.time()
                 self.speak("unknown")
@@ -1725,6 +1731,7 @@ class Daemon:
     def film_read(self, c, v, ts, conf, n):
         """the plate of this car was on the pictures of the drive"""
         now = time.time()
+        c.sure[v["id"]] = (int(round(100 * conf)), now)
         c.read[v["id"]] = [t for t in c.read.get(v["id"]) or [] if now - t < 3600] + [ts]
         log("INFO", "%s: %s: Kennzeichen in den Bildern der Fahrt gelesen (%d Bilder, %d %%)" % (c.id, v["name"], n, round(100 * conf)))
         if now - ts < 90 and now - c.last_seen.get(v["id"], 0) > self.cfg["repeat_minutes"] * 60:
@@ -1751,6 +1758,8 @@ class Daemon:
                 c.film_due.remove(due)
                 vid, ts = due[1:]
                 v, p = next((x for x in self.cfg["vehicles"] if x["id"] == vid), None), c.presence.get(vid) or {}
+                if v and p.get("since", 0) < ts - DRIVE_S:
+                    self.drove(c, vid, c.sure.get(vid, (0, 0))[0] / 100.0, ts)
                 if not v or not garages(cam) or not has_contact(cam) or p.get("since", 0) >= ts - DRIVE_S:
                     continue
                 way = self.heading(c, cam, ts)[0]
@@ -2291,7 +2300,8 @@ class Daemon:
         # away before the arrival / stay before the departure
         how, at = c.how.get(v["id"], ("", 0))
         how = how if time.time() - at < HOW_S else "plate" if event == "arrived" else "gone"
-        self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": event, "how": how, "light": c.light}, int(time.time()) - old["since"] if known else None, v["id"])
+        conf, at = c.sure.get(v["id"], (0, 0))
+        self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": event, "how": how, "light": c.light, **({"conf": conf} if how == "plate" and time.time() - at < HOW_S else {})}, int(time.time()) - old["since"] if known else None, v["id"])
 
     def entry(self, c, ev, seconds, shot=""):
         """shot: which picture belongs to it; a dict = the stay that ends here, it has already got one"""
@@ -2462,7 +2472,31 @@ class Daemon:
             for event, name in say:
                 self.speak(event, name)
 
-    def report(self, c, vid, hit, text=""):
+    def standing(self, c, ps, source):
+        """a foreign car that only stands there is no new entry. Only places are remembered, in the memory, no plates"""
+        now = time.time()
+        c.stand = [s for s in c.stand if now - s[2] < 86400][-20:]
+        if not ps:
+            return False
+        near = [s for s in c.stand if not presence.moved(s, ps[-1], 0.03)]
+        c.stand = [s for s in c.stand if s not in near] + [(ps[-1][0], ps[-1][1], now)]
+        return not any(presence.moved(ps[0], p, 0.03) for p in ps) and bool(near or source == "Start")
+
+    def drove(self, c, vid, conf, at=None):
+        """an own car has moved. Arrivals and departures are in the journal, the page shows them from there and leaves this one out"""
+        v, at = next((x for x in self.cfg["vehicles"] if x["id"] == vid), None), at or time.time()
+        if v and not any(e.get("id") == vid and e.get("event") == "moved" and abs(e["ts"] - at) < DRIVE_S for e in self.events):
+            self.history({"ts": int(at), "camera": c.id, "vehicle": v["name"], "id": vid, "event": "moved", "conf": int(round(100 * conf))})
+
+    def history(self, ev):
+        self.events = sorted([ev] + self.events, key=lambda e: -e["ts"])[:100]
+        try:
+            write_json(EVENTS_FILE, self.events, 0o600)
+        except OSError as e:
+            log("ERROR", "Ereignisse nicht speicherbar: %s" % e)
+
+    def report(self, c, vid, hit, text="", new=True):
+        """tells the Miniserver. The history gets only foreign cars from here, and only new ones; see drove() for the own ones"""
         v = next((x for x in self.cfg["vehicles"] if x["id"] == vid), None)
         name = v["name"] if v else "unbekannt"
         for k in c.vals:
@@ -2477,11 +2511,8 @@ class Daemon:
         ev = {"ts": int(time.time()), "camera": c.id, "vehicle": name, "id": vid, "conf": c.vals["confidence"], "hits": hit["hits"]}
         if not v and text and self.cfg["keep_unknown"]:
             ev["plate"] = text                            # foreign plates are personal data: only on request
-        self.events = ([ev] + self.events)[:100]
-        try:
-            write_json(EVENTS_FILE, self.events, 0o600)
-        except OSError as e:
-            log("ERROR", "Ereignisse nicht speicherbar: %s" % e)
+        if not v and new:
+            self.history(ev)
         log("INFO", "%s: %s (%d %%)" % (c.id, name if v else "unbekanntes Fahrzeug", c.vals["confidence"]))
         self.publish(c)
 
