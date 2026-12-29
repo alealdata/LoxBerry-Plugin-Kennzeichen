@@ -111,6 +111,28 @@ function kz_words($list) {
     return array_slice(array_values($out), 0, 10);
 }
 
+/* how well the recognition works: drives of the own vehicles per week (newest first) and per light. how: plate, soft (hardly legible),
+   gone (only noticed that the car is missing), tag (sensor in the car); entries of older versions have none */
+function kz_weeks($journal, $wrong, $now, $most = 5) {
+    $empty = array('n' => 0, 'plate' => 0, 'soft' => 0, 'gone' => 0, 'tag' => 0, 'old' => 0, 'wrong' => 0);
+    $first = strtotime('monday this week', $now);
+    $weeks = array();
+    for ($i = 0; $i < $most; $i++) $weeks[] = array('from' => strtotime("-$i week", $first)) + $empty;
+    $light = array('day' => $empty, 'light' => $empty, 'dark' => $empty);
+    foreach ($journal as $e) {
+        if (empty($e['id']) || !isset($e['ts'], $e['event']) || !in_array($e['event'], array('arrived', 'left'), true) || $e['ts'] > $now) continue;
+        $w = 0;
+        while ($w < $most && $e['ts'] < $weeks[$w]['from']) $w++;
+        if ($w >= $most) continue;
+        $how = isset($e['how']) && in_array($e['how'], array('plate', 'soft', 'gone', 'tag'), true) ? $e['how'] : (isset($e['by']) ? 'tag' : 'old');
+        $keys = array('n', isset($e['k'], $wrong[$e['k']]) ? 'wrong' : $how);
+        foreach ($keys as $k) $weeks[$w][$k]++;
+        if (isset($e['light'], $light[$e['light']])) foreach ($keys as $k) $light[$e['light']][$k]++;
+    }
+    while (count($weeks) > 1 && !$weeks[count($weeks) - 1]['n']) array_pop($weeks);
+    return array('weeks' => $weeks, 'light' => $light);
+}
+
 function kz_areas($list) {
     $out = array();
     foreach (is_array($list) ? $list : array() as $a) {

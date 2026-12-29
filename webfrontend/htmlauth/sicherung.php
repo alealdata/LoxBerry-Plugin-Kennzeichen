@@ -147,6 +147,9 @@ function kz_restore($b, $now) {
         if ($id < 1 || isset($ids[$id]) || kz_text($v, 'name', 40) === '' || strlen($norm) < 4 || strlen($norm) > 10) throw new KzBackupError('Ein Fahrzeug ist ungültig');
         $ids[$id] = true;
         $n = array('id' => $id, 'name' => kz_text($v, 'name', 40), 'plate' => kz_text($v, 'plate', 15), 'enabled' => !empty($v['enabled']), 'words' => kz_words(isset($v['words']) && is_array($v['words']) ? $v['words'] : array()));
+        $skip = array();
+        foreach (isset($v['skip']) && is_array($v['skip']) ? $v['skip'] : array() as $w) $skip = array_merge($skip, kz_words(array($w)));
+        if ($skip) $n['skip'] = array_slice($skip, 0, 30);
         if (isset($v['access']) && is_array($v['access'])) {
             $a = $v['access'];
             $proofs = kz_topics(isset($a['proofs']) ? $a['proofs'] : array(), array('event', 'state'));
@@ -172,7 +175,7 @@ function kz_restore_journal($b, $now, $pic, $most) {
         $n = array('ts' => $e['ts'], 'camera' => $e['camera'], 'k' => $e['k'], 'id' => isset($e['id']) && is_int($e['id']) ? $e['id'] : 0, 'vehicle' => $e['vehicle'], 'event' => $e['event']);
         if (isset($e['seconds']) && is_numeric($e['seconds'])) $n['seconds'] = $e['seconds'] + 0;
         if (isset($e['service']) && is_int($e['service'])) $n['service'] = $e['service'];
-        foreach (array('text', 'category', 'by') as $k) if (isset($e[$k]) && is_string($e[$k])) $n[$k] = $e[$k];
+        foreach (array('text', 'category', 'by', 'how', 'light') as $k) if (isset($e[$k]) && is_string($e[$k])) $n[$k] = $e[$k];
         if (isset($e['proofs']) && is_array($e['proofs'])) foreach ($e['proofs'] as $p) if (is_array($p) && isset($p['name']) && is_string($p['name'])) $n['proofs'][] = array('name' => $p['name'], 'ok' => !empty($p['ok']));
         if (isset($e['pic']) && is_string($e['pic']) && preg_match('/^\d{1,12}_[0-9a-f]{8}\.jpg$/', $e['pic']) && $pic($e['pic'])) $n['pic'] = $e['pic'];
         $rows[$e['k']] = $n;

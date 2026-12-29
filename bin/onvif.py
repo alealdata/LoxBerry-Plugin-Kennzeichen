@@ -23,6 +23,7 @@ import discover
 
 PORTS = (80, 8080, 8000, 8899, 2020, 5000)
 LIMIT, HOLD_S, LIFE_S = 512 * 1024, 20, 120
+QUIET_MAX = 10                                                 # so often in a row a camera may stay silent before the plugin subscribes anew
 RETRY_S, DENIED_S, AGAIN_S = 60, 1800, 30                      # after a refused login long pauses: many cameras lock the user otherwise
 
 SOAP = "http://www.w3.org/2003/05/soap-envelope"
@@ -44,6 +45,10 @@ class OnvifError(Exception):
 
 class Denied(OnvifError):
     pass
+
+
+class Silent(OnvifError):
+    """connected, but no answer in time"""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -147,6 +152,7 @@ class Client:
         if not self.host:
             raise OnvifError("Adresse der Kamera fehlt")
         self.shift, self.service, self.sub, self.refs = 0, "", "", ""
+        self.quiet, self.patient = 0, False                    # silent in a row; it has been seen that alarms still arrive after a silence
         m = urllib.request.HTTPPasswordMgrWithDefaultRealm()
         self.digest, self.way = Digest(m), ""                  # way: "http" or "ws", as soon as the camera has shown what it wants
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(), *([self.digest] if self.user else []))
@@ -202,6 +208,8 @@ class Client:
             raise OnvifError("Kamera meldet Fehler %d" % e.code)
         except ValueError:                                     # urllib: unknown kind of login
             raise Denied("Kamera verlangt eine Anmeldung, die das Plugin nicht unterstützt")
+        except (socket.timeout, TimeoutError):                 # while waiting for the answer; a failed connection is an URLError
+            raise Silent("Kamera antwortet nicht (TimeoutError)")
         except (OSError, EOFError) as e:
             raise OnvifError("Kamera antwortet nicht (%s)" % type(getattr(e, "reason", e)).__name__)
         except Exception as e:                                 # http.client: broken answer
@@ -270,13 +278,29 @@ class Client:
             self.shift = 0
 
     def pull(self, hold=HOLD_S):
-        t = self.call(self.sub, '<PullMessages xmlns="%s"><Timeout>PT%dS</Timeout><MessageLimit>50</MessageLimit></PullMessages>' % (TEV, hold),
-                      TEV + "/PullPointSubscription/PullMessagesRequest", timeout=hold + 10, refs=self.refs)
+        """Some cameras (INSTAR) answer only when there is something to tell, however short the time they are asked to wait. Silence is no
+        lost connection then: the subscription is renewed and asked again, instead of a gap of several seconds twice a minute"""
+        limit = max(hold + 10, self.until - time.time() - 10) if self.patient else hold + 10
+        try:
+            t = self.call(self.sub, '<PullMessages xmlns="%s"><Timeout>PT%dS</Timeout><MessageLimit>50</MessageLimit></PullMessages>' % (TEV, hold),
+                          TEV + "/PullPointSubscription/PullMessagesRequest", timeout=limit, refs=self.refs)
+        except Silent:
+            if self.quiet >= (QUIET_MAX if self.patient else 1):
+                raise
+            self.quiet += 1
+            self.renew()                                       # fails if the camera is gone or does not know the subscription any more
+            return []
+        out = events(t)
+        if out:
+            self.patient, self.quiet = self.patient or self.quiet > 0, 0
         if self.until - time.time() < LIFE_S / 2:
-            self.call(self.sub, '<Renew xmlns="%s"><TerminationTime>PT%dS</TerminationTime></Renew>' % (WSNT, LIFE_S),
-                      WSNT.replace("/b-2", "/bw-2") + "/SubscriptionManager/RenewRequest", refs=self.refs)
-            self.until = time.time() + LIFE_S
-        return events(t)
+            self.renew()
+        return out
+
+    def renew(self):
+        self.call(self.sub, '<Renew xmlns="%s"><TerminationTime>PT%dS</TerminationTime></Renew>' % (WSNT, LIFE_S),
+                  WSNT.replace("/b-2", "/bw-2") + "/SubscriptionManager/RenewRequest", refs=self.refs)
+        self.until = time.time() + LIFE_S
 
     def close(self):
         if self.sub:
@@ -296,25 +320,30 @@ class Listener(threading.Thread):
     def __init__(self, cam, on_alarm, log):
         super().__init__(daemon=True)
         self.cam, self.key, self.on_alarm, self.log = cam, key(cam), on_alarm, log
-        self.halt, self.state = threading.Event(), {"ok": False, "text": "verbindet …", "last": 0, "kind": ""}
+        self.halt, self.state = threading.Event(), {"ok": False, "text": "verbindet …", "last": 0, "kind": "", "again": 0}
 
     def stop(self):
         self.halt.set()
 
     def run(self):
-        said, edges = None, Edges()
+        said, edges, patient = None, Edges(), False            # said: None nothing yet, "" connected, "…" just lost, otherwise the error
         while not self.halt.is_set():
             c, wait = None, RETRY_S
             try:
                 c = Client(self.cam)
+                c.patient = patient
                 c.connect()
                 self.state.update(ok=True, text="verbunden")
-                if said != "":
+                if said not in ("", "…"):
                     self.log("INFO", "%s: ONVIF-Alarm verbunden" % self.cam["id"])
                 said = ""
                 while not self.halt.is_set():
                     t0 = time.time()
-                    for m in c.pull():
+                    got = c.pull()
+                    if c.patient and not patient:
+                        patient = True
+                        self.log("INFO", "%s: ONVIF-Alarm: Kamera antwortet nur bei Ereignissen, die Verbindung bleibt jetzt auch bei Ruhe bestehen" % self.cam["id"])
+                    for m in got:
                         name = edges.alarm(m)
                         if name and not self.halt.is_set():
                             self.state.update(last=int(time.time()), kind=name)
@@ -329,7 +358,8 @@ class Listener(threading.Thread):
                 if said != str(e) and not lost:
                     self.log("WARNING", "%s: ONVIF-Alarm: %s" % (self.cam["id"], e))
                 if lost:                                       # subscriptions end now and then: reconnect at once, report only if that fails
-                    said, wait = None, 3
+                    said, wait = "…", 1
+                    self.state["again"] += 1
                 else:
                     said = str(e)
             except Exception as e:

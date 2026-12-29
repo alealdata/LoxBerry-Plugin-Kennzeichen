@@ -538,7 +538,7 @@ def cut(img, box):
 
 
 # what the last scan leaves for "lettering": the biggest views of a foreign moving vehicle, where it was last, the final picture
-LAST = {"views": [], "place": None, "first": None, "final": None}
+LAST = {"views": [], "place": None, "first": None, "final": None, "own": None}      # own: (vehicle id, views of it while driving, first picture)
 SHOTS = {}                # small pictures of the last scan for the journal: {vehicle id | "scene" | "end": picture}
 ENDS = {}                 # small picture at the end of the last scan of each camera: {id: (picture, time)}; what is different now is new
 ENDS_S = 6 * 3600         # after that the light is another one
@@ -583,9 +583,10 @@ def scan(req, requests):
     own = lambda p: plate_rules.find_vehicle(p["text"], vehicles, tolerant)  # noqa: E731
     places, seen, begin = {}, set(), time.time()
     end, wait = begin + base, float(req.get("wait", base))
-    LAST.update(views=[], place=None, first=None, final=None)
+    LAST.update(views=[], place=None, first=None, final=None, own=None)
     SHOTS.clear()
     moved, confirm, strange, standing = False, [], {}, set()
+    mine = []                                                # the largest views of own cars that drive, for their lettering
     drives, home = [], {e["id"]: e["pos"] for e in req.get("expect") or []}      # when an own car was seen driving
     stay, drove = float(req.get("stay") or 0), False         # the garage door has moved: a driver may still be getting in
 
@@ -699,7 +700,10 @@ def scan(req, requests):
                     x, y, w, h = thing
                     mids = [((b[0] + b[2]) / 2.0 / img.shape[1], (b[1] + b[3]) / 2.0 / img.shape[0]) for b in found.values()]
                     if any(x <= p[0] <= x + w and y <= p[1] <= y + h for p in mids):
-                        LAST["place"] = None                    # an own vehicle drives: nothing to read
+                        LAST["place"] = None                    # an own vehicle drives: no foreign lettering
+                        who = [vid for (vid, _b), p in zip(found.items(), mids) if x <= p[0] <= x + w and y <= p[1] <= y + h]
+                        if len(who) == 1 and w * h > min([v[0] for v in mine] if len(mine) > 1 else [0]):
+                            mine = sorted(mine + [(w * h, cut(img, thing).copy(), thing, who[0])], key=lambda v: -v[0])[:2]
                     else:
                         if w * h > max([v[0] for v in LAST["views"]] or [0]):
                             SHOTS["scene"] = shrink(img)
@@ -718,10 +722,15 @@ def scan(req, requests):
                 pause(0.05)
             else:
                 pause(min(interval, 0.5) - (time.time() - t0))
+        who = {vid for _t, vid in drives if vid in st["sure"]}
         drives = [t for t, vid in drives if vid in st["sure"]]      # hardly read: its lettering may tell more
         if drives:                                             # what drove just before or after was the own car with its plate out of sight
+            out = [v for v in LAST["views"] if any(abs(v[3] - t) <= OWN_S for t in drives)]
             LAST["views"] = [v for v in LAST["views"] if all(abs(v[3] - t) > OWN_S for t in drives)]
             LAST["place"] = LAST["place"] if LAST["views"] else None
+            if len(who) == 1 and not LAST["views"]:            # nobody else was there: this lettering is certainly on that car
+                views = out + [v for v in mine if v[3] in who]
+                LAST["own"] = (list(who)[0], views[:3], LAST["first"]) if views else None
         if not st["stop"]:
             img = LAST["final"] = grab()
             h, w = img.shape[:2]
@@ -755,7 +764,7 @@ def scan(req, requests):
         except (OSError, CameraError):
             pass                                              # the result counts, not the picture
     end = LAST["final"] if LAST["final"] is not None else LAST["first"]
-    return {"clear": clearness(end, cam) if end is not None else None, "frames": st["n"], "foreign": len(LAST["views"]), "turned": st["turned"], "light": st["light"]}
+    return {"clear": clearness(end, cam) if end is not None else None, "frames": st["n"], "foreign": len(LAST["views"]), "own": LAST["own"][0] if LAST["own"] else 0, "turned": st["turned"], "light": st["light"]}
 
 
 def place(img, pos, width):
@@ -820,6 +829,8 @@ def read_lettering(req, _requests):
     if "reader" not in _loaded:
         _loaded["reader"] = lettering.Reader(req["folder"], int(req.get("threads") or 2))
     rd, first, final = _loaded["reader"], LAST["first"], LAST["final"]
+    if req.get("own"):                                         # the own car of the last scan
+        first = LAST["own"][2] if LAST["own"] else None
 
     def read(part, box):
         """texts with their place in the whole picture"""
@@ -831,6 +842,10 @@ def read_lettering(req, _requests):
         if texts and new_only:                                 # what was already written there belongs to the background
             texts = lettering.added(texts, read(cut(first, box), box))
         return {"texts": [{k: t[k] for k in ("text", "conf", "size")} for t in texts]}
+    if req.get("own"):
+        texts = [t for v in LAST["own"][1] for t in one(v[1], v[2])["texts"]] if LAST["own"] else []
+        LAST["own"] = None
+        return {"texts": texts}
     place = LAST["place"]
     out = {"moving": {"texts": [t for v in LAST["views"] for t in one(v[1], v[2])["texts"]]}, "place": place,
            "still": one(cut(final, place), place) if final is not None and place else None,

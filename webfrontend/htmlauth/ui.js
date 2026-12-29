@@ -637,6 +637,22 @@ const viewNote = (cam, s) => undecided(cam) ? hideNote(cam, true) : !s.turned ||
   : `<div class="kz-alert"><b>Die Kamera zeigt etwas anderes als beim Festlegen der öffentlichen Grenze.</b> Deshalb werden keine Bilder gespeichert oder verschickt. Hast du sie geschwenkt, <a href="index.php?tab=cameras&edit=hide&cam=${encodeURIComponent(cam.id)}">zeichne die Grenze neu</a>. Liegt es nur am Licht, etwa bei Nacht: <button class="kz-btn small" data-same="${esc(cam.id)}">Grenze passt noch</button></div>`;
 
 // ------------------------------------------------------------------ vehicles
+// words on many company cars (the same list is in lettering.py): they never count alone
+const COMMON = new Set("aller alles angebot at auf aus bei beratung com das dein deine dem den der die dienst dienste ein eine elektro elektrotechnik energie euch euer fax firma fuer für gas gmbh gut handel haus heizung ihr ihre info installation internet ist kundendienst lieferservice mehr meister meisterbetrieb mit montage netz neu notdienst office online partner planung qualität reparatur sanitär service sie solar strom team technik tel telefon transport transporte und uns unser unsere verkauf vermietung vom von wasser web wir www zum zur".split(" "));
+const generic = t => (String(t).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).every(w => w.length < 3 || COMMON.has(w));
+async function suggestBox(el) {
+  const r = await api("suggestions");
+  if (!r.ok || !r.rows.length) { el.innerHTML = ""; return; }
+  const name = id => (D.config.vehicles.find(v => v.id === id) || {}).name || "?";
+  el.innerHTML = `<div class="kz-alert"><b>Vorschläge für die Aufschrift</b><p>Diese Texte hat das Plugin auf deinen Fahrzeugen gelesen, während das Kennzeichen sicher erkannt war. Übernimm nur, was wirklich auf dem Auto steht.</p>
+    <table class="kz-table">${r.rows.map((x, i) => `<tr><td>${esc(name(x.id))}</td><td><b>${esc(x.text)}</b></td><td>bei ${esc(x.n)} Fahrten</td><td><button class="kz-btn small" data-yes="${i}">Übernehmen</button> <button class="kz-btn small ghost" data-never="${i}">Nicht mehr vorschlagen</button></td></tr>`).join("")}</table></div>`;
+  const act = (b, i, action) => busy(b, async () => {
+    const x = r.rows[i], a = await api(action, { id: x.id, words: [x.text] });
+    if (a.ok) { D.config = a.config; toast(action === "add_words" ? `Bei ${name(x.id)} übernommen` : "Wird nicht mehr vorgeschlagen"); redraw(vehiclesTab, wVehicles); }
+  });
+  el.querySelectorAll("[data-yes]").forEach(b => { b.onclick = () => act(b, b.dataset.yes, "add_words"); });
+  el.querySelectorAll("[data-never]").forEach(b => { b.onclick = () => act(b, b.dataset.never, "skip_words"); });
+}
 function vehiclesTab() {
   const row = v => `<tr data-id="${v.id}"><td>${v.id || "neu"}</td><td><input data-f="name" value="${esc(v.name)}" placeholder="Enyaq" maxlength="40"></td><td><input data-f="plate" value="${esc(v.plate)}" placeholder="RI-123AB" maxlength="15"></td>
     <td><input data-f="words" value="${esc((v.words || []).join(", "))}" placeholder="z. B. Firmenname, Werbespruch" maxlength="700"></td>
@@ -645,9 +661,12 @@ function vehiclesTab() {
     <table class="kz-table kz-form-table"><tr><th>Nr.</th><th>Name</th><th>Kennzeichen</th><th>Aufschrift (freiwillig)</th><th>Aktiv</th><th></th></tr>${D.config.vehicles.map(row).join("")}${row({ id: 0, name: "", plate: "", enabled: true })}</table>
     <p>Bindestrich, Leerzeichen und Wappen spielen keine Rolle. Die Nummer bleibt gleich, solange das Fahrzeug eingetragen ist; Loxone bekommt sie als <code>vehicle_id</code>.</p>
     <p><b>Aufschrift:</b> Texte auf dem Auto, mit Beistrich getrennt. Ab zwei Texten müssen mindestens zwei davon passen. Das Auto steht dann nicht mehr als fremdes Fahrzeug im Protokoll. Ist das Kennzeichen nur unsicher lesbar, hilft die Aufschrift bei Ankunft und Abfahrt. Allein genügt sie dafür nicht, denn Firmenautos sehen oft gleich aus. Für ein Tor zählt sie nie.</p>
+    ${D.config.vehicles.filter(v => (v.words || []).some(generic)).map(v => `<p><small><b>${esc(v.name)}:</b> ${v.words.filter(generic).map(w => `„${esc(w)}“`).join(", ")} ${v.words.filter(generic).length === 1 ? "steht" : "stehen"} auf vielen Firmenautos und ${v.words.filter(generic).length === 1 ? "zählt" : "zählen"} nur zusammen mit einem eindeutigen Text.</small></p>`).join("")}
+    <div id="v-suggest"></div>
     <p><small><b>Datenschutzhinweis:</b> Hier gehören nur eigene Fahrzeuge hinein. Kennzeichen von Familie oder Besuch trage nur mit deren Einverständnis ein, denn ihr Kommen und Gehen wird protokolliert.</small></p></div>
     <div class="kz-card kz-hint"><b>Kein Schlüssel:</b> Ein Kennzeichen lässt sich mit einem Ausdruck fälschen. Tor oder Garage deshalb nie nur damit öffnen, sondern zusammen mit einem zweiten Merkmal, zum Beispiel dem BLE-Anhänger im Auto.</div><div id="v-access"></div><div id="v-unknown"></div>`;
   if ($("v-access")) accessCard($("v-access"));
+  if ($("v-suggest")) suggestBox($("v-suggest"));
   if ($("v-unknown")) unknownBox($("v-unknown"));
   view.querySelectorAll("tr[data-id]").forEach(tr => {
     const id = Number(tr.dataset.id);
@@ -865,7 +884,7 @@ function adopt(x, done) {
   d.innerHTML = `<h3>Zu welchem Fahrzeug gehört die Aufschrift?</h3>
     <p><b>Mein Fahrzeug:</b> Die Texte kommen als zusätzliches Merkmal dazu. Lass nur Texte angehakt, die wirklich auf dem Auto stehen und vollständig gelesen wurden.</p>
     <label>Fahrzeug <select data-car><option value="">Bitte wählen</option>${cars.map(v => `<option value="${v.id}">${esc(v.name)}</option>`).join("")}</select></label>
-    ${parts.map((t, i) => `<p><label class="kz-check"><input type="checkbox" data-word="${i}" ${t.length >= 5 ? "checked" : ""}> ${esc(t)}</label></p>`).join("")}
+    ${parts.map((t, i) => `<p><label class="kz-check"><input type="checkbox" data-word="${i}" ${t.length >= 5 && !generic(t) ? "checked" : ""}> ${esc(t)}${generic(t) ? " <small>steht auf vielen Firmenautos</small>" : ""}</label></p>`).join("")}
     <div class="kz-row"><button class="kz-btn" type="button" data-ok disabled>Übernehmen</button><button class="kz-btn ghost" type="button" data-no>Abbrechen</button></div>
     <p><b>Fremdes Fahrzeug?</b> <button class="kz-btn small ghost" type="button" data-other>Eigener Eintrag mit Kategorie</button> <button class="kz-btn small ghost" type="button" data-courier>Paketdienst</button></p>`;
   const q = s => d.querySelector(s), words = () => [...d.querySelectorAll("[data-word]:checked")].map(b => parts[b.dataset.word]);
@@ -889,6 +908,17 @@ const SERVICES = ["Post", "DHL", "DPD", "GLS", "UPS", "Amazon", "FedEx", "Hermes
 const isCourier = o => /^zusteller$/i.test(o.category || "Zusteller");
 const services = k => SERVICES.map((n, i) => [i + 1, n, "courier", "Zusteller"]).filter(x => !k.off.includes(x[0])).concat(k.own.map((o, i) => [o.no || 21 + i, o.name, isCourier(o) ? "courier" : "visit", o.category || "Zusteller"]));
 function duration(s) { const m = Math.round(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24); return d ? `${d} T ${h % 24} h` : h ? `${h} h ${m % 60} min` : `${m} min`; }
+function statsCard(s) {
+  if (!s || !s.weeks.some(w => w.n)) return "";
+  const day = ts => new Date(ts * 1000).toLocaleDateString("de-AT", { day: "2-digit", month: "2-digit" }), v = n => n || "–", old = s.weeks.some(w => w.old);
+  const cells = x => `<td>${v(x.n)}</td><td>${v(x.plate)}</td><td>${v(x.soft)}</td><td>${v(x.gone)}</td><td>${v(x.tag)}</td>${old ? `<td>${v(x.old)}</td>` : ""}<td>${x.wrong ? `<b>${x.wrong}</b>` : "–"}</td>`;
+  const head = `<th>Fahrten</th><th>Kennzeichen sicher</th><th>unsicher</th><th>nur am Fehlen</th><th>Sender im Auto</th>${old ? "<th>ohne Angabe</th>" : ""}<th>falsch</th>`;
+  const lights = [["day", "Tageslicht"], ["light", "Scheinwerfer"], ["dark", "Dunkelheit"]].filter(l => s.light[l[0]].n);
+  return `<div class="kz-card"><h3>Wie gut klappt die Erkennung?</h3><p>Ankünfte und Abfahrten deiner Fahrzeuge, nach Wochen.</p>
+    <table class="kz-table"><tr><th>Woche ab</th>${head}</tr>${s.weeks.map((w, i) => `<tr><td>${day(w.from)}${i ? "" : " <small>(läuft)</small>"}</td>${cells(w)}</tr>`).join("")}</table>
+    ${lights.length ? `<h4>Nach Licht, alle Wochen zusammen</h4><table class="kz-table"><tr><th>Licht</th>${head}</tr>${lights.map(l => `<tr><td>${l[1]}</td>${cells(s.light[l[0]])}</tr>`).join("")}</table>` : ""}
+    <p><small><b>Unsicher:</b> Kennzeichen kaum lesbar, mehrere Merkmale zusammen haben gereicht. <b>Nur am Fehlen:</b> Die Abfahrt wurde nicht gesehen, das Auto war danach weg. <b>Falsch:</b> von dir mit „Falsch erkannt“ markiert.${old ? " <b>Ohne Angabe:</b> Einträge aus der Zeit vor Version 0.9.20." : ""} Eine Fahrt, die das Plugin gar nicht bemerkt hat, fehlt hier.</small></p></div>`;
+}
 async function journalTab(name) {
   const r = await api("journal");
   if (!r.ok) return;
@@ -901,6 +931,7 @@ async function journalTab(name) {
     ${list.length ? `<table class="kz-table kz-journal"><tr><th>Bild</th><th>Zeit</th><th>Fahrzeug</th><th>Ereignis</th><th>Dauer</th><th>Aufschrift, Nachweise</th><th>Kamera</th><th></th></tr>${list.map(e => `<tr class="${wrong[e.k] ? "kz-wrong" : ""}"><td>${e.pic ? `<button type="button" class="kz-thumb" data-pic="${esc(e.pic)}" title="Bild vergrößern"><img loading="lazy" src="ajax.php?action=event_image&name=${encodeURIComponent(e.pic)}" alt="Bild zum Ereignis"></button>` : ""}</td><td>${new Date(e.ts * 1000).toLocaleString("de-AT")}</td><td>${esc(e.vehicle)}${e.category && e.category !== e.vehicle ? ` <small>${esc(e.category)}</small>` : ""}</td>
       <td><span class="kz-badge ${(EVENTS[e.event] || EVENTS.lettering)[1]}">${(EVENTS[e.event] || EVENTS.lettering)[0]}</span>${e.where ? ` <small>${e.where === "own" ? "auf deinem Grundstück" : "auf der Straße"}</small>` : ""}</td><td>${e.seconds ? `${(EVENTS[e.event] || EVENTS.lettering)[2]}: ${duration(e.seconds)}` : ""}</td><td>${e.event === "flash" ? flashText(e) : e.by ? `am Sender „${esc(e.by)}“ und am Tor erkannt` : esc(e.text || "")}${e.event === "lettering" && !e.id ? ` <a href="index.php?tab=settings" data-take="${esc(e.text || "")}">übernehmen</a>` : ""}</td><td>${esc(e.camera)}</td><td>${!e.k ? "" : wrong[e.k] ? `<small>falsch${wrong[e.k].note ? `: ${esc(wrong[e.k].note)}` : ""}</small> <button class="kz-btn small ghost" data-wrong="${esc(e.k)}" data-off>Zurücknehmen</button>` : `<button class="kz-btn small ghost" data-wrong="${esc(e.k)}">Falsch erkannt</button>`}</td></tr>`).join("")}</table>` : "<p>Noch kein Eintrag.</p>"}
     <p><small>Eigene Fahrzeuge, Zusteller und gelesene Aufschriften, keine fremden Kennzeichen; auf den Bildern sind sie unkenntlich, soweit sie gefunden wurden. Bilder werden nach ${D.config.pictures.days} Tagen gelöscht, als falsch markierte nach 30 Tagen. Ein falscher Eintrag zählt nicht mehr für den Tagesstand, und die Anwesenheit wird berichtigt. Die letzten 5000 Einträge bleiben gespeichert, hier stehen die neuesten 1000.</small></p></div>
+    ${statsCard(r.stats)}
     <div class="kz-card kz-hint"><b>So wird entschieden:</b> Bei jeder Auslösung verfolgt das Plugin, wo ein Kennzeichen zuerst und zuletzt zu sehen ist. Taucht es auf und bleibt, ist das Fahrzeug eingetroffen. Bewegt es sich und verschwindet, ist es weggefahren.
       Verschwindet es im Garagenbereich, gilt es weiter als da, denn dort kann das Tor es verdecken. Den Garagenbereich legst du bei der <a href="index.php?tab=cameras&edit=zone">Kamera</a> fest. Steht ein Fahrzeug bei der ersten Erkennung schon da, gibt es dafür keinen Eintrag.<br>
       <b>Zusteller</b> erkennt das Plugin am Text auf dem Fahrzeug. Hält eines an und fährt wieder weg, gilt das als <b>Zustellung erfolgt</b>. Fährt es nur durch das Bild, war der Zusteller heute schon da und hatte nichts dabei. Das setzt voraus, dass auch das Vorbeifahren eine Erkennung auslöst.</div>`;

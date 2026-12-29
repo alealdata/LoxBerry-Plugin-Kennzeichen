@@ -620,6 +620,50 @@ class Lettering(unittest.TestCase):
         self.assertEqual([who("Unterwegs", "zukunft"), who("Unterwegs", "zukunft", "Musterwerk")], [None, 1])   # both look the same: nobody
         self.assertEqual(lettering.own_vehicle(said("Tischlerei Holz"), [dict(cars[1], enabled=False)]), None)
 
+    def test_generic(self):
+        """words of many company cars never decide alone; the page knows the same words"""
+        car = [{"id": 1, "words": ["Energie", "für die", "Musterwerk"]}]
+        who = lambda *t: bool(lettering.own_vehicle(said(*t), car))  # noqa: E731
+        self.assertEqual([who("Energie", "für die"), who("Energie", "Musterwerk"), who("Musterwerk")], [False, True, False])
+        self.assertEqual([lettering.generic(t) for t in ("Unser Service", "Für die", "Komm mit", "Gärtnerei Blume")], [True, True, False, False])
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "webfrontend", "htmlauth", "ui.js"), encoding="utf-8") as f:
+            js = f.read()
+        self.assertEqual(set(__import__("re").search(r'COMMON = new Set\("([^"]*)"', js).group(1).split()), lettering.COMMON)
+
+    def test_suggest(self):
+        s = lettering.suggest
+        a = s([], ["Komm mit!", "Energie", "DPD", "Unterwegs"], ["unterwegs"], 1000)
+        self.assertEqual(a, [{"text": "Komm mit!", "n": 1, "ts": 1000}])
+        self.assertEqual(s(a, ["KOMM MIT"], [], 1100)[0]["n"], 1)                             # still the same drive
+        a = s(a, ["KOMM MIT"], [], 5000)
+        self.assertEqual((a[0]["n"], len(a)), (2, 1))
+        self.assertEqual(s(a, [], ["Komm mit"], 5001), [])                                     # adopted or refused
+        self.assertEqual(s(a, [], [], 5001 + 61 * 86400), [])
+
+    def test_learn(self):
+        """the service reads the own car only when the scan says so, and forgets what was adopted"""
+        self.own_scan([("", 0, 0)], (), {"present": 0}, ())
+        if os.path.exists(kz.SUGGEST_FILE):
+            os.remove(kz.SUGGEST_FILE)
+        d, asked = kz.Daemon(), []
+        d.apply_config()
+
+        def call(req, timeout, on_frame=None):
+            if req["cmd"] == "lettering":
+                asked.append(req.get("own"))
+                return {"ok": True, "texts": said("Komm mit", "W 12345")}
+            return {"ok": True, "foreign": 0, "own": 1}
+        d.worker.call = call
+        d.scan("einfahrt", "HTTP")
+        rows = kz.read_json(kz.SUGGEST_FILE)
+        self.assertEqual((asked, [r["text"] for r in rows["1"]]), ([True], ["Komm mit"]))
+        d.cfg["vehicles"][0]["words"] = ["Komm mit"]
+        d.apply_config()
+        self.assertEqual(kz.read_json(kz.SUGGEST_FILE), {})
+        d.cfg["courier"]["lettering"] = False
+        d.scan("einfahrt", "HTTP")
+        self.assertEqual(asked, [True])
+
     def own_scan(self, plates, texts, state, words=("Unterwegs", "zukunft")):
         """one recognition with a foreign looking vehicle -> (state, events of the journal, is there an unknown vehicle)"""
         for d in (kz.CFGDIR, kz.DATADIR, kz.LOGDIR, kz.RAMDIR):
@@ -1825,7 +1869,9 @@ class Movement(unittest.TestCase):
             worker.ENDS.clear()
             with mock.patch.object(worker, "analyzer", lambda *a: fake), mock.patch.object(worker, "answer", lambda **k: frames.append(k)), mock.patch.object(worker, "open_camera", lambda c: Src(drive)), mock.patch.object(worker, "QUIET_S", 0.5):
                 res = worker.scan(req, queue.Queue())
+            own.append(res["own"])
             return [f for f in frames if f["plates"]], res["foreign"]
+        own = []
         near = lambda i, roi, parts=None, tile=840: [dict(plate)] if parts and any(p[2] <= 560 and p[0] > 1900 for p in parts) else []  # noqa: E731
         home = [{"id": 1, "pos": [.977, .323], "width": .04}]
         self.assertGreaterEqual(len(run(False, home, near)[0]), 2)
@@ -1837,6 +1883,7 @@ class Movement(unittest.TestCase):
             return [dict(plate)] if seen[0] > 3 else []
         self.assertEqual(run(True, [], late)[1], 0)
         self.assertGreater(run(True, [], lambda *a, **k: [])[1], 0)              # really a foreign one
+        self.assertEqual(own[-2:], [1, 0])                                        # the lettering of the first one belongs to the own car
         self.assertGreater(run(True, home, near)[1], 0)                           # passes while the own car stands still
 
     def test_stay(self):
@@ -1962,6 +2009,12 @@ class Movement(unittest.TestCase):
         self.assertFalse(any(run({}, still[:5] + [car(100)] + still[:5])))                              # an insect in one picture
         self.assertFalse(any(run({}, still[:5] + [car(100, 12, 8), car(130, 12, 8), car(160, 12, 8)])))
         right = {"ground": [[.6, 0], [1, 0], [1, 1], [.6, 1]]}
+
+        def stir(cam, frames):                                                                          # notices less, and outside the own ground, too
+            m = kz_watch.Motion(kz_watch.area(cam), 2, kz_watch.area({}))
+            return [(m.step(kz_watch.small(f)), m.stir)[1] for f in frames]
+        self.assertEqual(stir(right, still), [True] + [False] * 19)
+        self.assertEqual(stir(right, still[:5] + [car(100, 40, 24)])[-1], True)
         self.assertFalse(any(run(right, still[:5] + [car(100), car(130), car(160)])))                    # on the road
         self.assertTrue(any(run(right, still[:5] + [car(420), car(450), car(480)])))
         self.assertFalse(any(run({"hide": right["ground"] and [right["ground"]]}, still[:5] + [car(420), car(450), car(480)])))
@@ -1991,9 +2044,12 @@ class Movement(unittest.TestCase):
         s = ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=s.serve_forever, daemon=True).start()
         self.addCleanup(s.server_close); self.addCleanup(s.shutdown)
-        got, done = [], threading.Event()
+        got, beats, done = [], [], threading.Event()
 
         def event(_l, m):
+            if m["type"] == "beat":
+                beats.append(m)
+                return
             got.append((m["type"], m.get("text")))
             if m["type"] == "turned":
                 done.set()
@@ -2007,6 +2063,7 @@ class Movement(unittest.TestCase):
             rss = [l for l in open("/proc/%d/status" % x.p.pid) if l.startswith("VmRSS")][0].split()[1]
             print("watch.py: %.1f %% eines Kerns, %d MB" % ((int(v[11]) + int(v[12])) / os.sysconf("SC_CLK_TCK") / (time.time() - x.started) * 100, int(rss) // 1024))
         self.assertEqual(got[:2], [("state", "läuft"), ("motion", None)])
+        self.assertTrue(any(b["stir"] >= b["ts"] for b in beats) and any(b["stir"] < b["ts"] - 4 for b in beats), beats)      # moves, still
         self.assertTrue(x.alive())
         x.stop()
         self.assertFalse(x.alive())
@@ -2138,6 +2195,46 @@ class Onvif(unittest.TestCase):
         d.cfg["consent"]["ask"] = True                                                      # nothing before the privacy information is confirmed
         d.listen()
         self.assertEqual((d.onvif, x.halt.is_set()), ({}, True))
+
+    def test_silent(self):
+        """a camera that answers only when something happens keeps its subscription; one that has gone is noticed"""
+        o = kz.onvif
+        cam, seen = self.camera([])
+        c = o.Client(cam)
+        c.connect()
+        real, script, limits = c.send, [], []
+
+        def send(url, body, action, ws, timeout, refs):
+            if "PullMessages" in body and script:
+                limits.append(timeout)
+                x = script.pop(0)
+                if x is None:
+                    raise o.Silent("still")
+                return o.parse(("<x xmlns:wsnt='a' xmlns:tt='b'>%s</x>" % x).encode())
+            return real(url, body, action, ws, timeout, refs)
+        c.send, note = send, self.note(self.TOPIC, "Changed", "IsMotion", "true")
+        script[:] = [note, None, note, None, None, None, note]
+        got = [len(c.pull()) for _ in range(7)]
+        self.assertEqual((got, c.patient, c.quiet), ([1, 0, 1, 0, 0, 0, 1], True, 0))
+        self.assertEqual((limits[1], limits[3] > 60, sum(s[0] == "Renew" for s in seen)), (30, True, 4))
+        self.assertFalse(any(s[0] == "Unsubscribe" for s in seen))
+        script[:] = [None] * 20
+        with self.assertRaises(o.Silent):
+            for _ in range(20):
+                c.pull()
+        c = o.Client(cam)
+        c.connect()
+        real, c.send, script[:] = c.send, send, [None, None]                                                # not known yet whether alarms still arrive: once only
+        self.assertEqual(c.pull(), [])
+        self.assertRaises(o.Silent, c.pull)
+
+    def test_timeout(self):
+        """really no answer from a connected camera"""
+        import socket
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(5); self.addCleanup(s.close)
+        c = kz.onvif.Client({"url": "http://127.0.0.1/", "user": "", "password": ""})
+        with self.assertRaises(kz.onvif.Silent):
+            c.send("http://127.0.0.1:%d/x" % s.getsockname()[1], "<x/>", "", False, 0.3, "")
 
     def test_errors(self):
         cam, seen = self.camera([])
@@ -2474,6 +2571,43 @@ class Watch(unittest.TestCase):
         self.assertEqual(len(told), 5)
         d.scan("einfahrt", "Bewegung im Bild")
         self.assertEqual((c.idle, c.late), (0, 0))
+
+    def test_calm(self):
+        """an alarm without anything moving in the picture needs no recognition; in doubt there is one"""
+        d, c = self.make()
+        d.report, told = lambda *a: None, []
+        d.worker.call = lambda req, timeout, on_frame=None: {"ok": True}
+        d.trigger = lambda cid, source: told.append(source)
+        now = time.time()
+
+        def alarm(stir=-100, beat=0, begun=-50, done=-40, **more):
+            told.clear()
+            c.idle, c.late, c.quiet, c.done, c.begun, c.gate, c.recheck, c.courier = 9, 0, 0, now - 130 + done, now + begun, 0, [], None
+            c.look = {"ok": True, "beat": now + beat, "stir": now + stir}
+            for k, v in more.items():
+                setattr(c, k, v)
+            d.alarm("einfahrt", "Bewegung")
+            if c.late:
+                d.late_alarm(c)
+            return len(told)
+        self.assertEqual((alarm(), c.saved, c.late, c.quiet > 0), (0, 1, 0, True))
+        for x in ({"stir": -10}, {"beat": -20}, {"begun": -700, "stir": -900}, {"recheck": [1]}, {"courier": {"id": 1}}, {"weather": 5}, {"weather": 0, "gate": now}, {"look": {}}):
+            if "look" in x:
+                c.look = {}
+                told.clear()
+                d.alarm("einfahrt", "Bewegung")
+                self.assertEqual(len(told), 1)
+            else:
+                self.assertEqual(alarm(**x), 1, x)
+        self.assertEqual(alarm(), 0)                                                          # skipped; the next alarm waits, but a movement ends that
+        d.alarm("einfahrt", "Bewegung")
+        self.assertGreater(c.late, time.time() + 60)
+        looker = d.looker = object()
+        d.on_look(looker, {"type": "beat", "id": "einfahrt", "ts": now, "stir": now - 5})
+        self.assertGreater(c.late, time.time() + 60)
+        d.on_look(looker, {"type": "beat", "id": "einfahrt", "ts": now, "stir": now})
+        self.assertLessEqual(c.late, time.time())
+        d.looker = None
 
 
 if __name__ == "__main__":

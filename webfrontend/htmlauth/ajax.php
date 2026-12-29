@@ -174,6 +174,7 @@ case 'save_vehicle':
     $n = array('id' => $id ?: $max + 1, 'name' => $name, 'plate' => $plate, 'enabled' => !empty($v['enabled']));
     foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $n['id']) {
         if (isset($o['access'])) $n['access'] = $o['access'];
+        if (!empty($o['skip'])) $n['skip'] = $o['skip'];
         $n['words'] = isset($v['words']) ? kz_words(str_in($v, 'words', 700)) : (isset($o['words']) ? $o['words'] : array());
         $o = $n; $found = true;
     }
@@ -191,6 +192,30 @@ case 'add_words':                                          // lettering from the
         $all = array_merge(isset($o['words']) && is_array($o['words']) ? $o['words'] : array(), $new);
         if (count(array_unique(array_map('mb_strtolower', $all))) > 10) fail('Höchstens 10 Texte je Fahrzeug. Lösche zuerst welche bei „Fahrzeuge“');
         $o['words'] = kz_words($all);
+        $found = true;
+    }
+    unset($o);
+    if (!$found) fail('Fahrzeug nicht gefunden');
+    save($cfg);
+
+case 'suggestions':                                        // letterings the service has read on own cars, on at least two drives
+    $rows = array();
+    $all = kz_json(LBPDATADIR . '/suggest.json', array());
+    foreach ($cfg['vehicles'] as $o) {
+        $have = array_map('mb_strtolower', array_merge(isset($o['words']) && is_array($o['words']) ? $o['words'] : array(), isset($o['skip']) && is_array($o['skip']) ? $o['skip'] : array()));
+        foreach (isset($all[$o['id']]) && is_array($all[$o['id']]) ? $all[$o['id']] : array() as $r)
+            if (isset($r['text'], $r['n']) && $r['n'] >= 2 && kz_words(array($r['text'])) && !array_intersect(array_map('mb_strtolower', kz_words(array($r['text']))), $have))
+                $rows[] = array('id' => (int)$o['id'], 'text' => current(kz_words(array($r['text']))), 'n' => (int)$r['n']);
+    }
+    out(array('ok' => true, 'rows' => $rows));
+
+case 'skip_words':                                         // the user does not want this suggestion
+    $id = (int)(isset($in['id']) ? $in['id'] : 0);
+    $new = kz_words(isset($in['words']) && is_array($in['words']) ? $in['words'] : array());
+    if (!$new) fail('Kein Text');
+    $found = false;
+    foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $id) {
+        $o['skip'] = array_slice(array_values(array_unique(array_merge($new, isset($o['skip']) && is_array($o['skip']) ? $o['skip'] : array()))), 0, 30);
         $found = true;
     }
     unset($o);
@@ -465,7 +490,9 @@ case 'save_unknown':                                       // the page has asked
     save($cfg);
 
 case 'journal':
-    out(array('ok' => true, 'now' => time(), 'journal' => array_slice(kz_json(LBPDATADIR . '/journal.json', array()), 0, 1000), 'wrong' => (object)kz_json(LBPDATADIR . '/wrong.json', array())));
+    $rows = kz_json(LBPDATADIR . '/journal.json', array());
+    $wrong = kz_json(LBPDATADIR . '/wrong.json', array());
+    out(array('ok' => true, 'now' => time(), 'journal' => array_slice($rows, 0, 1000), 'wrong' => (object)$wrong, 'stats' => kz_weeks($rows, $wrong, time())));
 
 case 'journal_wrong':                                      // the service reads this file and corrects the state
     $k = str_in($in, 'k', 8);

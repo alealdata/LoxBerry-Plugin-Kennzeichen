@@ -43,7 +43,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.19"
+VERSION = "0.9.20"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -56,6 +56,7 @@ CFG_FILE = os.path.join(CFGDIR, "kennzeichen.json")
 STATE_FILE = os.path.join(RAMDIR, "state.json")
 EVENTS_FILE = os.path.join(DATADIR, "events.json")
 JOURNAL_FILE = os.path.join(DATADIR, "journal.json")          # arrivals and departures of the own vehicles
+SUGGEST_FILE = os.path.join(DATADIR, "suggest.json")          # letterings read on own cars: {vehicle id: [{"text", "n", "ts"}]}
 UNKNOWN_FILE = os.path.join(DATADIR, "unknown.json")
 WRONG_FILE = os.path.join(DATADIR, "wrong.json")              # {entry key: {"ts", "note"}}, written only by the web page
 PICTURE_DIR = os.path.join(DATADIR, "pictures")
@@ -70,6 +71,8 @@ TUNE_WAIT_S = 5
 OWN_RE = r"^(?:dark|light|day) (?:[a-z]+=[0-9]{1,3},?){0,3}$"       # values of the user for one light
 TESTS = {"Kameratest": "", "Kameratest dark": "dark", "Kameratest light": "light", "Kameratest day": "day"}
 SOFT_CONF = 0.5                                                # readings of an own plate below that are worthless
+HOW_S = 300                                                    # a departure belongs to the drive that was seen so long before
+CALM_S, CALM_MAX_S = 6, 600                                       # an alarm waits so long whether anything moves at all; at the latest then a real look
 IDLE_MAX, IDLE_S, IDLE_LONG_S = 3, 20, 120                    # alarms without a result before the next one waits, by how much more each time
 PRESENCE_FILE = os.path.join(DATADIR, "presence.json")
 JOURNAL_MAX = 5000
@@ -158,7 +161,8 @@ def load_config():
     cfg["vehicles"] = [v for v in cfg["vehicles"] if isinstance(v, dict) and v.get("id") and plates.normalize(v.get("plate"))]
     for v in cfg["vehicles"]:
         v["access"] = proofs.clean(v)
-        v["words"] = [str(w) for w in v.get("words") if isinstance(w, str) and w.strip()][:10] if isinstance(v.get("words"), list) else []
+        for k, most in (("words", 10), ("skip", 30)):          # its lettering, and suggestions the user does not want
+            v[k] = [w for w in v[k] if isinstance(w, str) and w.strip()][:most] if isinstance(v.get(k), list) else []
     r = cfg["recognition"]
     r["seconds"], r["interval"] = max(2, min(60, r["seconds"])), max(0.3, min(10, r["interval"]))
     cfg["pictures"]["days"], cfg["waste"]["hour"] = max(0, min(30, int(cfg["pictures"]["days"]))), max(0, min(23, int(cfg["waste"]["hour"])))
@@ -574,6 +578,8 @@ class Camera:
         self.watcher, self.flash = None, {}                    # headlight flash: process and what the page shows
         self.opened = {}
         self.idle, self.late, self.done = 0, 0, 0              # alarms of the camera without any result in a row, one put off, end of the last scan
+        self.begun, self.quiet, self.saved = 0, 0, 0           # start of the last complete scan, last alarm without any movement, how many of them
+        self.light, self.how = "", {}                          # day, light (floodlights) or dark; how own cars were recognised {id: (kind, ts)}
         self.tuned_at = 0
         self.tune_next, self.tune_read = 0, False              # when the values of the camera are looked at again; already read
         self.tune = {}                                         # test of the picture settings, for the page
@@ -645,6 +651,7 @@ class Daemon:
                 self.courier_day(c)
         self.tidy_pictures()
         self.waste_update()
+        self.learn_lettering(None)
         self.tidy_lettering()
         self.tidy_unknown()                                   # plates go as soon as the switch is off
         want = self.cfg["mqtt"]["prefix"] if self.cfg["mqtt"]["enabled"] else None
@@ -752,6 +759,10 @@ class Daemon:
         if m["type"] == "motion":
             c.look = dict(c.look, last=int(time.time()))
             self.trigger(c.id, "Bewegung im Bild")
+        elif m["type"] == "beat":
+            c.look = dict(c.look, beat=m["ts"], stir=m["stir"])
+            if c.late and m["stir"] >= m["ts"] and c.quiet > c.done:      # something moves after all: do not wait any longer
+                c.late = min(c.late, time.time())
         elif m["type"] == "state":
             c.look = dict(c.look, ok=m["ok"], text=m["text"])
             log("INFO" if m["ok"] else "WARNING", "%s: Bildüberwachung: %s" % (c.id, m["text"]))
@@ -1103,10 +1114,27 @@ class Daemon:
         c = self.cams.get(cid)
         if c and name == "Bewegung" and c.idle >= IDLE_MAX and c.look.get("ok"):
             pause = min(IDLE_S * (c.idle - IDLE_MAX + 1), IDLE_LONG_S)
-            if time.time() < c.done + pause:
-                c.late = c.late or c.done + pause
+            if time.time() < max(c.done, c.quiet) + pause:
+                c.late = c.late or max(c.done, c.quiet) + pause
+                return
+            if self.calm(c):                                   # the pictures lag behind the alarm by a few seconds
+                c.late = c.late or time.time() + CALM_S
                 return
         self.trigger(cid, "ONVIF (%s)" % name)
+
+    def calm(self, c):
+        """-> True: the plugin watches the picture itself, and not even something small has moved since the last complete recognition.
+        In doubt False"""
+        now, look = time.time(), c.look
+        return bool(look.get("ok") and now - look.get("beat", 0) < 15 and look.get("stir", now) < c.begun and now - c.begun < CALM_MAX_S
+                    and now - c.gate > GATE_S and not (c.courier or c.recheck or c.weather or c.error or self.worker_error))
+
+    def late_alarm(self, c):
+        """an alarm was put off; now decide"""
+        if self.calm(c):
+            c.late, c.quiet, c.saved = 0, time.time(), c.saved + 1
+        else:
+            self.trigger(c.id, "ONVIF (Bewegung)")
 
     def trigger(self, cid, source):
         if self.cfg["consent"]["ask"]:
@@ -1304,6 +1332,9 @@ class Daemon:
                 if res.get("light"):
                     learn_view(cam, res["light"])
                     log("INFO", "%s: Anderes Licht, aber die geparkten Autos stehen an derselben Stelle im Bild: Die öffentliche Grenze passt" % cid)
+                if res.get("clear"):
+                    c.light = "dark" if str(res["clear"][1])[:1] == "n" else tune.colour(time.time())
+                c.begun = t0
                 ok = vote.confirmed_known()
                 if cam.get("hide") and not cam.get("hide_show") and not c.turned:
                     fixes = {i: [t.last[0], t.last[1], t.width] for i, t in tracks.items() if i in ok and i not in held and t.visible}
@@ -1312,6 +1343,9 @@ class Daemon:
                 known = {i: t for i, t in tracks.items() if i in ok or i in held or i in stood or i in likely}
                 if self.bad_weather(c, cam, res, expected, known, bool(ok or likely), door or c.gate > t0 - GATE_S):
                     view = []                                  # who cannot be seen now has not left
+                for i, t in known.items():
+                    if t.moved or not (c.presence.get(i) or {}).get("present"):
+                        c.how[i] = ("soft" if i in likely else "plate", time.time())
                 self.update_presence(c, cam, known, view, source, t0, looks, fixes)
                 sure = set(known)
                 hints = {i: dict(s, view=view, t0=t0) for i, s in soft.items() if i not in known}
@@ -1339,6 +1373,8 @@ class Daemon:
         c.after = True
         if not c.error and not self.worker_error:
             self.look_for_courier(c, res.get("foreign", 0), foreign, final, source, spots, hints, sure)
+            if res.get("own") and not c.again:
+                self.learn_lettering(c, res["own"])
         c.done = time.time()
         if self.situation(c) != before or not source.startswith(("ONVIF (Bewegung)", "Nachkontrolle")):
             c.idle = 0
@@ -1675,6 +1711,28 @@ class Daemon:
             log("ERROR", "Protokoll nicht speicherbar: %s" % e)
         self.save_unknown([r for r in read_json(UNKNOWN_FILE, []) or [] if r.get("plate") or not whose(r.get("text"))])
 
+    def learn_lettering(self, c, vid=0):
+        """an own car drove, its plate was certain and nobody else was there: what is written on it is suggested to the user, never used by itself.
+        vid 0: only tidy up after a change of the settings"""
+        cfg, now, texts = self.cfg["courier"], int(time.time()), []
+        car = next((v for v in self.cfg["vehicles"] if v["id"] == vid), None)
+        if car and cfg["enabled"] and cfg["lettering"] and len(car["words"]) < 10 and ocr_ready():
+            try:
+                r = self.worker.call({"cmd": "lettering", "own": True, "folder": OCR_DIR, "threads": self.cfg["recognition"]["threads"]}, 60)
+                texts = lettering.presentable(r.get("texts") or [])
+            except WorkerError as e:
+                log("WARNING", "%s: Aufschrift nicht lesbar: %s" % (c.id, e))
+        old, new = read_json(SUGGEST_FILE, {}) or {}, {}
+        for v in self.cfg["vehicles"]:
+            rows = lettering.suggest(old.get(str(v["id"])) or [], texts if v is car else [], v["words"] + v["skip"], now)
+            if rows:
+                new[str(v["id"])] = rows
+        if new != old:
+            try:
+                write_json(SUGGEST_FILE, new, 0o600)
+            except OSError as e:
+                log("ERROR", "Vorschläge für Aufschriften nicht speicherbar: %s" % e)
+
     def look_for_courier(self, c, foreign, seen=None, final=(), source="", spots=None, hints=None, sure=()):
         """after the own vehicles, so that they never have to wait for it"""
         cfg = self.cfg["courier"]
@@ -1709,6 +1767,7 @@ class Daemon:
             h = (hints or {}).get(mine["id"])
             if h:                                              # plate hardly legible, but the lettering fits as well: together that is enough
                 log("INFO", "%s: %s an Kennzeichen (unsicher) und Aufschrift erkannt, zählt für Ankunft und Abfahrt" % (c.id, mine["name"]))
+                c.how[mine["id"]] = ("soft", time.time())
                 self.update_presence(c, cam, {mine["id"]: h["track"]}, h["view"], source, h["t0"], only=mine["id"])
         elif not moving and not still:                         # its lettering is not known yet, but its plate was read once while it drove
             mine = next((v for v in self.cfg["vehicles"] for h in [(hints or {}).get(v["id"])] if h and h["exact"] and h["track"].moved), None)
@@ -1884,7 +1943,7 @@ class Daemon:
         c.hold_until = time.time() + self.cfg["hold_seconds"]
         log("INFO", "%s: %s: Sender „%s“ im Auto %s" % (c.id, v["name"], p["name"], "wieder da" if event == "arrived" else "nicht mehr zu empfangen"))
         known = old.get("since") and old.get("present") == (0 if event == "arrived" else 1)
-        self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": event, "ts": int(at), "by": p["name"]}, max(0, int(at) - old["since"]) if known else None)
+        self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": event, "ts": int(at), "by": p["name"], "how": "tag", "light": c.light}, max(0, int(at) - old["since"]) if known else None)
         self.save_presence()
         self.publish(c)
 
@@ -1898,7 +1957,9 @@ class Daemon:
         """arrivals and departures of the own vehicles; no foreign plates in here"""
         known = old.get("since") and old.get("present") == (0 if event == "arrived" else 1)
         # away before the arrival / stay before the departure
-        self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": event}, int(time.time()) - old["since"] if known else None, v["id"])
+        how, at = c.how.get(v["id"], ("", 0))
+        how = how if time.time() - at < HOW_S else "plate" if event == "arrived" else "gone"
+        self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": event, "how": how, "light": c.light}, int(time.time()) - old["since"] if known else None, v["id"])
 
     def entry(self, c, ev, seconds, shot=""):
         """shot: which picture belongs to it; a dict = the stay that ends here, it has already got one"""
@@ -2183,6 +2244,10 @@ class Daemon:
                 self.tidy_ts = time.time()
                 self.tidy_pictures()
                 self.tidy_journal()
+                for c in self.cams.values():
+                    if c.saved:
+                        log("INFO", "%s: %d Alarme der Kamera ohne Bewegung im Bild, dafür keine Erkennung" % (c.id, c.saved))
+                        c.saved = 0
             for c in list(self.cams.values()):
                 self.release(c)
                 if c.day != time.strftime("%Y-%m-%d"):
@@ -2191,7 +2256,7 @@ class Daemon:
                     self.tidy_lettering()
                 self.publish(c)
                 if c.late and time.time() >= c.late:
-                    self.trigger(c.id, "ONVIF (Bewegung)")
+                    self.late_alarm(c)
                 if c.recheck and time.time() >= c.recheck[0]:
                     c.recheck.pop(0)
                     self.trigger(c.id, "Nachkontrolle")

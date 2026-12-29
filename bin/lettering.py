@@ -80,15 +80,42 @@ def find_service(texts, services):
     return best[1] if best else None
 
 
+# on many company cars; the same list is in ui.js (COMMON)
+COMMON = {"alles", "aller", "angebot", "at", "auf", "aus", "bei", "beratung", "com", "das", "dein", "deine", "dem", "den", "der", "die", "dienst", "dienste", "ein", "eine", "elektro", "elektrotechnik", "energie", "euch", "euer", "fax", "firma", "für", "fuer", "gas", "gmbh", "gut", "handel", "haus", "heizung", "ihr", "ihre", "info", "installation", "internet", "ist", "kundendienst", "lieferservice", "meister", "meisterbetrieb", "mehr", "mit", "montage", "netz", "neu", "notdienst", "office", "online", "partner", "planung", "qualität", "reparatur", "sanitär", "service", "sie", "solar", "strom", "team", "technik", "tel", "telefon", "transport", "transporte", "und", "uns", "unser", "unsere", "verkauf", "vermietung", "vom", "von", "wasser", "web", "wir", "www", "zum", "zur"}
+
+
+def generic(text):
+    """says nothing about whose car it is"""
+    return all(len(w) < 3 or w in COMMON for w in words(text))
+
+
+def suggest(rows, texts, have, now, gap=600, most=20, keep=60 * 86400):
+    """letterings that were read on an own car whose plate was certain. rows: [{"text", "n", "ts"}], n = on how many drives -> new rows"""
+    flat = lambda t: "".join(words(t))  # noqa: E731
+    known = lambda t: any(near(flat(t), flat(h)) for h in have)  # noqa: E731
+    rows = [dict(r) for r in rows if now - r["ts"] < keep and not known(r["text"])]
+    for t in texts:
+        t = t.strip(" .,;:-–|/\\\"'")
+        if sum(c.isalpha() for c in t) < 5 or generic(t) or known(t):
+            continue
+        r = next((r for r in rows if near(flat(r["text"]), flat(t))), None)
+        if not r:
+            rows.append({"text": t, "n": 1, "ts": now})
+        elif now - r["ts"] > gap:                              # coming and parking is one drive
+            r.update(n=r["n"] + 1, ts=now)
+    return sorted(rows, key=lambda r: (-r["n"], -r["ts"]))[:most]
+
+
 def own_vehicle(texts, vehicles):
     """-> the own vehicle with this lettering or None. Companies have many cars that look the same: of several texts two must fit,
-    and if two own vehicles fit equally well it is neither. Good for the journal, never enough for coming, leaving or a door"""
+    and if two own vehicles fit equally well it is neither. Words like "Service" alone say nothing. Good for the journal, never enough for coming, leaving or a door"""
     said, best = [w for t in texts for w in words(t["text"]) if t.get("conf", 1) >= 0.5], []
     fits = lambda k, w: near(k, w) or len(k) >= 5 and k in w or len(w) >= 5 and w in k  # noqa: E731
     for v in vehicles:
         keys = [k for k in ([p for p in words(x) if len(p) >= 3] for x in v.get("words") or []) if k] if v.get("enabled", True) else []
-        n = sum(all(any(fits(p, w) for w in said) for p in k) for k in keys)
-        if keys and n >= min(2, len(keys)):
+        hit = [k for k in keys if all(any(fits(p, w) for w in said) for p in k)]
+        n = len(hit)
+        if keys and n >= min(2, len(keys)) and not all(generic(" ".join(k)) for k in hit):
             best.append((n, v))
     best.sort(key=lambda b: -b[0])
     return best[0][1] if best and (len(best) == 1 or best[0][0] > best[1][0]) else None

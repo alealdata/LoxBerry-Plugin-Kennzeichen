@@ -18,6 +18,7 @@ import worker  # noqa: E402
 W, H = 160, 90
 IDLE_S, HOT_S = 2.0, 0.5                                        # between two pictures; faster while something moves
 PAUSE_S = 30                                                   # after an alarm the recognition is at work
+BEAT_S = 5                                                     # how often it tells whether anything at all has moved
 SHARP_S, SHARP_FIRST_S = 600, 60
 RETRY_S, DENIED_S = 30, 1800
 STILL_S = 10                                                   # the camera has stopped moving
@@ -60,13 +61,15 @@ def area(cam):
 class Motion:
     """compares with a slowly learned background. Something counts if it is big enough in two of three pictures"""
 
-    def __init__(self, mask, level=2):
-        self.mask, self.limit = mask, LEVELS.get(level, LEVELS[2]) * W * H
-        self.back, self.hits = None, 0
+    def __init__(self, mask, level=2, wide=None):
+        """wide: where even something much smaller is noticed (stir), usually the whole visible picture"""
+        self.mask, self.limit, self.wide = mask, LEVELS.get(level, LEVELS[2]) * W * H, mask if wide is None else wide
+        self.back, self.hits, self.stir = None, 0, True
 
     def step(self, now):
         import cv2
         import numpy as np
+        self.stir = True                                       # unless it is certain that nothing has changed
         if self.back is None or not self.mask.any():
             self.back = now.copy()
             return False
@@ -76,11 +79,13 @@ class Motion:
         if hot.sum() > 0.5 * self.mask.sum():                  # light switched, day/night mode, camera turned
             self.back, self.hits = now.copy(), 0
             return False
-        big = 0
-        if hot.any():
-            hot = cv2.morphologyEx(hot, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-            _n, _l, stats, _c = cv2.connectedComponentsWithStats(hot)
-            big = stats[1:, cv2.CC_STAT_AREA].max() if len(stats) > 1 else 0
+        def largest(x):
+            if not x.any():
+                return 0
+            _n, _l, stats, _c = cv2.connectedComponentsWithStats(cv2.morphologyEx(x, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)))
+            return stats[1:, cv2.CC_STAT_AREA].max() if len(stats) > 1 else 0
+        big = largest(hot)
+        self.stir = bool(max(big, largest(((np.abs(d) > 15) & self.wide).astype(np.uint8))) >= self.limit / 3)
         self.back += 0.1 * (now - self.back)
         self.hits = (self.hits << 1 | int(big >= self.limit)) & 7
         if bin(self.hits).count("1") >= 2:
@@ -130,10 +135,12 @@ def look(cam):
     motion = (cam.get("motion") or {}).get("on")
     sharp = (cam.get("focus") or {}).get("watch")
     due, said, turned = time.time() + SHARP_FIRST_S, None, Turned()
+    stir, beat = time.time(), 0
+    wide = area({k: v for k, v in cam.items() if k not in ("ground", "roi")}) if motion else None
     while True:
         src, wait = None, RETRY_S
         try:
-            m = Motion(area(cam), int(cam["motion"].get("level") or 2)) if motion else None
+            m = Motion(area(cam), int(cam["motion"].get("level") or 2), wide) if motion else None
             src, one = pictures(cam)
             while True:
                 t0 = time.time()
@@ -146,6 +153,10 @@ def look(cam):
                         say(type="turned", id=cam["id"])
                         due = max(due, t0 + 90)                # the camera focuses first
                     hit = m.step(small(img)) if m else False
+                    if m and (m.stir and t0 - stir > BEAT_S or t0 - beat >= BEAT_S):
+                        beat = t0
+                        say(type="beat", id=cam["id"], ts=round(t0, 1), stir=round(t0 if m.stir else stir, 1))
+                    stir = t0 if m and m.stir else stir
                     if hit:
                         say(type="motion", id=cam["id"])
                         time.sleep(PAUSE_S)

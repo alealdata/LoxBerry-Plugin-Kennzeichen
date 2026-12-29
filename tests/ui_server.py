@@ -81,6 +81,12 @@ class H(BaseHTTPRequestHandler):
             v = next(x for x in CFG["vehicles"] if x["id"] == q["id"])
             v["words"] = v.get("words", []) + q["words"]
             r = {"ok": True, "config": CFG}
+        elif a == "suggestions":
+            r = {"ok": True, "rows": [x for x in [{"id": 2, "text": "Komm mit", "n": 3}, {"id": 1, "text": "<i>Muster</i>", "n": 2}] if not any(x["text"] in v.get("words", []) + v.get("skip", []) for v in CFG["vehicles"])]}
+        elif a == "skip_words":
+            v = next(x for x in CFG["vehicles"] if x["id"] == q["id"])
+            v["skip"] = v.get("skip", []) + q["words"]
+            r = {"ok": True, "config": CFG}
         elif a == "unknown":
             r = {"ok": True, "rows": [{"ts": now - 60, "camera": "einfahrt", "plate": "W12345X", "text": "Elektro Maier, 24h", "count": 3}, {"ts": now - 600, "camera": "einfahrt", "plate": "", "text": "<img src=x onerror=alert(1)>", "count": 1}]}
         elif a == "try":
@@ -203,7 +209,10 @@ class H(BaseHTTPRequestHandler):
         elif a.startswith(("save", "delete")):
             r = {"ok": True, "config": CFG}
         elif a == "journal":
-            r = {"ok": True, "now": now, "wrong": WRONG, "journal": [{"k": "0000000c", "ts": now - 5, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "flash", "n": 2, "grey": False, "plate": True, "allowed": True, "sent": True, "proofs": [{"name": "Enyaq", "ok": True}, {"name": "<i>Taste</i>", "ok": False}]}, {"k": "0000000a", "pic": "1_0000000a.jpg", "ts": now - 30, "camera": "einfahrt", "id": 0, "service": 24, "vehicle": "Huber", "category": "Müllabfuhr", "event": "gone", "seconds": 120, "text": "Müllabfuhr, Huber"}, {"k": "0000000b", "pic": "1_ffffffff.jpg", "ts": now - 60, "camera": "einfahrt", "id": 0, "service": 1, "vehicle": "Post", "event": "delivered", "seconds": 240, "text": "Post, post.at"}, {"ts": now - 400, "camera": "einfahrt", "id": 0, "service": 3, "vehicle": "DPD", "event": "passed", "text": "dpd"}, {"ts": now - 500, "camera": "einfahrt", "id": 0, "vehicle": "fremdes Fahrzeug", "event": "lettering", "text": "<img src=x onerror=alert(1)>"}, {"ts": now - 700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "arrived", "seconds": 30000}, {"ts": now - 30700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "left", "seconds": 200000},
+            row = lambda **k: dict({"n": 0, "plate": 0, "soft": 0, "gone": 0, "tag": 0, "old": 0, "wrong": 0}, **k)
+            stats = {"weeks": [row(**{"from": now - 86400, "n": 12, "plate": 8, "soft": 2, "gone": 1, "wrong": 1}), row(**{"from": now - 8 * 86400, "n": 9, "old": 9})],
+                     "light": {"day": row(n=8, plate=7, wrong=1), "light": row(), "dark": row(n=4, plate=1, soft=2, gone=1)}}
+            r = {"ok": True, "now": now, "wrong": WRONG, "stats": stats, "journal": [{"k": "0000000c", "ts": now - 5, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "flash", "n": 2, "grey": False, "plate": True, "allowed": True, "sent": True, "proofs": [{"name": "Enyaq", "ok": True}, {"name": "<i>Taste</i>", "ok": False}]}, {"k": "0000000a", "pic": "1_0000000a.jpg", "ts": now - 30, "camera": "einfahrt", "id": 0, "service": 24, "vehicle": "Huber", "category": "Müllabfuhr", "event": "gone", "seconds": 120, "text": "Müllabfuhr, Huber"}, {"k": "0000000b", "pic": "1_ffffffff.jpg", "ts": now - 60, "camera": "einfahrt", "id": 0, "service": 1, "vehicle": "Post", "event": "delivered", "seconds": 240, "text": "Post, post.at"}, {"ts": now - 400, "camera": "einfahrt", "id": 0, "service": 3, "vehicle": "DPD", "event": "passed", "text": "dpd"}, {"ts": now - 500, "camera": "einfahrt", "id": 0, "vehicle": "fremdes Fahrzeug", "event": "lettering", "text": "<img src=x onerror=alert(1)>"}, {"ts": now - 700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "arrived", "seconds": 30000}, {"ts": now - 30700, "camera": "einfahrt", "id": 1, "vehicle": "Enyaq", "event": "left", "seconds": 200000},
                                        {"ts": now - 90000, "camera": "einfahrt", "id": 2, "vehicle": "<b>Combo</b>", "event": "left"}]}
         elif a == "udp_ports":
             r = {"ok": True, "known": [{"port": 7072, "side": "miniserver", "source": "Plugin x", "what": "udp_port"}], "suggest": 7073}
