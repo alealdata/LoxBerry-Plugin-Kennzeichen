@@ -169,7 +169,7 @@ function camCard(c) {
     <label>Benutzer<input data-f="user" value="${esc(c.user)}" autocomplete="off"></label>
     <label>Passwort<input data-f="password" type="password" value="${esc(c.password)}" autocomplete="new-password"></label></div>
     <div class="kz-row"><button class="kz-btn" data-a="save">Speichern</button>${c.id ? `<button class="kz-btn ghost" data-a="pic">Bild holen</button><button class="kz-btn ghost" data-a="test">Bild holen und erkennen</button><button class="kz-btn ghost" data-a="hide">Öffentliche Grenze festlegen</button><button class="kz-btn danger" data-a="del">Löschen</button>` : ""}</div>
-    ${!c.id ? "" : undecided(c) ? hideNote(c) : (c.hide || []).length ? `<p><span class="kz-badge ok">Öffentlicher Bereich ausgesperrt</span></p>` + turnedNote(c, stateOf(c.id)) : `<p><span class="kz-badge warn">Keine öffentliche Grenze, von dir bestätigt</span></p>`}
+    ${!c.id ? "" : undecided(c) ? hideNote(c) : (c.hide || []).length ? (c.hide_show ? `<p><span class="kz-badge warn">Grenze gilt, öffentlicher Bereich ist sichtbar</span> <button class="kz-btn small ghost" type="button" data-show="0" data-cam="${esc(c.id)}">Wieder schwärzen</button></p>` : `<p><span class="kz-badge ok">Öffentlicher Bereich ausgesperrt</span> <button class="kz-btn small ghost" type="button" data-show="1" data-cam="${esc(c.id)}">Schwärzung aufheben</button></p>`) + turnedNote(c, stateOf(c.id)) : `<p><span class="kz-badge warn">Keine öffentliche Grenze, von dir bestätigt</span></p>`}
     ${!c.id || c.zone && c.ground ? "" : `<div class="kz-card kz-hint"><b>Für Autos in der Garage:</b> ${!c.ground && !c.zone ? "Grundstück und Garage sind" : c.ground ? "Die Garage ist" : "Das Grundstück ist"} noch nicht eingezeichnet. Damit erkennt das Plugin, ob ein Auto hineinfährt oder wegfährt. „Bild holen“ anklicken und einzeichnen.</div>`}
     <div data-motion></div><div data-onvif></div><div data-watch></div><div data-focus></div><div data-tune></div><div data-out></div></div>`;
 }
@@ -395,7 +395,7 @@ async function hideTool(id, out, done) {
   if (run !== W.run) return;
   if (!r.ok) { out.innerHTML = `<div class="kz-alert">${esc(r.error || "Kein Bild")}</div>`; return; }
   let areas = (cam().hide || []).map(a => a.map(p => p.slice())), line = null, parts = null, sel = -1, drag = null, changed = false;
-  out.innerHTML = `<h3>Öffentliche Grenze</h3><p>Schließe Straße, Gehsteig und Nachbargrund aus. Der Bereich wird sofort nach dem Holen des Bildes geschwärzt: Das Plugin erkennt, zeigt und speichert dort nichts, auch keine Personen. Die Aufnahmen der Kamera selbst ändert das nicht.</p>
+  out.innerHTML = `<h3>Öffentliche Grenze</h3><p>${cam().hide_show ? "Trenne Straße, Gehsteig und Nachbargrund von deinem Grundstück. <b>Du hast die Schwärzung aufgehoben</b>, der Bereich bleibt deshalb sichtbar und wird ausgewertet." : "Schließe Straße, Gehsteig und Nachbargrund aus. Der Bereich wird sofort nach dem Holen des Bildes geschwärzt: Das Plugin erkennt, zeigt und speichert dort nichts, auch keine Personen."} Die Aufnahmen der Kamera selbst ändert das nicht.</p>
     <div class="kz-row"><button class="kz-btn" data-h="new">Grenze zeichnen</button><button class="kz-btn" data-h="end">Grenze fertig</button><button class="kz-btn ghost" data-h="back">Letzten Punkt zurück</button><button class="kz-btn ghost" data-h="stop">Abbrechen</button><button class="kz-btn danger" data-h="del">Bereich löschen</button></div>
     <p class="kz-hint" data-help role="status"></p>
     <div class="kz-pic draw kz-hide"><div class="kz-clip" style="position:relative"><img src="ajax.php?action=image&kind=raw&id=${encodeURIComponent(id)}&t=${Date.now()}" alt="Kamerabild" draggable="false"><svg viewBox="0 0 100 100" preserveAspectRatio="none"></svg></div></div>
@@ -446,7 +446,7 @@ async function hideTool(id, out, done) {
     const first = list.length && !(cam().hide || []).length && !cam().hide_ask, a = await api("save_hide", { id, areas: list, view: r.view });
     if (!a.ok) return;
     D.config = a.config; dirty = false;
-    toast(list.length ? "Öffentlicher Bereich ausgesperrt" : "Gespeichert");
+    toast(list.length && !cam().hide_show ? "Öffentlicher Bereich ausgesperrt" : "Gespeichert");
     if (first && confirm("Ältere Bilder im Protokoll zeigen den Bereich noch. Alle bisherigen Bilder löschen? Die Einträge selbst bleiben.")) { const x = await api("pictures_clear"); if (x.ok) toast(`${x.n} Bilder gelöscht`); }
     if (done) done();
     out.innerHTML = "<p>Hole Bild …</p>";
@@ -637,6 +637,20 @@ const askEntries = () => askDialog("Fremde Kennzeichen eintragen?", `<p>Ein frem
       <li>Bei Privatpersonen hole vorher das Einverständnis ein.</li></ul>`,
   "Ich habe das gelesen und möchte trotzdem Kennzeichen eintragen", "Ignorieren");
 const HIDE_WARN = `<p>Alles im Bild wird dann ausgewertet, und Bilder davon werden gespeichert, auch von Passanten, Nachbarn und fremden Autos. Öffentlichen Raum zu filmen ist meist nicht oder nur eingeschränkt erlaubt. Dafür bist du selbst verantwortlich.</p>`;
+const SHOW_WARN = `<p>Straße, Gehsteig und Nachbargrund werden dann ausgewertet und sind auf Bildern zu sehen, auch auf gespeicherten und verschickten. <b>Passanten macht das Plugin nicht unkenntlich</b>, nur gelesene fremde Kennzeichen, und auch die nicht sicher.</p>
+  <p>Öffentlichen Raum zu filmen ist meist nicht oder nur eingeschränkt erlaubt. Dafür bist du selbst verantwortlich.</p>
+  <p>Deine Grenze bleibt: Sie trennt weiter Grundstück und Straße. Kennzeichen von der Straße werden nicht gespeichert.</p>`;
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-show]");
+  if (!b) return;
+  const on = b.dataset.show === "1";
+  if (dirty && !confirm("Nicht gespeicherte Änderungen auf dieser Seite gehen verloren. Fortfahren?")) return;
+  if (on && !(await askDialog("Schwärzung aufheben?", SHOW_WARN, "Ich habe das gelesen und möchte den öffentlichen Bereich auswerten", "Schwärzung aufheben"))) return;
+  if (!(await api("save_hide_show", { id: b.dataset.cam, on })).ok) return;
+  if (!on && confirm("Der Bereich wird wieder geschwärzt. Ältere Bilder im Protokoll zeigen ihn noch. Alle bisherigen Bilder löschen? Die Einträge selbst bleiben.")) await api("pictures_clear");
+  dirty = false;
+  location.reload();
+});
 async function agree(what) {
   const r = await api("save_consent", { what });
   if (r.ok) D.config = r.config;
@@ -852,18 +866,20 @@ function consentTable() {
   const c = D.config, k = c.consent, when = t => t > 1 ? new Date(t * 1000).toLocaleString("de-AT") : "ja";
   const rows = [["Datenschutzerklärung", k.info.ts, `${k.info.user ? `Benutzer ${esc(k.info.user)}` : ""}${k.info.version ? `${k.info.user ? ", " : ""}Version ${esc(k.info.version)}` : ""}${k.info.mail ? ", per E-Mail gesendet" : ""}`, "info"],
     ["Fremde Kennzeichen speichern", k.unknown, "", "unknown"], ["Kennzeichen bei Paketdiensten und eigenen Einträgen", k.plates, "", "plates"], ["Sprachausgabe über das Internet", k.tts, "", "tts"]]
-    .concat(c.cameras.filter(x => x.hide_skip).map(x => [`Ohne öffentliche Grenze: ${esc(x.name)}`, Number(x.hide_skip), "", "hide", x.id]));
+    .concat(c.cameras.filter(x => x.hide_skip).map(x => [`Ohne öffentliche Grenze: ${esc(x.name)}`, Number(x.hide_skip), "", "hide", x.id]))
+    .concat(c.cameras.filter(x => x.hide_show && (x.hide || []).length).map(x => [`Öffentlicher Bereich sichtbar: ${esc(x.name)}`, Number(x.hide_show), "", "show", x.id]));
   return `<p>Gespeichert auf diesem LoxBerry, bleibt bei Updates erhalten.</p><table class="kz-table"><tr><th>Hinweis</th><th>Bestätigt</th><th></th><th></th></tr>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1] ? when(r[1]) : "nein"}</td><td>${r[2]}</td><td>${r[1] ? `<button class="kz-btn small ghost" type="button" data-undo="${r[3]}" data-cam="${esc(r[4] || "")}">Zurücknehmen</button>` : ""}</td></tr>`).join("")}</table>`;
 }
 const UNDO = { info: "Datenschutzerklärung zurücknehmen? Das Plugin holt dann keine Kamerabilder mehr und erkennt nichts, bis du sie wieder bestätigst.",
   unknown: "Zurücknehmen? Das Speichern fremder Kennzeichen wird ausgeschaltet, gespeicherte werden aus Liste und Verlauf gelöscht.",
   plates: "Zurücknehmen? Neue Kennzeichen lassen sich dann nicht mehr eintragen. Schon eingetragene bleiben, bis du sie löschst.",
   tts: "Zurücknehmen? Die Sprachmitteilungen werden ausgeschaltet. Audiozonen und Texte bleiben eingetragen.",
+  show: "Zurücknehmen? Der öffentliche Bereich wird wieder geschwärzt. Ältere Bilder im Protokoll zeigen ihn noch.",
   hide: "Zurücknehmen? Die Übersicht erinnert dich dann wieder an die fehlende öffentliche Grenze." };
 document.addEventListener("click", async e => {
   const b = e.target.closest("[data-undo]");
   if (!b || !confirm(UNDO[b.dataset.undo] + (dirty ? "\n\nNicht gespeicherte Änderungen auf dieser Seite gehen verloren." : ""))) return;
-  const what = b.dataset.undo, r = what === "hide" ? await api("save_hide", { id: b.dataset.cam, areas: [], undo: true }) : await api("save_consent", { what, off: true });
+  const what = b.dataset.undo, r = what === "hide" ? await api("save_hide", { id: b.dataset.cam, areas: [], undo: true }) : what === "show" ? await api("save_hide_show", { id: b.dataset.cam, on: false }) : await api("save_consent", { what, off: true });
   if (r.ok) location.reload();
 });
 // backup of the settings as a file on the computer of the user, and back

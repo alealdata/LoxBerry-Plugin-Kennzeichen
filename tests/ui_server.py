@@ -165,6 +165,9 @@ class H(BaseHTTPRequestHandler):
             if not q.get("same"):
                 CFG["cameras"][0].update(hide=q["areas"], hide_ask=False, hide_skip=0 if q["areas"] or q.get("undo") else now)
             r = {"ok": True, "config": CFG}
+        elif a == "save_hide_show":
+            CFG["cameras"][0]["hide_show"] = now if q["on"] else 0
+            r = {"ok": True, "config": CFG}
         elif a == "pictures_clear":
             r = {"ok": True, "n": 7}
         elif a == "save_consent":

@@ -68,7 +68,7 @@ case 'save_camera':
                'watch' => $old && isset($old['watch']) ? $old['watch'] : array(), 'onvif' => $old && !empty($old['onvif']),
                'motion' => $old && isset($old['motion']) ? $old['motion'] : null, 'focus' => $old && isset($old['focus']) ? $old['focus'] : null,
                'hide' => $old && isset($old['hide']) ? $old['hide'] : array(), 'hide_views' => $old && isset($old['hide_views']) ? $old['hide_views'] : array(),
-               'hide_skip' => !empty($old['hide_skip']) ? $old['hide_skip'] : 0, 'hide_ask' => $old ? !empty($old['hide_ask']) : true);          // no pictures are kept until the user has answered
+               'hide_skip' => !empty($old['hide_skip']) ? $old['hide_skip'] : 0, 'hide_ask' => $old ? !empty($old['hide_ask']) : true, 'hide_show' => !empty($old['hide_show']) && !empty($old['hide']) ? $old['hide_show'] : 0);          // no pictures are kept until the user has answered
     $list = array();
     foreach ($cfg['cameras'] as $o) {
         if ($o['id'] === $orig) { $list[] = $n; continue; }
@@ -122,10 +122,19 @@ case 'save_hide':                                          // public areas as po
     if (count($view) !== 576) $view = null;
     foreach ($cfg['cameras'] as &$c) if ($c['id'] === $id) {
         $same = !empty($in['same']);                       // the border still fits, only the light is different: one more view
-        if (!$same) { $c['hide'] = $areas; $c['hide_ask'] = false; $c['hide_skip'] = $areas || !empty($in['undo']) ? 0 : time(); }
+        if (!$same) { $c['hide'] = $areas; $c['hide_ask'] = false; $c['hide_skip'] = $areas || !empty($in['undo']) ? 0 : time(); if (!$areas) $c['hide_show'] = 0; }
         $old = $same && isset($c['hide_views']) && is_array($c['hide_views']) ? $c['hide_views'] : array();
         $c['hide_views'] = $view && !empty($c['hide']) ? array_slice(array_merge($old, array($view)), -6) : $old;
         if (!$same) foreach (array('last', 'preview', 'flash', 'raw') as $k) @unlink(KZ_RAM . "/{$k}_{$c['id']}.jpg");
+    }
+    unset($c);
+    save($cfg);
+
+case 'save_hide_show':                                     // the public area stays visible, the border still counts; only after a warning
+    foreach ($cfg['cameras'] as &$c) if ($c['id'] === str_in($in, 'id', 20)) {
+        if (!empty($in['on']) && empty($c['hide'])) fail('Zuerst die öffentliche Grenze festlegen');
+        $c['hide_show'] = !empty($in['on']) ? time() : 0;
+        foreach (array('last', 'preview', 'flash', 'raw') as $k) @unlink(KZ_RAM . "/{$k}_{$c['id']}.jpg");
     }
     unset($c);
     save($cfg);

@@ -37,7 +37,8 @@ def small(img):
 
 
 def area(cam):
-    """where movement counts: the own property, otherwise the search area, otherwise everything. Never the hidden public area"""
+    """where movement counts: the own property, otherwise the search area, otherwise everything. The public area only if the user
+    has confirmed that it stays visible: lettering of passing vehicles"""
     import cv2
     import numpy as np
     points = lambda poly: [np.array([[int(round(x * W)), int(round(y * H))] for x, y in poly], np.int32)]  # noqa: E731
@@ -48,7 +49,7 @@ def area(cam):
         x, y, w, h = worker.roi_pixels(cam.get("roi"), W * 16, H * 16)
         m[y // 16:(y + h + 15) // 16, x // 16:(x + w + 15) // 16] = 1
     for poly in cam.get("hide") or []:
-        cv2.fillPoly(m, points(poly), 0)
+        cv2.fillPoly(m, points(poly), 1 if cam.get("hide_show") else 0)
     m[:H // 20], m[-(H // 20):] = 0, 0                          # clock and name of the camera
     return m.astype(bool)
 

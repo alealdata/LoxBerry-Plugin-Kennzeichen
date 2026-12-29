@@ -123,7 +123,8 @@ function kz_restore($b, $now) {
         $n = array('id' => $id, 'name' => kz_text($c, 'name', 60) ?: $id, 'url' => $secret($url, $old ? $old['url'] : null), 'user' => kz_text($c, 'user', 100), 'password' => substr($secret(isset($c['password']) ? $c['password'] : '', $old && isset($old['password']) ? $old['password'] : null), 0, 200),
                    'roi' => $box(isset($c['roi']) ? $c['roi'] : null), 'zone' => $box(isset($c['zone']) ? $c['zone'] : null), 'ground' => kz_points(isset($c['ground']) ? $c['ground'] : array(), 3, 40) ?: null,
                    'video' => $secret($video, $old && !empty($old['video']) && kz_site($old['video']) === kz_site($video) ? $old['video'] : null), 'watch' => kz_topics(isset($c['watch']) ? $c['watch'] : array(), array('event', 'alarm', 'state')), 'onvif' => !empty($c['onvif']), 'motion' => null, 'focus' => null,
-                   'hide' => $hide, 'hide_views' => array_slice($views, -6), 'hide_skip' => !$hide && isset($c['hide_skip']) && is_numeric($c['hide_skip']) ? (int)$c['hide_skip'] : 0);
+                   'hide' => $hide, 'hide_views' => array_slice($views, -6), 'hide_skip' => !$hide && isset($c['hide_skip']) && is_numeric($c['hide_skip']) ? (int)$c['hide_skip'] : 0,
+                   'hide_show' => $hide && isset($c['hide_show']) && is_numeric($c['hide_show']) ? (int)$c['hide_show'] : 0);
         $n['hide_ask'] = !$hide && !$n['hide_skip'] && !empty($c['hide_ask']);
         if (isset($c['motion']) && is_array($c['motion'])) $n['motion'] = array('on' => !empty($c['motion']['on']), 'level' => isset($c['motion']['level']) ? max(1, min(3, (int)$c['motion']['level'])) : 2);
         if (isset($c['focus']) && is_array($c['focus'])) {

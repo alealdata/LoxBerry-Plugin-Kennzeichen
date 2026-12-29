@@ -43,7 +43,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.14"
+VERSION = "0.9.15"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -319,6 +319,16 @@ class Mqtt:
 
 class WorkerError(Exception):
     pass
+
+
+def has_border(cam):
+    """is it known what is public? A blackened area shows nothing, so it only counts while it is visible"""
+    return bool(cam.get("ground") or cam.get("hide_show") and cam.get("hide"))
+
+
+def public(cam, pos):
+    """on the road or on other people's ground"""
+    return bool(cam.get("hide_show")) and any(presence.inside(pos, a) for a in cam.get("hide") or []) or bool(cam.get("ground")) and not presence.inside(pos, cam["ground"])
 
 
 def view_key(cam):
@@ -674,7 +684,7 @@ class Daemon:
     def look_check(self):
         """the process that looks at the pictures runs exactly as long as a camera needs it"""
         go = self.cfg["enabled"] and not self.cfg["consent"]["ask"] and self.worker.installed()
-        keys = ("id", "url", "user", "password", "roi", "ground", "hide", "motion")
+        keys = ("id", "url", "user", "password", "roi", "ground", "hide", "hide_show", "motion")
         want = [dict({k: c.get(k) for k in keys}, focus={"watch": bool(focus.settings(c).get("watch"))}) for c in self.cfg["cameras"]
                 if go and (self.motion_on(c) or focus.settings(c).get("watch"))]
         x = self.looker
@@ -1182,7 +1192,7 @@ class Daemon:
                     learn_view(cam, res["light"])
                     log("INFO", "%s: Anderes Licht, aber die geparkten Autos stehen an derselben Stelle im Bild: Die öffentliche Grenze passt" % cid)
                 ok = vote.confirmed_known()
-                if cam.get("hide") and not c.turned:
+                if cam.get("hide") and not cam.get("hide_show") and not c.turned:
                     fixes = {i: [t.last[0], t.last[1], t.width] for i, t in tracks.items() if i in ok and i not in held and t.visible}
                 likely = self.likely(c, cam, soft, set(ok) | held, door or c.gate > t0 - GATE_S, vote)
                 tracks.update({i: soft[i]["track"] for i in likely})
@@ -1200,7 +1210,7 @@ class Daemon:
         unknown = {t: h for t, h in foreign.items() if not self.service_of([t])}      # adopted ones have their own values
         if not vote.confirmed_known() and unknown and source != "Nachkontrolle":
             text, h = max(unknown.items(), key=lambda kv: (kv[1]["hits"], kv[1]["conf"]))
-            road = cam.get("ground") and not any(presence.inside(p, cam["ground"]) for p in spots.get(text, [])[-1:])
+            road = has_border(cam) and all(public(cam, p) for p in spots.get(text, [])[-1:])
             self.report(c, 0, h, "" if road else text)            # no plates from the public road
             if not road and time.time() - c.said.get("unknown", 0) > 900:
                 c.said["unknown"] = time.time()
@@ -1557,11 +1567,11 @@ class Daemon:
         event, c.courier = lettering.courier_step(old, moving, still, there, res.get("place"), now)
         if event == "passed" and now - max(c.said.get("%s %s" % (k, moving[0]), 0) for k in ("delivered", "passed", "gone", "by")) < 900:
             event = ""                                         # on the way back, or turned round
-        ground = next((x.get("ground") for x in self.cfg["cameras"] if x["id"] == c.id), None)
+        cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), {})
         box, at = res.get("place"), [p for t in seen for p in (spots or {}).get(t, [])[-1:]]
         if box:                                                # where its wheels are
             at.append((box[0] + box[2] / 2.0, min(0.99, box[1] + box[3])))
-        where = ("own" if any(presence.inside(p, ground) for p in at) else "street") if ground and at else ""
+        where = ("street" if all(public(cam, p) for p in at) else "own") if has_border(cam) and at else ""
         if c.courier:
             c.courier.setdefault("where", where)
         text = ", ".join(said) if cfg["lettering"] else ""

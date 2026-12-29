@@ -145,8 +145,9 @@ class BasicOnce(urllib.request.HTTPBasicAuthHandler):
 
 
 def cover(img, cam):
-    """blackens the public areas the user has drawn, before anything else sees the picture"""
-    if cam.get("hide"):
+    """blackens the public areas the user has drawn, before anything else sees the picture. "hide_show": the user has confirmed that they stay
+    visible, then they are only a border"""
+    if cam.get("hide") and not cam.get("hide_show"):
         import cv2
         import numpy as np
         h, w = img.shape[:2]
@@ -155,10 +156,17 @@ def cover(img, cam):
     return img
 
 
+def own_ground(img, cam):
+    """for measuring sharpness and contrast: always without the public area, so that the usual values stay valid"""
+    return cover(img.copy(), dict(cam, hide_show=0)) if cam.get("hide_show") else img
+
+
 def turned(cam, view):
     """the camera looks somewhere else than when the areas were drawn: they are at the wrong place now"""
     if cam.get("hide_ask"):                                    # new camera: the user has not said yet what is public
         return True
+    if cam.get("hide_show"):                                   # nothing is hidden, so nothing can be uncovered by mistake
+        return False
     views = cam.get("hide_views") or []
     return bool(cam.get("hide") and views) and view is not None and not any(presence.same_view(v, view) for v in views)
 
@@ -441,7 +449,7 @@ def stands(p, expect, vehicles, w, h):
     return False
 
 
-def save_picture(img, found, out, vehicles=None, tolerant=True, show_unknown=True, expect=None):
+def save_picture(img, found, out, vehicles=None, tolerant=True, show_unknown=True, expect=None, cam=None):
     """JPEG with a frame around every plate (green = own vehicle, orange = other); foreign plates are made unreadable on request"""
     import cv2
     img, w = img.copy(), img.shape[1]
@@ -453,6 +461,10 @@ def save_picture(img, found, out, vehicles=None, tolerant=True, show_unknown=Tru
             if part.size:
                 part[:] = part.mean(axis=(0, 1))
         cv2.rectangle(img, (x1 - 3, y1 - 3), (x2 + 3, y2 + 3), (0, 200, 0) if own else (0, 140, 255), max(2, w // 800))
+    if cam and cam.get("hide_show"):                           # the border itself stays visible
+        import numpy as np
+        for area in cam.get("hide") or []:
+            cv2.polylines(img, [np.array([[int(round(x * w)), int(round(y * img.shape[0]))] for x, y in area], np.int32)], True, (0, 140, 255), max(2, w // 800))
     if w > 1600:
         img = cv2.resize(img, (1600, int(img.shape[0] * 1600.0 / w)), interpolation=cv2.INTER_AREA)
     write_jpeg(img, out, 82)
@@ -717,7 +729,7 @@ def scan(req, requests):
         SHOTS.clear()
     elif req.get("out") and st["best"]:
         try:
-            save_picture(st["best"][1], st["best"][2], req["out"], vehicles, tolerant, bool(req.get("show_unknown")), req.get("expect"))
+            save_picture(st["best"][1], st["best"][2], req["out"], vehicles, tolerant, bool(req.get("show_unknown")), req.get("expect"), cam)
         except (OSError, CameraError):
             pass                                              # the result counts, not the picture
     end = LAST["final"] if LAST["final"] is not None else LAST["first"]
@@ -817,6 +829,7 @@ def sharpness(img, cam):
     Name and clock written into the picture are always sharp and do not count, neither does the hidden area. None: nothing to see"""
     import cv2
     import numpy as np
+    img = own_ground(img, cam)
     h, w = img.shape[:2]
     x, y, rw, rh = roi_pixels(cam.get("roi"), w, h)
     y, y1 = max(y, int(0.06 * h)), min(y + rh, int(0.94 * h))
@@ -838,6 +851,7 @@ def clearness(img, cam):
     Measured without the text in the picture and the hidden area. None: nothing to see"""
     import cv2
     import numpy as np
+    img = own_ground(img, cam)
     small = cv2.resize(img, (640, max(32, int(640.0 * img.shape[0] / img.shape[1]))), interpolation=cv2.INTER_AREA)
     part = small[int(0.06 * small.shape[0]):int(0.94 * small.shape[0])]
     night = (part.max(axis=2).astype(int) - part.min(axis=2)).mean() < 5
@@ -905,7 +919,7 @@ def picture(req, _requests):
         t = time.time()
         out["plates"] = find_plates(a, img, req)
         out["ms"] = int((time.time() - t) * 1000)
-    save_picture(img, out["plates"], req["out"], req.get("vehicles"), bool(req.get("tolerant", True)))
+    save_picture(img, out["plates"], req["out"], req.get("vehicles"), bool(req.get("tolerant", True)), cam=cam)
     return out
 
 

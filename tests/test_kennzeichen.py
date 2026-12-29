@@ -1646,6 +1646,27 @@ class Movement(unittest.TestCase):
         self.assertGreaterEqual(long, 6)
         self.assertLess(drove, 5.5)
 
+    def test_show(self):
+        """blackened, or only a border that is drawn into the picture"""
+        import cv2
+        import numpy as np
+        img = np.random.RandomState(1).randint(60, 200, (900, 1600, 3), np.uint8)
+        cam = {"hide": [[[0, 0], [1, 0], [1, .5], [0, .5]]], "hide_views": [[1] * 576]}
+        show = dict(cam, hide_show=1)
+        self.assertEqual(int(worker.cover(img.copy(), cam)[:440].max()), 0)
+        self.assertTrue((worker.cover(img.copy(), show) == img).all())
+        view = list(np.random.RandomState(2).randint(0, 255, 576))
+        self.assertEqual((worker.turned(cam, view), worker.turned(show, view), worker.turned(dict(show, hide_ask=True), view)), (True, False, True))
+        for f in (worker.sharpness, worker.clearness):                       # the usual values stay valid
+            self.assertEqual(f(worker.cover(img.copy(), cam), cam), f(img.copy(), show))
+        out = os.path.join(TMP, "b.jpg")
+        grey = np.full((900, 1600, 3), 100, np.uint8)
+        worker.save_picture(grey, [], out, cam=show)
+        self.assertGreater(int(cv2.imread(out)[450, 800, 2]), 180)
+        worker.save_picture(grey, [], out, cam=cam)
+        self.assertLess(int(cv2.imread(out)[450, 800, 2]), 120)
+        self.assertEqual([bool(kz_watch.area(c)[10, 80]) for c in (cam, show)], [False, True])
+
     def test_clear(self):
         import cv2
         import numpy as np
@@ -1932,6 +1953,23 @@ class Watch(unittest.TestCase):
         c.gate = 0                                                                          # only a button
         d.scan("einfahrt", "Auslöser Taste")
         self.assertEqual((self.asked[1]["seconds"], self.asked[1]["stay"]), (40, 0))
+
+    def test_border(self):
+        """the public area may be visible: the border still tells what is on the road"""
+        area = [[0, 0], [1, 0], [1, .5], [0, .5]]
+        road, yard = (.5, .3), (.5, .8)
+        for cam, has, a, b in (({}, False, False, False), ({"hide": [area]}, False, False, False), ({"hide": [area], "hide_show": 1}, True, True, False),
+                               ({"ground": [[0, .5], [1, .5], [1, 1], [0, 1]]}, True, True, False)):
+            self.assertEqual((kz.has_border(cam), kz.public(cam, road), kz.public(cam, yard)), (has, a, b))
+        d, c = self.make()
+        d.cfg["cameras"][0].update(hide=[area], hide_show=1)
+        d.worker.call = lambda *a: {"ok": True}
+        said = []
+        d.remember_unknown = lambda c, seen, text: said.append(seen)
+        with mock.patch.object(kz, "ocr_ready", lambda: True):
+            for p in (road, yard):
+                d.look_for_courier(c, 1, {"W99999X": 1}, spots={"W99999X": [p]})
+        self.assertEqual(said, [{}, {"W99999X": 1}])                                         # no plates from the road
 
     def test_blind(self):
         """nothing gets lost while the lettering is read; the garage door cuts another recognition short"""
