@@ -293,8 +293,16 @@ case 'focus_test':
 case 'focus':
     out(kz_cli(empty($in['ok']) ? 'focus' : 'focus-ok', array('camera' => str_in($in, 'id', 20)), 10));
 
-case 'tune':                                               // picture settings of the camera: test, apply, back
-    $do = array('test' => 'tune', 'dark' => 'tune-dark', 'light' => 'tune-light', 'day' => 'tune-day', 'set' => 'tune-set', 'undo' => 'tune-undo', 'dayset' => 'tune-day-set', 'dayundo' => 'tune-day-undo');
+case 'tune':                                               // picture settings of the camera: test, apply, back, own values
+    if (str_in($in, 'do') === 'own') {
+        $mode = str_in($in, 'mode');
+        $keys = $mode === 'dark' ? array('wdr' => array(0, 1), 'ir' => array(0, 100), 'iso' => array(1, 32)) : array('dwdr' => array(0, 1), 'diso' => array(1, 32));
+        if (!in_array($mode, array('dark', 'light', 'day'), true)) fail('Unbekannt');
+        $v = array();
+        foreach ($keys as $k => $r) if (isset($in['values'][$k])) $v[] = $k . '=' . (int)num($in['values'][$k], $r[0], $r[1], array('ir' => 'Infrarot-Stärke', 'iso' => 'ISO-Obergrenze', 'diso' => 'ISO-Obergrenze')[$k] ?? 'WDR');
+        out(kz_cli('tune-own', array('camera' => str_in($in, 'id', 20), 'values' => $mode . ' ' . implode(',', $v)), 10));
+    }
+    $do = array('test' => 'tune', 'dark' => 'tune-dark', 'light' => 'tune-light', 'day' => 'tune-day', 'set' => 'tune-set', 'undo' => 'tune-undo', 'dayset' => 'tune-day-set', 'dayundo' => 'tune-day-undo', 'read' => 'tune-read');
     out(kz_cli(isset($in['do'], $do[(string)$in['do']]) ? $do[(string)$in['do']] : fail('Unbekannt'), array('camera' => str_in($in, 'id', 20)), 10));
 
 case 'onvif_test':

@@ -22,6 +22,7 @@ VALUES = {"wdr": ("getvideoattr", "setvideoattr", "wdrmodenight", 0, 1),
 NAMES = {"wdr": "WDR bei Nacht", "ir": "Infrarot-Stärke", "iso": "ISO-Obergrenze", "dwdr": "WDR", "diso": "ISO-Obergrenze"}
 KEYS = {"night": ("wdr", "ir", "iso"), "day": ("dwdr", "diso")}
 MODES = {"dark": "Dunkelheit", "light": "Scheinwerfer", "day": "Tageslicht"}
+PART = {"dark": "night", "light": "day", "day": "day"}
 DRIFT = 0.15                                                   # the same values read this differently: the light has changed
 NO_RIGHT = ("Kamera erlaubt diesem Benutzer das Ändern der Bildeinstellungen nicht. Trage bei „Zugang zum Steuern und für ONVIF“ einen "
             "Benutzer ein, der Einstellungen ändern darf")
@@ -95,6 +96,34 @@ def mode(night, ts):
     if -8 < h < 3:
         raise focus.FocusError("In der Dämmerung ändert sich das Licht zu schnell. Bitte bei Tageslicht oder nach Einbruch der Dunkelheit testen")
     return "day" if h >= 3 else "light"
+
+
+def colour(ts):
+    """The camera has only one set of values for the colour picture; the plugin exchanges it: which one is due now?"""
+    return "day" if sun(ts) >= -3 else "light"
+
+
+def recommended(d):
+    """d: what is known about a camera (tune.json). -> {light: the values that were read best there}, the ones of before if nothing is clearly better"""
+    out, n = {}, d.get("night") or {}
+    if n.get("rows"):
+        out["dark"] = dict(n.get("old") or {}, **(n.get("found") or {}))
+    for m, x in ((d.get("day") or {}).get("modes") or {}).items():
+        rows = [r for r in x.get("rows") or [] if r.get("values")]
+        if rows:
+            top = max(rows, key=lambda r: r["score"])          # the first of equals: the fewest changes
+            out[m] = (top if top["score"] > rows[0]["score"] + 2 * GAIN else rows[0])["values"]
+    return out
+
+
+def own_values(mode, text):
+    """"dwdr=0,diso=8" -> only what belongs to this light and is within the limits"""
+    out = {}
+    for x in text.split(","):
+        k, _, n = x.partition("=")
+        if k in KEYS[PART[mode]] and n.isdigit():
+            out[k] = min(VALUES[k][4], max(VALUES[k][3], int(n)))
+    return out
 
 
 def words(values):

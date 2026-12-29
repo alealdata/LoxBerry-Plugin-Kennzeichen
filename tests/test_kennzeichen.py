@@ -1487,6 +1487,71 @@ class Focus(unittest.TestCase):
         self.assertIn("Licht geändert", c.tune["text"])
         self.assertEqual((cam.v["diso"], cam.v["dwdr"]), (8, 1))
 
+    def test_tune_own(self):
+        """values of the user for each light; the set for the colour picture is exchanged with the sun"""
+        import re
+        T = kz.tune
+        self.assertEqual(T.own_values("dark", "ir=300,dwdr=1,iso=0,x=1"), {"ir": 100, "iso": 1})
+        self.assertEqual([T.colour(t) for t in (1798455600, 1798485600)], ["day", "light"])
+        self.assertTrue(re.match(kz.OWN_RE, "light dwdr=0,diso=12") and re.match(kz.OWN_RE, "dark "))
+        self.assertFalse(re.match(kz.OWN_RE, "light diso=1;x") or re.match(kz.OWN_RE, "zurück "))
+
+        class Cam:
+            v, broken = {"wdr": 0, "ir": 40, "iso": 6, "dwdr": 1, "diso": 8}, False
+            def read(self): return dict(self.v)
+            def write(self, values):
+                if self.broken:
+                    raise kz.focus.FocusError("Kamera antwortet nicht")
+                self.v.update(values)
+        cam, start, due = Cam(), dict(Cam.v), ["light"]
+        cam.v = dict(start)
+        if os.path.exists(kz.TUNE_FILE):
+            os.remove(kz.TUNE_FILE)
+        d, c = self.daemon()
+        for o, k, v in ((T, "Camera", lambda _c: cam), (T, "colour", lambda ts: due[0]), (kz.focus, "way", lambda _c: "instar")):
+            self.addCleanup(setattr, o, k, getattr(o, k)); setattr(o, k, v)
+
+        def check():
+            d.tune_ts = c.tune_next = 0
+            d.tune_check()
+            jobs = self.jobs(d)
+            for j in jobs:
+                d.do_tune("e", j)
+            return jobs
+        self.jobs(d)
+        self.assertEqual((check(), c.tune["now"], check()), (["Kamerawerte lesen"], start, []))
+        d.do_tune("e", "Kamerawerte eigene day dwdr=0,diso=4")               # it is dark: kept, not written yet
+        self.assertEqual((c.tune["ok"], c.tune["own"], cam.v), (True, {"day": {"dwdr": 0, "diso": 4}}, start))
+        d.do_tune("e", "Kamerawerte eigene light dwdr=1,diso=20")
+        d.do_tune("e", "Kamerawerte eigene dark ir=30")
+        self.assertEqual(cam.v, dict(start, diso=20, ir=30))
+        self.assertEqual(check(), [])
+        due[0], cam.broken = "day", True
+        self.assertEqual((check(), c.tune["ok"]), (["Kamerawerte Licht"], False))
+        cam.broken = False
+        self.assertEqual((check(), cam.v["dwdr"], cam.v["diso"], check()), (["Kamerawerte Licht"], 0, 4, []))
+        d.do_tune("e", "Kamerawerte eigene day ")                            # back, the others stay
+        self.assertEqual((cam.v, sorted(c.tune["own"])), (dict(start, ir=30), ["dark", "light"]))
+        d.do_tune("e", "Kamerawerte eigene light ")
+        d.do_tune("e", "Kamerawerte eigene dark ")
+        self.assertEqual((cam.v, c.tune["own"], c.tune["base"]), (start, {}, {}))
+        # a proposal replaces the own values, going back brings the ones of before
+        rows = lambda *s: [{"values": {"diso": 8 + i}, "score": x} for i, x in enumerate(s)]  # noqa: E731
+        self.assertEqual(T.recommended({"night": {"rows": [1], "old": {"ir": 100, "iso": 8}, "found": {"iso": 6}}, "day": {"modes": {"light": {"rows": rows(.5, .9, .9)}, "day": {"rows": rows(.9, .91)}}}}),
+                         {"dark": {"ir": 100, "iso": 6}, "light": {"diso": 9}, "day": {"diso": 8}})
+        self.assertEqual(T.recommended({}), {})
+        kz.write_json(kz.TUNE_FILE, {"e": {"day": {"first": {"dwdr": 1, "diso": 8}, "modes": {"day": {"rows": [{"values": {"dwdr": 1, "diso": 8}, "score": .5, "text": ""}, {"values": {"dwdr": 1, "diso": 12}, "score": .9, "text": ""}]}}}}})
+        d.do_tune("e", "Kamerawerte eigene day dwdr=0,diso=4")
+        d.do_tune("e", "Kamerawerte Tag")
+        self.assertEqual((cam.v, c.tune["own"], c.tune["day"]["old"]), (dict(start, diso=12), {}, {"dwdr": 0, "diso": 4}))
+        d.do_tune("e", "Kamerawerte Tag zurück")
+        self.assertEqual((cam.v["dwdr"], cam.v["diso"]), (0, 4))
+        os.makedirs(kz.QUEUE_DIR, exist_ok=True)
+        with open(os.path.join(kz.QUEUE_DIR, "tuneown.e"), "w") as f:
+            f.write("light diso=9")
+        d.read_queue()
+        self.assertEqual(self.jobs(d), ["Kamerawerte eigene light diso=9"])
+
     def test_tune_instar(self):
         url, log = self.serve()
         cam = {"id": "e", "url": url, "focus": {"user": "steuern", "password": "pw"}}

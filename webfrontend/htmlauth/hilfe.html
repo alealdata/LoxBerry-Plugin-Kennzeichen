@@ -48,8 +48,9 @@
 <ol><li>Reiter <a href="index.php?tab=cameras">Kameras</a> → „Öffentliche Grenze festlegen“ → „Grenze zeichnen“.</li>
 <li>Die Grenze Punkt für Punkt anklicken, von einem Bildrand zum anderen, dann „Grenze fertig“.</li>
 <li>Auf die öffentliche Seite tippen, sie wird schwarz.</li>
-<li>Punkte bei Bedarf verschieben, weitere Bereiche ergänzen (höchstens 6), „Speichern“.</li></ol>
-<ul><li><b>Fläche mitten im Bild</b>, z. B. ein Nachbarfenster: rundherum klicken und zum Schluss wieder auf den ersten Punkt.</li>
+<li>Bei Bedarf verschieben, weitere Bereiche ergänzen (höchstens 6), „Speichern“.</li></ol>
+<ul><li><b>Verschieben:</b> Linie oder Fläche anfassen und ziehen, dann bewegt sich die ganze Grenze. Ziehst du an einem Punkt, bewegt sich nur er. Die Enden bleiben am Bildrand. Gilt erst nach „Speichern“.</li>
+<li><b>Fläche mitten im Bild</b>, z. B. ein Nachbarfenster: rundherum klicken und zum Schluss wieder auf den ersten Punkt.</li>
 <li><b>Platz lassen:</b> Ein Auto an der Grenze ragt im Bild nach oben über sie hinaus.</li>
 <li><b>Zusteller:</b> Wer nur auf der gesperrten Straße vorbeifährt, wird nicht mehr erkannt. „Vorbeigefahren, nichts dabei“ entfällt dann. Zustellungen auf deinem Grund werden weiter gemeldet.</li>
 <li><b>Schriftzüge auch auf der Straße lesen:</b> Klicke bei der <a href="index.php?tab=cameras">Kamera</a> auf „Schwärzung aufheben“ und bestätige die Warnung. Die Grenze gilt weiter und ist im Bild als Linie zu sehen: Kennzeichen von der Straße speichert das Plugin nicht, und das Protokoll zeigt „auf der Straße“. Passanten sind dann aber auf Bildern zu sehen. „Wieder schwärzen“ macht das rückgängig.</li>
@@ -62,6 +63,7 @@
 <tr><td><b>Suchbereich</b> (grün)</td><td>Hier wird zuerst gesucht. Je kleiner, desto schneller.</td><td>Rechteck ziehen</td></tr>
 <tr><td><b>Garage</b> (blau)</td><td>Verschwindet ein Fahrzeug hier, gilt es weiter als da. Das Tor kann es ja verdecken.</td><td>Rechteck ziehen, samt der Einfahrt davor</td></tr>
 <tr><td><b>Grundstück</b> (gelb)</td><td>Alles außerhalb gilt als Straße: Dort ist kein Auto zu Hause, und fremde Kennzeichen werden dort nie gespeichert.</td><td>Ecken anklicken, dann „Fertig“</td></tr></table>
+<p><b>Verschieben:</b> Bereich auswählen, in der Mitte anfassen und ziehen. An Rand oder Ecke gezogen, ändern Suchbereich und Garage die Größe. Beim Grundstück ziehst du einzelne Ecken oder an einer Linie das Ganze. Gespeichert wird beim Loslassen.</p>
 <p>Schwenkst du die Kamera, passen Garage und Grundstück nicht mehr. Das Plugin sucht dann im ganzen Bild nach deinen Fahrzeugen, ändert die Anwesenheit aber nur mit Beleg. Zeichne die Bereiche nach einer dauerhaften Änderung neu.</p>
 </section>
 
@@ -89,8 +91,9 @@
 <ol><li>Der Kamerabenutzer muss Einstellungen ändern dürfen. Darf er das nicht, bei „Zugang zum Steuern und für ONVIF“ einen anderen eintragen und speichern.</li>
 <li>Beim passenden Licht auf „Testen“ klicken: „Dunkelheit“, „Scheinwerfer“ oder „Tageslicht“. Mindestens ein eigenes Auto muss sichtbar geparkt und als „da“ erkannt sein. Der Test dauert zwei bis drei Minuten.</li>
 <li>Bei den anderen beiden wiederholen. „Scheinwerfer“ heißt: abends mit eingeschalteten Scheinwerfern am Haus, nicht die am Auto. Passt das Licht nicht zum gewählten Test, sagt das Plugin, was zu tun ist.</li>
-<li>Vorschlag ansehen und auf Wunsch „Übernehmen“ anklicken. Die Werte bleiben dann dauerhaft in der Kamera.</li></ol>
-<ul><li><b>Zwei Sätze von Werten:</b> Die Kamera speichert Werte für die Nacht (Schwarzweißbild mit Infrarot) und für den Tag (Farbbild). Der Satz für den Tag gilt auch abends, wenn die Scheinwerfer am Haus ein Farbbild ermöglichen. Deshalb schlägt das Plugin dafür nur Werte vor, die bei keinem getesteten Licht schlechter sind als bisher.</li>
+<li>Der Wert, mit dem deine Kennzeichen am sichersten gelesen wurden, ist als „empfohlen“ markiert, auch bei den Messwerten. „Übernehmen“ stellt ihn für dieses Licht ein.</li></ol>
+<ul><li><b>Selbst einstellen:</b> „Einstellen“ neben „Dunkelheit“, „Scheinwerfer“ oder „Tageslicht“ öffnet die Werte für dieses Licht. „Empfehlung eintragen“ füllt sie aus dem Test aus. Für „Scheinwerfer“ und „Tageslicht“ hat die Kamera nur einen gemeinsamen Speicher. Das Plugin stellt ihn deshalb bei Einbruch der Dunkelheit und am Morgen um, nach dem Sonnenstand.</li>
+<li><b>Zwei Sätze von Werten:</b> Die Kamera speichert Werte für die Nacht (Schwarzweißbild mit Infrarot) und für den Tag (Farbbild). Der Satz für den Tag gilt auch abends, wenn die Scheinwerfer am Haus ein Farbbild ermöglichen. Sind für beide eigene Werte gespeichert, wechselt das Plugin sie selbst.</li>
 <li><b>Was getestet wird:</b> bei Dunkelheit WDR, Stärke des Infrarotlichts und ISO-Obergrenze, sonst WDR und ISO-Obergrenze. Andere Einstellungen bleiben unverändert.</li>
 <li><b>Während des Tests</b> soll das Licht gleich bleiben. Bewegungsalarme wertet das Plugin erst danach aus. Bewegt sich das Garagentor, bricht es den Test ab und stellt die alten Werte ein. In der Dämmerung testet es nicht.</li>
 <li><b>Zurück:</b> „Werte zurücksetzen“ stellt deine alten Werte wieder ein. Fällt während des Tests der Strom oder das Netz aus, holt das Plugin das von selbst nach.</li>

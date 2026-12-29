@@ -133,12 +133,18 @@ class H(BaseHTTPRequestHandler):
             r = {"ok": True, "backup": {"type": "kennzeichen-sicherung", "format": 1, "ts": now, "config": CFG, "journal": []}}
         elif a == "restore":
             r = {"ok": True, "config": CFG, "missing": ["Einfahrt"]}
+        elif a == "tune" and q["do"] == "own":
+            print(json.dumps(q), flush=True)
+            v = {k: int(n) for k, n in q["values"].items()}
+            own = dict(TU.get("own") or {}, **{q["mode"]: v})
+            TU.update(ok=True, busy=False, text="Werte gespeichert", own={m: x for m, x in own.items() if x}, base={"day": {"dwdr": 1, "diso": 8}})
+            r = {"ok": True}
         elif a == "tune":
-            rows = [{"text": "WDR ein, ISO-Obergrenze 8", "score": .62}, {"text": "WDR aus, ISO-Obergrenze 8", "score": .7}, {"text": "WDR aus, ISO-Obergrenze 12", "score": .94}]
+            rows = [{"text": "WDR ein, ISO-Obergrenze 8", "score": .62, "values": {"dwdr": 1, "diso": 8}}, {"text": "WDR aus, ISO-Obergrenze 8", "score": .7, "values": {"dwdr": 0, "diso": 8}}, {"text": "WDR aus, ISO-Obergrenze 12", "score": .94, "values": {"dwdr": 0, "diso": 12}}]
             night = {"ts": now, "rows": [{"text": "wie bisher", "score": .89}, {"text": "ISO-Obergrenze 6", "score": 1}], "found": {"iso": 6}, "old": {"iso": 8}, "applied": True}
             day = {"found": {"dwdr": 0, "diso": 12}, "old": {"dwdr": 1, "diso": 8}, "applied": q["do"] == "dayset", "modes": {"light": {"ts": now, "rows": rows}}}
             TU.clear()
-            TU.update(ok=True, busy=False, text="Test „Scheinwerfer“ fertig. Es gelten wieder die Werte von vorher" if q["do"] in ("dark", "light", "day") else "Erledigt", night=night, day=day)
+            TU.update(best={"dark": {"wdr": 0, "ir": 100, "iso": 6}, "light": {"dwdr": 0, "diso": 12}}, now={"wdr": 0, "ir": 100, "iso": 8, "dwdr": 1, "diso": 8}, ok=True, busy=False, text="Test „Scheinwerfer“ fertig. Es gelten wieder die Werte von vorher" if q["do"] in ("dark", "light", "day") else "Erledigt", night=night, day=day)
             r = {"ok": True}
         elif a == "focus":
             r = {"ok": True}

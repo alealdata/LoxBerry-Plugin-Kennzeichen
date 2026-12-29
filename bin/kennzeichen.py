@@ -43,7 +43,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.15"
+VERSION = "0.9.16"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -67,6 +67,7 @@ VIEWS_FILE = os.path.join(DATADIR, "views.json")              # what the camera 
 TUNE_FILE = os.path.join(DATADIR, "tune.json")                # picture settings of the camera: old values, proposal
 FOCUS_FILE = os.path.join(DATADIR, "focus.json")              # usual sharpness of each camera by day and by night
 TUNE_WAIT_S = 5
+OWN_RE = r"^(?:dark|light|day) (?:[a-z]+=[0-9]{1,3},?){0,3}$"       # values of the user for one light
 TESTS = {"Kameratest": "", "Kameratest dark": "dark", "Kameratest light": "light", "Kameratest day": "day"}
 SOFT_CONF = 0.5                                                # readings of an own plate below that are worthless
 IDLE_MAX, IDLE_S, IDLE_LONG_S = 3, 20, 120                    # alarms without a result before the next one waits, by how much more each time
@@ -537,6 +538,7 @@ class Camera:
         self.opened = {}
         self.idle, self.late, self.done = 0, 0, 0              # alarms of the camera without any result in a row, one put off, end of the last scan
         self.tuned_at = 0
+        self.tune_next, self.tune_read = 0, False              # when the values of the camera are looked at again; already read
         self.tune = {}                                         # test of the picture settings, for the page
         self.look, self.focus, self.blur = {}, {}, 0           # movement in the picture, sharpness for the page, blurred readings in a row
         self.gate, self.gates = 0, []                          # last movement of the garage door, and the ones before
@@ -820,7 +822,7 @@ class Daemon:
         {"testing": values to put back, "night": {old, found, rows, applied, ...}, "day": {first, applied, modes: {light, day}}}"""
         d = read_json(TUNE_FILE, {}) or {}
         x = d.get(cid) or {}
-        if x and not any(k in x for k in ("night", "day")):       # 0.9.10 and 0.9.11 knew only the night
+        if any(k in x for k in ("old", "found", "rows", "applied")):       # 0.9.10 and 0.9.11 knew only the night
             old = x.pop("testing", None)
             x = {"night": x} if not old else {"night": {}, "testing": x.get("old") or {}}
         if change:
@@ -836,12 +838,13 @@ class Daemon:
         n, y = d.get("night") or {}, d.get("day") or {}
         c.tune = {"busy": False, "text": "", "ok": True, "testing": d.get("testing") is not None, "night": n,
                   "day": dict(y, found=y.get("applied") or tune.best_day({m: x["rows"] for m, x in (y.get("modes") or {}).items()}, y.get("first") or {}))}
+        c.tune.update(best=tune.recommended(d), own=d.get("own") or {}, base=d.get("base") or {}, now=d.get("now") or {})
         c.tune.update(change)
 
     def ask_tune(self, cid, what):
         c = self.cams.get(cid)
         if c and not c.tune.get("busy"):
-            self.tune_state(c, busy=True, text="Test startet" if what in TESTS else "Alte Werte werden eingestellt" if what.endswith("zurück") else "Werte werden übernommen")
+            self.tune_state(c, busy=True, text="Test startet" if what in TESTS else "Werte werden gelesen" if what == "Kamerawerte lesen" else "Alte Werte werden eingestellt" if what.endswith("zurück") else "Werte werden übernommen")
             self.jobs.put((cid, what))
 
     def tune_check(self):
@@ -852,14 +855,26 @@ class Daemon:
         for c in list(self.cams.values()):
             if self.tuned(c.id).get("testing") is not None:
                 self.ask_tune(c.id, "Kameratest zurück")
-            elif not c.tune:
+                continue
+            if not c.tune:
                 self.tune_state(c)
+            cam, d = next((x for x in self.cfg["cameras"] if x["id"] == c.id), None), self.tuned(c.id)
+            if not cam or focus.way(cam) != "instar" or c.tune.get("busy") or time.time() < c.tune_next:
+                continue
+            c.tune_next = time.time() + 600                        # not every minute if the camera does not answer
+            if any(m in (d.get("own") or {}) for m in ("light", "day")) and d.get("lit") != tune.colour(time.time()):
+                self.ask_tune(c.id, "Kamerawerte Licht")
+            elif not c.tune_read:
+                self.ask_tune(c.id, "Kamerawerte lesen")
+            else:
+                c.tune_next = 0
 
     def do_tune(self, cid, what):
         c, cam = self.cams.get(cid), next((x for x in self.cfg["cameras"] if x["id"] == cid), None)
         if not c or not cam or self.cfg["consent"]["ask"]:
             return
         text, ok, part = "", True, "day" if "Tag" in what else "night"
+        quiet = what in ("Kamerawerte lesen", "Kamerawerte Licht")
         try:
             ctl = tune.Camera(cam)
             d = self.tuned(cid)
@@ -871,8 +886,15 @@ class Daemon:
                 ctl.write(d.get("testing") or {})
                 self.tuned(cid, testing=None)
                 text = "Die alten Werte gelten wieder"
+            elif what == "Kamerawerte lesen":
+                pass
+            elif what == "Kamerawerte Licht" or what.startswith("Kamerawerte eigene "):
+                if d.get("testing") is not None:
+                    raise focus.FocusError("Zuerst müssen die alten Werte zurückgestellt werden")
+                text = self.tune_own(cid, ctl, d, what)
             elif what.endswith("zurück"):
-                ctl.write((d.get(part) or {}).get("old") or {})
+                ctl.write(dict((d.get("base") or {}).get(part) or {}, **((d.get(part) or {}).get("old") or {})))
+                self.drop_own(cid, part)
                 self.tuned(cid, part, applied=None, old=None, **({"found": None, "rows": None} if part == "night" else {}))
                 text = "Die alten Werte gelten wieder"
             else:
@@ -880,24 +902,67 @@ class Daemon:
                 found = c.tune[part].get("found")
                 if not found:
                     raise focus.FocusError("Zuerst testen")
+                # by day the proposal was measured together with the other values of "first"; own values may apply at the moment
+                new = dict((d.get("day") or {}).get("first") or {}, **found) if part == "day" else found
                 if not (d.get(part) or {}).get("applied"):
                     now = ctl.read()                           # what applies now, not at the time of the test
-                    self.tuned(cid, part, old={k: now[k] for k in found if k in now}, applied=found if part == "day" else True)
-                ctl.write(found)
+                    self.tuned(cid, part, old={k: now[k] for k in new if k in now}, applied=found if part == "day" else True)
+                ctl.write(new)
+                self.drop_own(cid, part)
                 text = "Neue Werte übernommen"
-            if what not in TESTS:                           # the usual sharpness is another one now
+            try:
+                self.tuned(cid, now=ctl.read())
+                c.tune_read = True
+            except focus.FocusError:
+                if what == "Kamerawerte lesen":
+                    raise
+            if what not in TESTS and not quiet:             # the usual sharpness is another one now
                 self.sharp.pop(cid, None)
                 self.save_sharp()
-            log("INFO", "%s: Kamerawerte: %s" % (cid, text))
+            if text:
+                log("INFO", "%s: Kamerawerte: %s" % (cid, text))
+            text = "" if quiet else text
         except (focus.FocusError, WorkerError, OSError) as e:
             ok, text = False, str(e) if not isinstance(e, OSError) else "Werte nicht speicherbar"
             if self.tuned(cid).get("testing") is not None:
                 text += ". Die alten Werte sind noch nicht zurückgestellt, das Plugin versucht es jede Minute wieder"
-            log("WARNING", "%s: Kamerawerte: %s" % (cid, text))
+            if what != "Kamerawerte lesen":                    # tried again and again, the page shows it
+                log("WARNING", "%s: Kamerawerte: %s" % (cid, text))
         finally:
             self.tune_state(c, ok=ok, text=text)
             c.tuned_at = time.time()
             c.recheck = sorted(c.recheck + [time.time() + 5])       # alarms were ignored meanwhile
+
+    def tune_own(self, cid, ctl, d, what):
+        """Values the user has set for one light; "" = back to those of before. The camera only has one set for the colour picture,
+        so the values for floodlight and daylight are exchanged when it gets dark or light (tune_check)"""
+        own, base, due = dict(d.get("own") or {}), dict(d.get("base") or {}), tune.colour(time.time())
+        if what == "Kamerawerte Licht":
+            ctl.write(dict(base.get("day") or {}, **(own.get(due) or {})))
+            self.tuned(cid, lit=due)
+            return "Werte für %s eingestellt" % tune.MODES[due]
+        mode, _, text = what[len("Kamerawerte eigene "):].partition(" ")
+        part, new = tune.PART[mode], tune.own_values(mode, text)
+        if not new and mode not in own:
+            return "Es gelten schon die Werte von vorher"
+        if part not in base:
+            now = ctl.read()
+            base[part] = {k: now[k] for k in tune.KEYS[part] if k in now}
+            self.tuned(cid, base=base)
+        new = {k: n for k, n in new.items() if k in base[part]}
+        own.pop(mode, None)
+        if new:
+            own[mode] = new
+        ctl.write(dict(base[part], **(own.get("dark" if part == "night" else due) or {})))
+        if not any(tune.PART[m] == part for m in own):
+            base.pop(part)
+        self.tuned(cid, own=own, base=base, **({"lit": due} if part == "day" else {}))
+        return "Werte für %s %s" % (tune.MODES[mode], "gespeichert: " + tune.words(new) if new else "zurückgesetzt")
+
+    def drop_own(self, cid, part):
+        d = self.tuned(cid)
+        if part in (d.get("base") or {}):
+            self.tuned(cid, own={m: v for m, v in (d.get("own") or {}).items() if tune.PART[m] != part}, base={p: v for p, v in d["base"].items() if p != part})
 
     def tune_test(self, c, cam, ctl, want=""):
         """want: the light the user has chosen, empty = whatever there is now"""
@@ -947,7 +1012,7 @@ class Daemon:
             if night:
                 x = tune.run(ctl, old, measure, stop, tell=tell)
             else:
-                first = d.get("first") if d.get("applied") or (d.get("first") or {}) == old else None      # values changed by hand: start anew
+                first = d.get("first") if d.get("applied") or (d.get("first") or {}) == old or "day" in (self.tuned(c.id).get("base") or {}) else None      # values changed by hand: start anew
                 rows = tune.run_day(ctl, old, first or old, measure, check, tell=tell)
         finally:
             now = ctl.read()
@@ -963,8 +1028,8 @@ class Daemon:
         for row in rows:
             log("INFO", "%s: Kamerawerte (%s): %s: %d %%" % (c.id, tune.MODES[mode], row["text"], round(100 * row["score"])))
         self.tune_state(c, busy=True)
-        better = c.tune[part].get("found") and not c.tune[part].get("applied")
-        return "Test „%s“ fertig. Es gelten wieder die Werte von vorher%s" % (tune.MODES[mode], "" if better or d.get("applied") else ". Besser als bisher geht es nicht")
+        better = c.tune["best"].get(mode) != (rows[0].get("values") or old)
+        return "Test „%s“ fertig. Es gelten wieder die Werte von vorher%s" % (tune.MODES[mode], ". Die empfohlenen Werte sind markiert" if better else ". Besser als bisher geht es nicht")
 
     def on_value(self, topic, payload, retained):
         self.proofs.message(topic, payload, retained)
@@ -1034,10 +1099,12 @@ class Daemon:
         except OSError:
             return
         for n in names:
-            m = re.match(r"^(?:scan|flash|flashmail|focus|focusok|tune|tunedark|tunelight|tuneday|tuneset|tuneundo|tunedayset|tunedayundo)\.([a-z0-9_]{1,20})$", n)
+            m = re.match(r"^(?:scan|flash|flashmail|focus|focusok|tune|tunedark|tunelight|tuneday|tuneset|tuneundo|tunedayset|tunedayundo|tuneread|tuneown)\.([a-z0-9_]{1,20})$", n)
             path = os.path.join(QUEUE_DIR, n)
             try:
                 age = time.time() - os.path.getmtime(path)
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    words = f.read(100)
                 os.remove(path)
             except OSError:
                 continue
@@ -1047,8 +1114,11 @@ class Daemon:
                     self.save_sharp()
                     if m.group(1) in self.cams:
                         self.cams[m.group(1)].focus, self.cams[m.group(1)].blur = {}, 0
+                elif n.startswith("tuneown."):
+                    if re.match(OWN_RE, words):
+                        self.ask_tune(m.group(1), "Kamerawerte eigene " + words)
                 elif n.startswith("tune"):
-                    self.ask_tune(m.group(1), {"tune": "Kameratest", "tunedark": "Kameratest dark", "tunelight": "Kameratest light", "tuneday": "Kameratest day", "tuneset": "Kamerawerte", "tuneundo": "Kamerawerte zurück", "tunedayset": "Kamerawerte Tag", "tunedayundo": "Kamerawerte Tag zurück"}[n.split(".")[0]])
+                    self.ask_tune(m.group(1), {"tune": "Kameratest", "tunedark": "Kameratest dark", "tunelight": "Kameratest light", "tuneday": "Kameratest day", "tuneset": "Kamerawerte", "tuneundo": "Kamerawerte zurück", "tunedayset": "Kamerawerte Tag", "tunedayundo": "Kamerawerte Tag zurück", "tuneread": "Kamerawerte lesen"}[n.split(".")[0]])
                 elif n.startswith("focus."):
                     c = self.cams.get(m.group(1))
                     if c and not c.focus.get("busy"):
@@ -2195,6 +2265,7 @@ def main():
     ap.add_argument("--kind", default="udp")
     ap.add_argument("--base", default="")
     ap.add_argument("--file", default="")
+    ap.add_argument("--values", default="")
     a = ap.parse_args()
     if a.action == "daemon":
         os.makedirs(DATADIR, exist_ok=True)
@@ -2276,11 +2347,17 @@ def main():
             out = {"ok": True, "message": "An %s gesendet" % z["name"]}
         elif a.action == "proofs":
             out = {"ok": True, "list": proofs.suggest(*proofs.known())}
-        elif a.action in ("trigger", "flash-test", "flash-mail", "focus", "focus-ok", "tune", "tune-dark", "tune-light", "tune-day", "tune-set", "tune-undo", "tune-day-set", "tune-day-undo"):
+        elif a.action in ("trigger", "flash-test", "flash-mail", "focus", "focus-ok", "tune", "tune-dark", "tune-light", "tune-day", "tune-set", "tune-undo", "tune-day-set", "tune-day-undo", "tune-read", "tune-own"):
             if not re.match(r"^[a-z0-9_]{1,20}$", a.camera):
                 raise ValueError("Kamera fehlt")
             os.makedirs(QUEUE_DIR, exist_ok=True)
-            open(os.path.join(QUEUE_DIR, {"trigger": "scan.", "flash-test": "flash.", "flash-mail": "flashmail.", "focus": "focus.", "focus-ok": "focusok.", "tune": "tune.", "tune-dark": "tunedark.", "tune-light": "tunelight.", "tune-day": "tuneday.", "tune-set": "tuneset.", "tune-undo": "tuneundo.", "tune-day-set": "tunedayset.", "tune-day-undo": "tunedayundo."}[a.action] + a.camera), "w").close()
+            if a.action == "tune-own" and not re.match(OWN_RE, a.values):
+                raise ValueError("Werte ungültig")
+            path = os.path.join(QUEUE_DIR, {"trigger": "scan.", "flash-test": "flash.", "flash-mail": "flashmail.", "focus": "focus.", "focus-ok": "focusok.", "tune": "tune.", "tune-dark": "tunedark.", "tune-light": "tunelight.", "tune-day": "tuneday.", "tune-set": "tuneset.", "tune-undo": "tuneundo.", "tune-day-set": "tunedayset.", "tune-day-undo": "tunedayundo.", "tune-read": "tuneread.", "tune-own": "tuneown."}[a.action] + a.camera)
+            tmp = "%s.%d.tmp" % (QUEUE_DIR, os.getpid())        # complete at once: the service empties the directory at any time
+            with open(tmp, "w") as f:
+                f.write(a.values)
+            os.replace(tmp, path)
             out = {"ok": True}
         elif a.action == "info-mail":
             with open(a.file, encoding="utf-8") as f:
