@@ -100,6 +100,11 @@ class H(BaseHTTPRequestHandler):
         elif a == "save_roi":
             CFG["cameras"][0]["zone" if q.get("what") == "zone" else "roi"] = q["roi"]
             r = {"ok": True, "config": CFG}
+        elif a == "save_area":
+            print(json.dumps(q, ensure_ascii=False), flush=True)
+            l, n = CFG["cameras"][0].setdefault("areas", []), q["area"].get("id")
+            l[:] = [x for x in l if x["id"] != n] if q.get("del") else [q["area"] if x["id"] == n else x for x in l] if n else l + [dict(q["area"], id=len(l) + 1)]
+            r = {"ok": True, "config": CFG}
         elif a == "proofs":
             r = {"ok": True, "list": [{"group": "Schlüsselanhänger oder Gerät in der Nähe", "name": "Enyaq", "topic": "presence/aggregated/discovery/AA", "field": "is_online", "value": "1", "kind": "state", "now": True},
                                       {"group": "Taste gedrückt", "name": "Enyaq", "topic": "presence/aggregated/events/AA", "field": "event", "value": "press", "kind": "event", "now": False},

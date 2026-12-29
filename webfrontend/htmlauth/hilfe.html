@@ -58,11 +58,13 @@
 <li><b>Neue Kamera:</b> Bis du die Grenze festgelegt hast, werden keine Bilder gespeichert. Ist nichts Öffentliches zu sehen, wähle „Ohne Grenze fortfahren“ und bestätige die Warnung.</li>
 <li><b>Kameraschwenk:</b> Zeigt die Kamera etwas anderes als beim Zeichnen, speichert und verschickt das Plugin keine Bilder, und die Übersicht weist darauf hin. Zeichne die Grenze dann neu. Geht nur ein Licht an, erkennt das Plugin das selbst, sobald ein eigenes Auto an derselben Stelle im Bild steht wie vorher. Steht keines da, klicke im Hinweis auf „Grenze passt noch“. Einen kleinen Schwenk erkennt das Plugin unter Umständen nicht.</li>
 <li><b>Nur im Plugin:</b> Aufnahmen und App der Kamera ändert das nicht. Bietet deine Kamera eigene Privatzonen an, richte sie dort zusätzlich ein.</li></ul>
-<h4>Die drei Bereiche</h4>
+<h4>Die Bereiche</h4>
 <table class="kz-table"><tr><th>Bereich</th><th>Wozu</th><th>So zeichnest du ihn</th></tr>
 <tr><td><b>Suchbereich</b> (grün)</td><td>Hier wird zuerst gesucht. Je kleiner, desto schneller.</td><td>Rechteck ziehen</td></tr>
 <tr><td><b>Garage</b> (blau)</td><td>Verschwindet ein Fahrzeug hier, gilt es weiter als da. Das Tor kann es ja verdecken.</td><td>Rechteck ziehen, samt der Einfahrt davor</td></tr>
-<tr><td><b>Grundstück</b> (gelb)</td><td>Alles außerhalb gilt als Straße: Dort ist kein Auto zu Hause, und fremde Kennzeichen werden dort nie gespeichert.</td><td>Ecken anklicken, dann „Fertig“</td></tr></table>
+<tr><td><b>Grundstück</b> (gelb)</td><td>Alles außerhalb gilt als Straße: Dort ist kein Auto zu Hause, und fremde Kennzeichen werden dort nie gespeichert.</td><td>Ecken anklicken, dann „Fertig“</td></tr>
+<tr><td><b>Weitere Bereiche</b> (violett)</td><td>Eigene Namen, zum Beispiel Carport oder zweite Garage, höchstens 6. Die Übersicht und das MQTT-Thema <code>place_Nr</code> zeigen dann, wo ein Fahrzeug steht.</td><td>„Bereich hinzufügen“, Name und Art wählen, Rechteck ziehen</td></tr></table>
+<p><b>Art „offen“</b> (Carport, Stellplatz): Das Kennzeichen ist dort immer zu sehen. Verschwindet das Auto, ist es weggefahren. <b>Art „mit Tor“</b> (Garage): Das Auto gilt weiter als da, auch wenn die Kamera es nicht mehr sieht.</p>
 <p><b>Verschieben:</b> Bereich auswählen, in der Mitte anfassen und ziehen. An Rand oder Ecke gezogen, ändern Suchbereich und Garage die Größe. Beim Grundstück ziehst du einzelne Ecken oder an einer Linie das Ganze. Gespeichert wird beim Loslassen.</p>
 <p>Schwenkst du die Kamera, passen Garage und Grundstück nicht mehr. Das Plugin sucht dann im ganzen Bild nach deinen Fahrzeugen, ändert die Anwesenheit aber nur mit Beleg. Zeichne die Bereiche nach einer dauerhaften Änderung neu.</p>
 </section>

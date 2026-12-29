@@ -97,7 +97,7 @@ function overview() {
       ${s.error ? `<div class="kz-alert">${esc(s.error)}</div>` : ""}${turnedNote(cam, s)}
       <p>Letzte Erkennung ${ago(l.ts)}: <span class="kz-badge ${r[1]}">${esc(r[0])}</span>${l.frames ? ` <small>${l.frames} Bilder, ${l.seconds} s, ${l.ms} ms Rechenzeit je Bild</small>` : ""}</p>
       <p>${c.vehicles.filter(x => x.enabled).map(x => { const p = (s.presence || {})[x.id] || {}, on = p.present === 1;
-        return `<span class="kz-badge ${on ? "ok" : "grey"}">${esc(x.name)}: ${on ? (p.hidden ? "in der Garage" : "da") : p.present === 0 ? "weg" : "noch nicht gesehen"}${p.since && p.present !== null ? ` seit ${since(p.since)}` : ""}</span>`; }).join(" ")}</p>
+        return `<span class="kz-badge ${on ? "ok" : "grey"}">${esc(x.name)}: ${on ? (p.place && !["-", "Grundstück", "da"].includes(p.place) ? "da, " + esc(p.place) : p.hidden ? "in der Garage" : "da") : p.present === 0 ? "weg" : "noch nicht gesehen"}${p.since && p.present !== null ? ` seit ${since(p.since)}` : ""}</span>`; }).join(" ")}</p>
       ${c.courier.enabled ? `<p>Heute: ${v.courier ? `<span class="kz-badge warn">${esc((s.texts || {}).courier_name)} ist gerade da</span> ` : ""}${services(c.courier).filter(x => v["courier_day_" + x[0]]).map(x => { const d = v["courier_day_" + x[0]] === 2; return `<span class="kz-badge ${d ? "ok" : "grey"}">${x[2] === "visit" && x[3] !== x[1] ? esc(x[3]) + " " : ""}${esc(x[1])}: ${x[2] === "visit" ? (d ? "war da" : "vorbeigefahren") : d ? "zugestellt" : "vorbeigefahren, nichts dabei"}</span>`; }).concat(services(c.courier).filter(x => x[2] === "visit" && v["seen_" + x[0]]).map(x => `<span class="kz-badge warn">${esc(x[1])} erkannt</span>`)).join(" ") || (v.courier ? "" : "noch keine")}</p>` : ""}
       <button class="kz-btn" data-scan="${esc(cam.id)}" ${v.busy ? "disabled" : ""}>Jetzt erkennen</button><div data-last="${esc(cam.id)}"></div></div>`;
   }).join("") + `<div class="kz-card"><h3>Verlauf</h3>${c.keep_unknown ? plateNote() : ""}${D.events.length ? `<table class="kz-table"><tr><th>Zeit</th><th>Kamera</th><th>Fahrzeug</th><th>Sicherheit</th></tr>
@@ -372,16 +372,49 @@ function showPic(id, r, out, recognize) {
   let what = "roi";                                      // which area is being drawn
   out.innerHTML = `${res}<p>${r.size[0]} × ${r.size[1]} Punkte${r.ms ? `, ${r.ms} ms Rechenzeit` : ""}. <b>Bereiche festlegen:</b> auswählen, dann im Bild ein Rechteck ziehen. Beim Grundstück klickst du stattdessen die Ecken der Reihe nach an.<br><b>Verschieben:</b> Bereich auswählen, in der Mitte anfassen und ziehen. An Rand oder Ecke gezogen, ändert er die Größe. Gespeichert wird beim Loslassen.</p>
     <div class="kz-row"><button class="kz-btn small" data-what="roi">Suchbereich</button><button class="kz-btn small ghost" data-what="zone">Garage</button><button class="kz-btn small ghost" data-full>Suchbereich: ganzes Bild</button><button class="kz-btn small ghost" data-nozone>Garage löschen</button></div>
+    <div class="kz-row"><span data-areas></span><button class="kz-btn small ghost" data-anew>Bereich hinzufügen</button><button class="kz-btn small ghost" data-adel hidden></button></div><div data-aform hidden></div>
     <div class="kz-row"><button class="kz-btn small ghost" data-what="ground">Grundstück</button><span data-gtools hidden><button class="kz-btn small" data-gdone>Fertig</button> <button class="kz-btn small ghost" data-gback>Letzte Ecke zurück</button></span><button class="kz-btn small ghost" data-gnew hidden>Grundstück neu zeichnen</button><button class="kz-btn small ghost" data-nog>Grundstück löschen</button><button class="kz-btn small ghost" data-border>Öffentliche Grenze verschieben</button></div>
     <p><b>Grundstück</b> (gelb): Ecken anklicken, dann „Fertig“. Ist es schon gezeichnet, ziehst du einzelne Ecken oder an einer Linie das ganze Grundstück. Klicke entlang der Grenze und dann um den Teil herum, der dir gehört, ruhig bis an den Bildrand. Alles außerhalb gilt als Straße: Ein eigenes Auto ist dort nicht zu Hause, und fremde Kennzeichen werden dort nie gespeichert.</p>
-    <p><b>Garage</b> (blau): Stelle, an der ein Auto hinter einem Tor oder im Dunkeln verschwinden kann, samt der Einfahrt davor. Verschwindet ein Kennzeichen dort, gilt das Fahrzeug weiter als da, bis das Plugin es wegfahren sieht.<br><b>Suchbereich</b> (grün): Stelle, an der Kennzeichen zu sehen sind. Je kleiner, desto schneller. Fremder Grund und die Straße gehören nicht hinein. Steht dort kein eigenes Fahrzeug, etwa nach einem Kameraschwenk, sucht das Plugin deine Fahrzeuge im ganzen Bild. Name und Uhrzeit, die die Kamera am Rand einblendet, werden übergangen.</p>
-    <div class="kz-pic draw"><div class="kz-clip" style="position:relative"><img src="${picUrl(id)}" alt="Kamerabild" draggable="false"><div class="kz-roi" hidden></div><div class="kz-zone" hidden></div><svg class="kz-ground" viewBox="0 0 100 100" preserveAspectRatio="none"></svg></div></div>`;
+    <p><b>Garage</b> (blau): Stelle, an der ein Auto hinter einem Tor oder im Dunkeln verschwinden kann, samt der Einfahrt davor. Verschwindet ein Kennzeichen dort, gilt das Fahrzeug weiter als da, bis das Plugin es wegfahren sieht.<br><b>Suchbereich</b> (grün): Stelle, an der Kennzeichen zu sehen sind. Je kleiner, desto schneller. Fremder Grund und die Straße gehören nicht hinein. <br><b>Weitere Bereiche</b> (violett) mit eigenem Namen, zum Beispiel Carport oder Stellplatz: Das Plugin zeigt dann, wo ein Fahrzeug steht.</p>
+    <p>Steht im Suchbereich kein eigenes Fahrzeug, etwa nach einem Kameraschwenk, sucht das Plugin deine Fahrzeuge im ganzen Bild. Name und Uhrzeit, die die Kamera am Rand einblendet, werden übergangen.</p>
+    <div class="kz-pic draw"><div class="kz-clip" style="position:relative"><img src="${picUrl(id)}" alt="Kamerabild" draggable="false"><div class="kz-roi" hidden></div><div class="kz-zone" hidden><span>Garage</span></div><div data-arects></div><svg class="kz-ground" viewBox="0 0 100 100" preserveAspectRatio="none"></svg></div></div>`;
   const pic = out.querySelector(".kz-pic"), roiEl = out.querySelector(".kz-roi");
-  const zoneEl = out.querySelector(".kz-zone"), draw = (q, w) => { const rect = (w || what) === "zone" ? zoneEl : roiEl; rect.hidden = !q; if (q) Object.assign(rect.style, { left: q.x * 100 + "%", top: q.y * 100 + "%", width: q.w * 100 + "%", height: q.h * 100 + "%" }); };
-  const store = async (q, w) => { const k = w || what, a = await api("save_roi", { id, roi: q, what: k }); if (a.ok) { D.config = a.config; toast(k === "zone" ? (q ? "Garage gespeichert" : "Garage gelöscht") : q ? "Suchbereich gespeichert" : "Ganzes Bild wird verwendet"); draw(q, k); } };
+  const areas = () => cam().areas || [], areaOf = w => areas().find(a => "a" + a.id === w);
+  const rectOf = w => w === "new" ? null : w[0] === "a" ? areaOf(w) : cam()[w];
+  let fresh = null;                                      // name and kind of an area that is not drawn yet
+  const zoneEl = out.querySelector(".kz-zone"), draw = (q, w) => { w = w || what; const rect = w === "zone" ? zoneEl : w === "roi" ? roiEl : out.querySelector(`[data-rect="${w}"]`); if (!rect) return; rect.hidden = !q; if (q) Object.assign(rect.style, { left: q.x * 100 + "%", top: q.y * 100 + "%", width: q.w * 100 + "%", height: q.h * 100 + "%" }); };
+  const store = async (q, w) => { const k = w || what;
+    if (k === "new" || k[0] === "a") {
+      const b = await api("save_area", { id, area: Object.assign({}, k === "new" ? fresh : areaOf(k), q) });
+      if (b.ok) { D.config = b.config; toast("Bereich gespeichert"); }
+      const l = areas().slice(-1)[0];
+      showAreas(); pick(b.ok && k === "new" && l ? "a" + l.id : k);
+      return;
+    }
+    const a = await api("save_roi", { id, roi: q, what: k }); if (a.ok) { D.config = a.config; toast(k === "zone" ? (q ? "Garage gespeichert" : "Garage gelöscht") : q ? "Suchbereich gespeichert" : "Ganzes Bild wird verwendet"); draw(q, k); } };
   draw(cam().roi, "roi"); draw(cam().zone, "zone");
-  const pick = w => { what = w; out.querySelectorAll("[data-what]").forEach(x => x.classList.toggle("ghost", x.dataset.what !== w)); roiEl.classList.toggle("act", w === "roi"); zoneEl.classList.toggle("act", w === "zone"); tools(w === "ground"); };
-  out.querySelectorAll("[data-what]").forEach(b => { b.onclick = () => pick(b.dataset.what); });
+  const pick = w => { what = w; out.querySelectorAll("[data-what]").forEach(x => x.classList.toggle("ghost", x.dataset.what !== w)); roiEl.classList.toggle("act", w === "roi"); zoneEl.classList.toggle("act", w === "zone");
+    out.querySelectorAll("[data-rect]").forEach(x => { x.classList.toggle("act", x.dataset.rect === w); if (x.dataset.rect === "new") x.hidden = true; });
+    const a = areaOf(w), del = out.querySelector("[data-adel]"), form = out.querySelector("[data-aform]");
+    del.hidden = !a; del.textContent = a ? a.name + " löschen" : "";
+    form.hidden = !a && w !== "new"; form.innerHTML = a ? areaForm(a, "Speichern") : w === "new" ? areaForm(fresh || { name: "", kind: "open" }, "") : "";
+    if (a) form.querySelector("[data-asave]").onclick = e => busy(e.target, () => store(formArea(form)));
+    if (w === "new") form.oninput = () => { fresh = formArea(form); };
+    tools(w === "ground");
+  };
+  const formArea = form => ({ name: form.querySelector("[data-aname]").value.trim(), kind: form.querySelector("[data-akind]").value });
+  const areaForm = (a, save) => `<div class="kz-form"><label>Name<input data-aname maxlength="30" value="${esc(a.name)}" placeholder="Carport"></label>
+    <label>Art<select data-akind><option value="open" ${a.kind === "open" ? "selected" : ""}>offen, z. B. Carport oder Stellplatz</option><option value="garage" ${a.kind === "garage" ? "selected" : ""}>mit Tor, z. B. zweite Garage</option></select><small>Offen: Verschwindet das Auto, ist es weggefahren. Mit Tor: Es gilt weiter als da.</small></label></div>
+    ${save ? `<div class="kz-row"><button class="kz-btn small" type="button" data-asave>${save}</button></div>` : "<p>Name eingeben, dann im Bild ein Rechteck darüber ziehen.</p>"}`;
+  const showAreas = () => {
+    out.querySelector("[data-areas]").innerHTML = areas().map(a => `<button class="kz-btn small ghost" data-what="a${a.id}">${esc(a.name)}</button> `).join("");
+    out.querySelector("[data-arects]").innerHTML = areas().map(a => `<div class="kz-zone extra" data-rect="a${a.id}"><span>${esc(a.name)}</span></div>`).join("") + '<div class="kz-zone extra" data-rect="new" hidden></div>';
+    areas().forEach(a => draw(a, "a" + a.id));
+    out.querySelector("[data-anew]").disabled = areas().length >= 6;
+    out.querySelectorAll("[data-what]").forEach(b => { b.onclick = () => pick(b.dataset.what); });
+  };
+  out.querySelector("[data-anew]").onclick = () => { fresh = { name: "", kind: "open" }; pick("new"); out.querySelector("[data-aname]").focus(); };
+  out.querySelector("[data-adel]").onclick = async () => { const a = await api("save_area", { id, del: true, area: { id: areaOf(what).id } }); if (a.ok) { D.config = a.config; toast("Bereich gelöscht"); showAreas(); pick("roi"); } };
   out.querySelector("[data-nozone]").onclick = () => store(null, "zone");
   out.querySelector("[data-border]").hidden = !(cam().hide || []).length;
   out.querySelector("[data-border]").onclick = () => hideTool(id, out);
@@ -402,21 +435,22 @@ function showPic(id, r, out, recognize) {
   const pos = e => picPos(pic, e);
   pic.onpointerdown = e => {
     if (pts) { if (pts.length < 40) pts.push(pos(e)); ground(pts, true); return; }
+    if (what === "new" && !(fresh && fresh.name)) return toast("Zuerst einen Namen eingeben", true);
     start = pos(e); cur = null;
-    grab = edit ? grabArea(pic, start, edit) : grabRect(pic, start, cam()[what]);
+    grab = edit ? grabArea(pic, start, edit) : grabRect(pic, start, rectOf(what));
     if (edit && !grab) { start = null; return; }
     pic.setPointerCapture(e.pointerId);
   };
   pic.onpointermove = e => {
     const p = pos(e);
-    if (!start) { pic.style.cursor = pts ? "" : edit ? cursorOf(grabArea(pic, p, edit)) : cursorOf(grabRect(pic, p, cam()[what])); return; }
+    if (!start) { pic.style.cursor = pts ? "" : edit ? cursorOf(grabArea(pic, p, edit)) : cursorOf(grabRect(pic, p, rectOf(what))); return; }
     if (!cur && !moved(pic, p, start)) return;
     if (edit) { cur = dragArea(edit, grab, start, p); ground(cur); }
-    else { cur = grab ? dragRect(cam()[what], grab, start, p) : { x: Math.min(p[0], start[0]), y: Math.min(p[1], start[1]), w: Math.abs(p[0] - start[0]), h: Math.abs(p[1] - start[1]) }; draw(cur); }
+    else { cur = grab ? dragRect(rectOf(what), grab, start, p) : { x: Math.min(p[0], start[0]), y: Math.min(p[1], start[1]), w: Math.abs(p[0] - start[0]), h: Math.abs(p[1] - start[1]) }; draw(cur); }
   };
-  pic.onpointerup = () => { if (!start) return; start = null; if (edit) { if (cur) storeGround(cur); } else if (cur && cur.w > 0.02 && cur.h > 0.02) store(cur); else draw(cam()[what]); };
-  pic.onpointercancel = () => { if (!start) return; start = null; if (edit) ground(edit); else draw(cam()[what]); };
-  pick("roi");
+  pic.onpointerup = () => { if (!start) return; start = null; if (edit) { if (cur) storeGround(cur); } else if (cur && cur.w > 0.02 && cur.h > 0.02) store(cur); else draw(rectOf(what)); };
+  pic.onpointercancel = () => { if (!start) return; start = null; if (edit) ground(edit); else draw(rectOf(what)); };
+  showAreas(); pick("roi");
   out.querySelector("[data-full]").onclick = () => store(null, "roi");
 }
 
@@ -837,7 +871,7 @@ function loxoneTab() {
   const c = D.config, p = c.mqtt.prefix, id0 = (c.cameras[0] || { id: "einfahrt" }).id;
   const vals = VALS.concat(wasteText() ? [["waste_tomorrow", "Müllabfuhr morgen", "0/1"], ["waste_today", "Müllabfuhr heute", "0/1"], ["waste_done", "Müllabfuhr war da, Tonne kann herein", "0/1 bis Mitternacht"]] : [], c.courier.enabled ? services(c.courier).flatMap(([n, name, kind]) => [["courier_day_" + n, `${name} heute (Nr. ${n})`, kind === "visit" ? "0 noch nicht, 1 vorbeigefahren, 2 war da" : "0 noch nicht, 1 nichts dabei, 2 zugestellt"], ["seen_" + n, name + " erkannt", "0/1, 1 solange er da steht"]]) : [],
     c.vehicles.some(v => accessOf(v).flash && accessOf(v).output) ? [["open", "Lichthupe mit Freigabe, alle Fahrzeuge (Tor auf)", "Impuls, 3 s lang 1"]] : [],
-    c.vehicles.map(v => ["vehicle_" + v.id, v.name + " erkannt", "0/1"]).concat(c.vehicles.flatMap(v => [["arrived_" + v.id, v.name + " eingetroffen", "Impuls 0/1"], ["left_" + v.id, v.name + " weggefahren", "Impuls 0/1"], ["present_" + v.id, v.name + " anwesend", "0/1, bleibt stehen"]].concat(accessOf(v).flash && accessOf(v).output ? [["open_" + v.id, v.name + ": Lichthupe mit Freigabe (Tor auf)", "Impuls, 3 s lang 1"]] : []))));
+    c.vehicles.map(v => ["vehicle_" + v.id, v.name + " erkannt", "0/1"]).concat(c.vehicles.flatMap(v => [["arrived_" + v.id, v.name + " eingetroffen", "Impuls 0/1"], ["left_" + v.id, v.name + " weggefahren", "Impuls 0/1"], ["present_" + v.id, v.name + " anwesend", "0/1, bleibt stehen"], ["place_" + v.id, v.name + " steht wo", "Text, nur MQTT: Name des Bereichs, „Grundstück“ oder „weg“"]].concat(accessOf(v).flash && accessOf(v).output ? [["open_" + v.id, v.name + ": Lichthupe mit Freigabe (Tor auf)", "Impuls, 3 s lang 1"]] : []))));
   const url = `${TRIGGER_BASE}?key=${c.trigger_key}&camera=${id0}`;
   view.innerHTML = `<div class="kz-card"><h3>1. Auslösen</h3>
     <p>Die Erkennung läuft nur, wenn sie ausgelöst wird, zum Beispiel durch den Bewegungsmelder der Einfahrt oder den Alarm der Kamera. Dann liest sie ${esc(c.recognition.seconds)} s lang Bilder.</p>

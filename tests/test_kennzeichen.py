@@ -422,6 +422,49 @@ class Presence(unittest.TestCase):
             e, new = presence.decide(st, t, zone, True, g, False, 10000)
             self.assertEqual((e, new["present"]), want, way)
 
+    def test_yard(self):
+        """29 Dec: from the parking place across the yard and away, passing near the garage area; the garage door did not move"""
+        g, zone = [[0, .78], [.27, .575], [.44, .39], [.64, .25], [.69, 0], [1, 0], [1, 1], [0, 1]], {"x": .2, "y": .7, "w": .8, "h": .3}
+        parked, T = {"present": 1, "since": 1, "pos": [.81, .24]}, 10000
+
+        def go(way, gate=False, contact=True, st=parked, now=T):
+            t = presence.Track(way[0], .045) if way else None
+            for p in way[1:]:
+                t.add(p, .045)
+            e, new = presence.decide(st, t, zone, True, g, gate, now, contact)
+            return e, new["present"], new
+        left, shut = [(.72, .34), (.42, .6)], [(.72, .34), (.6, .66)]
+        self.assertEqual([go(left, contact=c)[:2] for c in (True, False)], [("left", 0)] * 2)
+        self.assertEqual(go([(.72, .34), (.295, .64)])[:2], ("left", 0))
+        self.assertEqual(go(left, gate=True)[:2], ("", 1))                                   # the door has moved: into the garage
+        self.assertEqual([go(shut, contact=c)[:2] for c in (True, False)], [("left", 0), ("", 1)])
+        self.assertEqual(go([(.72, .34), (.6, .75)])[:2], ("", 1))                           # seen in the garage area
+        self.assertEqual(go([], gate=True, st=go(shut)[2], now=T + 60)[:2], ("arrived", 1))  # the door closes behind it
+        self.assertEqual(go([], gate=False, st=go(left)[2], now=T + 60)[:2], ("", 0))
+        self.assertEqual(go([(.35, .62), (.5, .65)], st={"present": 0, "since": 1})[:2], ("arrived", 1))
+
+    def test_areas(self):
+        """carport and garage: names, and what a car that vanishes there means"""
+        g = [[0, .78], [.27, .575], [.44, .39], [.64, .25], [.69, 0], [1, 0], [1, 1], [0, 1]]
+        zone, second = {"x": .2, "y": .7, "w": .8, "h": .3}, {"id": 2, "name": "Halle", "kind": "garage", "x": 0, "y": .85, "w": .15, "h": .15}
+        port = {"id": 1, "name": "Carport", "kind": "open", "x": .7, "y": 0, "w": .3, "h": .4}
+        cam = {"zone": zone, "areas": [port, second], "ground": g}
+
+        def go(st, *way, gate=False):
+            t = presence.Track(way[0], .045)
+            for p in way[1:]:
+                t.add(p, .045)
+            e, new = presence.decide(st, t, presence.garage_for(kz.garages(cam), t, st), True, g, gate, 10000, True, [port])
+            return e, kz.place(cam, new)
+        away, parked = {"present": 0, "since": 1}, {"present": 1, "since": 1, "pos": [.81, .24]}
+        self.assertEqual(go(away, (.3, .62), (.6, .45), (.78, .28)), ("arrived", "Carport"))
+        self.assertEqual(go(parked, (.72, .34), (.42, .6)), ("left", "weg"))
+        self.assertEqual(go(parked, (.78, .3), (.6, .8)), ("", "Garage"))
+        self.assertEqual(go({"present": 1, "since": 1, "hidden": True, "pos": [.6, .9]}, (.6, .85), (.78, .28)), ("", "Carport"))
+        self.assertEqual([kz.place(cam, p) for p in ({"present": None}, {"present": 1, "pos": [.6, .5]}, {"present": 1, "pos": None}, {"present": 1, "hidden": True, "pos": [.1, .9]},
+                                                     {"present": 1, "hidden": True, "pos": [.6, .6]})], ["-", "Grundstück", "da", "Halle", "Garage"])
+        self.assertEqual((kz.place({}, {"present": 1, "hidden": True, "pos": [.6, .6]}), presence.garage_for([], None, {})), ("Garage", None))
+
     def test_gate(self):
         """nothing drawn: the contact of the garage door decides"""
         T, seen = 10000, lambda *p: track(*p, visible=False)  # noqa: E731

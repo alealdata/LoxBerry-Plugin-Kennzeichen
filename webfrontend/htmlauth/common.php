@@ -80,4 +80,18 @@ function kz_info($cfg) {
         '{FREMDE}' => $cfg['keep_unknown'] ? '. <b>Das ist gerade eingeschaltet.</b>' : '.'));
 }
 
+// additional areas of a camera: carport, parking place, second garage
+function kz_areas($list) {
+    $out = array();
+    foreach (is_array($list) ? $list : array() as $a) {
+        if (!is_array($a)) continue;
+        $n = isset($a['name']) && is_scalar($a['name']) ? mb_substr(trim(preg_replace('/[\x00-\x1f<>"]+/u', '', (string)$a['name'])), 0, 30) : '';
+        $r = array('id' => isset($a['id']) ? (int)$a['id'] : 0, 'name' => $n, 'kind' => isset($a['kind']) && $a['kind'] === 'garage' ? 'garage' : 'open');
+        foreach (array('x', 'y', 'w', 'h') as $k) $r[$k] = isset($a[$k]) && is_numeric($a[$k]) ? round(max(0, min(1, (float)$a[$k])), 4) : 0;
+        if ($n === '' || $r['id'] < 1 || $r['w'] < 0.02 || $r['h'] < 0.02 || isset($out[$r['id']])) continue;
+        $out[$r['id']] = $r;
+    }
+    return array_slice(array_values($out), 0, 6);
+}
+
 function h($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }

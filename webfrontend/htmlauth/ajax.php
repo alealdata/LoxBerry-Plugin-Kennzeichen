@@ -64,7 +64,7 @@ case 'save_camera':
     $pw = isset($c['password']) ? (string)$c['password'] : '';
     if ($pw === '********') $pw = $old && isset($old['password']) ? $old['password'] : '';
     $n = array('id' => $id, 'name' => str_in($c, 'name', 60) ?: $id, 'url' => $url, 'user' => str_in($c, 'user', 100), 'password' => substr($pw, 0, 200),
-               'roi' => $old && isset($old['roi']) ? $old['roi'] : null, 'zone' => $old && isset($old['zone']) ? $old['zone'] : null, 'ground' => $old && isset($old['ground']) ? $old['ground'] : null, 'video' => $old && isset($old['video']) ? $old['video'] : '',
+               'roi' => $old && isset($old['roi']) ? $old['roi'] : null, 'zone' => $old && isset($old['zone']) ? $old['zone'] : null, 'areas' => $old && isset($old['areas']) ? $old['areas'] : array(), 'ground' => $old && isset($old['ground']) ? $old['ground'] : null, 'video' => $old && isset($old['video']) ? $old['video'] : '',
                'watch' => $old && isset($old['watch']) ? $old['watch'] : array(), 'onvif' => $old && !empty($old['onvif']),
                'motion' => $old && isset($old['motion']) ? $old['motion'] : null, 'focus' => $old && isset($old['focus']) ? $old['focus'] : null,
                'hide' => $old && isset($old['hide']) ? $old['hide'] : array(), 'hide_views' => $old && isset($old['hide_views']) ? $old['hide_views'] : array(),
@@ -94,6 +94,27 @@ case 'save_roi':
         $r = $roi['w'] >= 0.02 && $roi['h'] >= 0.02 ? $roi : null;
     }
     foreach ($cfg['cameras'] as &$c) if ($c['id'] === str_in($in, 'id')) $c[str_in($in, 'what') === 'zone' ? 'zone' : 'roi'] = $r;
+    unset($c);
+    save($cfg);
+
+case 'save_area':                                          // additional area: new (id 0), changed or deleted (del)
+    $a = isset($in['area']) && is_array($in['area']) ? $in['area'] : array();
+    $no = isset($a['id']) ? (int)$a['id'] : 0;
+    foreach ($cfg['cameras'] as &$c) if ($c['id'] === str_in($in, 'id')) {
+        $list = kz_areas(isset($c['areas']) ? $c['areas'] : array());
+        if (!empty($in['del'])) $list = array_filter($list, function ($o) use ($no) { return $o['id'] !== $no; });
+        else {
+            $ids = array_column($list, 'id');
+            if (!$no && count($list) >= 6) fail('Höchstens 6 zusätzliche Bereiche');
+            if (!$no) $a['id'] = $no = $ids ? max($ids) + 1 : 1;
+            $new = kz_areas(array($a));
+            if (!$new) fail('Bereich: Name eingeben und ein größeres Rechteck ziehen');
+            foreach ($list as $o) if ($o['id'] !== $no && mb_strtolower($o['name']) === mb_strtolower($new[0]['name'])) fail('Diesen Namen gibt es schon');
+            $k = array_search($no, $ids, true);
+            if ($k === false) $list[] = $new[0]; else $list[$k] = $new[0];
+        }
+        $c['areas'] = array_values($list);
+    }
     unset($c);
     save($cfg);
 

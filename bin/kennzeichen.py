@@ -43,7 +43,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.16"
+VERSION = "0.9.17"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -327,6 +327,42 @@ def has_border(cam):
     return bool(cam.get("ground") or cam.get("hide_show") and cam.get("hide"))
 
 
+def garages(cam):
+    """areas with a door: the first one and the additional ones"""
+    return [z for z in [cam.get("zone")] + [a for a in cam.get("areas") or [] if a["kind"] == "garage"] if z]
+
+
+def in_garage(cam, pos):
+    return any(presence.inside(pos, z) for z in garages(cam))
+
+
+def place(cam, p):
+    """where a car is, for the page and the Miniserver"""
+    if p.get("present") is None:
+        return "-"
+    if not p["present"]:
+        return "weg"
+    hidden, areas = p.get("hidden"), cam.get("areas") or []
+    if not hidden:
+        a = next((a for a in areas if a["kind"] == "open" and presence.inside(p.get("pos"), a)), None)
+        if a:
+            return a["name"]
+    if hidden or in_garage(cam, p.get("pos")):
+        z = presence.garage_for(garages(cam), None, p)
+        return z.get("name") or "Garage" if z else "Garage"
+    return "Grundstück" if p.get("pos") else "da"
+
+
+def has_contact(cam):
+    """is the contact of a garage door among the additional triggers?"""
+    return any(w.get("kind") == "state" and is_contact(w.get("topic") or "") for w in cam.get("watch") or [])
+
+
+def is_contact(topic):
+    m = proofs.CONTACT.search(topic)
+    return bool(m) and not m.group(2).startswith("input")
+
+
 def public(cam, pos):
     """on the road or on other people's ground"""
     return bool(cam.get("hide_show")) and any(presence.inside(pos, a) for a in cam.get("hide") or []) or bool(cam.get("ground")) and not presence.inside(pos, cam["ground"])
@@ -604,6 +640,7 @@ class Daemon:
                     del c.vals[k]
                 for i in [i for i in c.presence if "present_%d" % i not in known]:
                     del c.presence[i]
+                    c.texts.pop("place_%d" % i, None)
                 self.courier_day(c)
         self.tidy_pictures()
         self.waste_update()
@@ -967,7 +1004,7 @@ class Daemon:
     def tune_test(self, c, cam, ctl, want=""):
         """want: the light the user has chosen, empty = whatever there is now"""
         cars = [{"id": i, "pos": p["pos"]} for i, p in c.presence.items()
-                if p.get("present") and p.get("pos") and not p.get("hidden") and not presence.inside(p["pos"], cam.get("zone"))]
+                if p.get("present") and p.get("pos") and not p.get("hidden") and not in_garage(cam, p["pos"])]
         if not cars:
             raise focus.FocusError("Zum Messen muss mindestens ein eigenes Auto sichtbar geparkt sein")
         night, r, t0 = ctl.night(), self.cfg["recognition"], time.time()
@@ -1049,8 +1086,7 @@ class Daemon:
                 else:
                     hit = proofs.equal(value, w["value"]) if w["kind"] == "event" else old is not None and old != value
                 if hit:
-                    m = proofs.CONTACT.search(topic)
-                    if m and w["kind"] == "state" and not m.group(2).startswith("input") and cam["id"] in self.cams:
+                    if w["kind"] == "state" and is_contact(topic) and cam["id"] in self.cams:
                         self.cams[cam["id"]].gate = time.time()
                         self.cams[cam["id"]].gates = self.cams[cam["id"]].gates[-19:] + [time.time()]
                     self.trigger(cam["id"], "Auslöser " + w["name"])
@@ -1182,7 +1218,7 @@ class Daemon:
         tracks, view, r_min, final, spots, held, looks, fixes = {}, [], r["min_conf"], set(), {}, set(), {}, {}
         # behind the garage door nothing can be seen: do not search there
         expected = [{"id": i, "pos": p["pos"], "width": p.get("width"), "look": p.get("look"), "fix": p.get("fix")} for i, p in c.presence.items()
-                    if p.get("present") and p.get("pos") and not p.get("hidden") and not presence.inside(p["pos"], cam.get("zone"))]
+                    if p.get("present") and p.get("pos") and not p.get("hidden") and not in_garage(cam, p["pos"])]
         soft = {}                                              # own vehicles that were read, but not clearly: headlights dazzle the camera
         c.vals["busy"], c.late = 1, 0
         before = self.situation(c)
@@ -1354,7 +1390,7 @@ class Daemon:
             if i in clear:
                 continue
             t = s["track"]
-            if s["exact"] >= 2 or gate and s["exact"] + s["like"] >= 3 and t.moved and presence.inside(t.first, cam.get("zone")):
+            if s["exact"] >= 2 or gate and s["exact"] + s["like"] >= 3 and t.moved and in_garage(cam, t.first):
                 out.add(i)
             if t.moved or not (c.presence.get(i) or {}).get("present"):
                 log("INFO", "%s: %s nur unsicher gelesen (%d Bilder, höchstens %d %%)%s" % (c.id, names.get(i, "?"), s["exact"] + s["like"], round(100 * s["conf"]),
@@ -1700,7 +1736,8 @@ class Daemon:
             if not v.get("enabled", True):
                 continue
             old, t = c.presence.get(v["id"]) or {"present": None}, tracks.get(v["id"])
-            event, new = presence.decide(old, t, cam.get("zone"), presence.same_view(old.get("view"), view), cam.get("ground"), c.gate > (t0 or time.time()) - GATE_S, time.time())
+            event, new = presence.decide(old, t, presence.garage_for(garages(cam), t, old), presence.same_view(old.get("view"), view), cam.get("ground"), c.gate > (t0 or time.time()) - GATE_S, time.time(),
+                                         has_contact(cam), [a for a in cam.get("areas") or [] if a["kind"] == "open"])
             if t and view:
                 new["view"] = list(view)
             if (fixes or {}).get(v["id"]) and new.get("present"):   # only while the camera certainly looks the right way
@@ -1784,7 +1821,7 @@ class Daemon:
             old = c.presence.get(v["id"]) or {"present": None}
             if event == "arrived" and old.get("present") == 1 or event == "left" and old.get("present") == 0:
                 return True                                    # the camera has seen it
-            if event == "left" and old.get("present") and old.get("pos") and not old.get("hidden") and not presence.inside(old["pos"], cam.get("zone")):
+            if event == "left" and old.get("present") and old.get("pos") and not old.get("hidden") and not in_garage(cam, old["pos"]):
                 return True                                    # stands in the picture, there the camera decides
             self.tag_book(c, v, p, event, at)
             return event
@@ -2021,9 +2058,14 @@ class Daemon:
             notify(text, error)
 
     # ---- output
+    def places(self, c):
+        cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), {})
+        return {"place_%d" % i: place(cam, p) for i, p in c.presence.items()}
+
     def publish(self, c):
         with self.lock:
             now = time.time()
+            c.texts.update(self.places(c))
             full = now - c.full > FULL_S
             vals = {k: v for k, v in c.vals.items() if full or c.sent.get(k) != v}
             texts = {k: v for k, v in c.texts.items() if full or c.sent.get(k) != v}
@@ -2032,7 +2074,7 @@ class Daemon:
             if self.mqtt and self.mqtt.connected:
                 for k, v in list(texts.items()) + list(vals.items()):
                     # a retained "known" would open or switch something again after a restart of the gateway
-                    self.mqtt.publish("%s/%s/%s" % (self.mqtt.prefix, c.id, k), v, retain=k in ("camera_ok", "event_ts", "courier", "last_delivery", "courier_today", "last_visit") or k.startswith(("present_", "courier_day_", "waste_")))
+                    self.mqtt.publish("%s/%s/%s" % (self.mqtt.prefix, c.id, k), v, retain=k in ("camera_ok", "event_ts", "courier", "last_delivery", "courier_today", "last_visit") or k.startswith(("present_", "place_", "courier_day_", "waste_")))
             u = self.cfg["udp"]
             if u["enabled"] and vals:
                 _ok, err = udp.send(udp.target_host(LBHOME, u["ms"]), u["port"], [p for _k, p in udp.datagrams(vals, c.id)])
@@ -2067,7 +2109,7 @@ class Daemon:
         for c in list(self.cams.values()):
             st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan, "flash": c.flash,
                                    "onvif": dict(self.onvif[c.id].state) if c.id in self.onvif else None, "look": c.look, "focus": c.focus, "tune": c.tune, "weather": c.weather, "picture_ts": picture_time(c.id), "turned": c.turned,
-                                   "presence": {str(i): {"present": p.get("present"), "since": p.get("since", 0), "hidden": bool(p.get("hidden"))} for i, p in c.presence.items()}}
+                                   "presence": {str(i): {"present": p.get("present"), "since": p.get("since", 0), "hidden": bool(p.get("hidden")), "place": c.texts.get("place_%d" % i, "")} for i, p in c.presence.items()}}
         write_json(STATE_FILE, st)
 
     def run(self):

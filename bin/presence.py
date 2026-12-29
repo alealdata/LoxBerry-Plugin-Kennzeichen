@@ -80,6 +80,16 @@ def road(pos, ground):
     return best
 
 
+def garage_for(zones, track, state):
+    """several garages: the one that matters for this car now"""
+    for pos in (track and track.last, track and track.first, state.get("pos")):
+        for z in zones:
+            if inside(pos, z):
+                return z
+    pos = track.last if track else state.get("pos")
+    return min(zones, key=lambda z: gap(pos, z)) if zones and pos else zones[0] if zones else None
+
+
 def direction(track, zone, ground):
     """"in" = from the road onto the property or towards the garage, "out" = the other way, "" = cannot be told"""
     if not track or not track.moved or not ground:
@@ -97,10 +107,12 @@ def direction(track, zone, ground):
     return ""
 
 
-def decide(state, track, zone, view_ok, ground=None, gate=False, now=0):
+def decide(state, track, zone, view_ok, ground=None, gate=False, now=0, contact=False, opens=()):
     """state: {"present": None|0|1, "pos": [x, y], "missing": n, "hidden": in the garage} -> ("arrived"|"left"|"", new state)
     ground: the own property as polygon. A car that stands outside, on the road, is not at home.
     gate: the contact of the garage door has changed during this scan or shortly before.
+    contact: there is such a contact at all, so "not moved" means something.
+    opens: carports and parking places: a car there is seen all the time, no door can hide it.
     A car that has gone into the garage stays present without being seen until it is seen leaving"""
     new = {k: v for k, v in state.items() if k not in ("went", "gate")}
     present, zone = state.get("present"), zone or None
@@ -120,7 +132,8 @@ def decide(state, track, zone, view_ok, ground=None, gate=False, now=0):
     if track:
         new.update(pos=list(track.last), width=track.width, missing=0)
         started, ended = inside(track.first, zone), inside(track.last, zone)
-        if track.visible and (not ground or inside(track.last, ground)) or ended:
+        reached = any(inside(track.last, o) and not inside(track.first, o) for o in opens)
+        if track.visible and (not ground or inside(track.last, ground)) or ended or reached:
             new["present"] = 1
             new.pop("hidden", None)
             if state.get("hidden") and not ended:
@@ -133,6 +146,10 @@ def decide(state, track, zone, view_ok, ground=None, gate=False, now=0):
             return "", new
         if track.moved:
             way = direction(track, zone, ground)
+            # A parked car that crosses the yard comes nearer to the garage, too: only the door, or vanishing right in front of it, proves more
+            if way == "in" and present == 1 and not hidden and not gate and zone and inside(track.first, ground) and (contact or gap(track.last, zone) > track.width):
+                new["went"] = now                              # the garage door may still close behind it
+                return gone()
             if way == "in" and not (present == 0 and fresh):
                 return garage("" if present else "arrived")
             if not way and not started and gate:
