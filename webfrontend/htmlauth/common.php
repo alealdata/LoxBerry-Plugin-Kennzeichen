@@ -101,6 +101,16 @@ function kz_shape($r) {
     return $out['w'] >= 0.02 && $out['h'] >= 0.02 ? $out : null;
 }
 
+/* lettering of an own vehicle: texts from a list or separated by commas, every text once. Unusable ones are left out */
+function kz_words($list) {
+    $out = array();
+    foreach (is_array($list) ? $list : explode(',', (string)$list) as $w) {
+        $w = is_string($w) ? trim(preg_replace('/[\x00-\x1f<>",]+/u', ' ', $w)) : '';
+        if (mb_strlen($w) >= 3 && mb_strlen($w) <= 60 && preg_match('/[\p{L}\p{N}]{3}/u', $w)) $out[mb_strtolower($w)] = $w;
+    }
+    return array_slice(array_values($out), 0, 10);
+}
+
 function kz_areas($list) {
     $out = array();
     foreach (is_array($list) ? $list : array() as $a) {

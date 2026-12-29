@@ -43,7 +43,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.18"
+VERSION = "0.9.19"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -158,6 +158,7 @@ def load_config():
     cfg["vehicles"] = [v for v in cfg["vehicles"] if isinstance(v, dict) and v.get("id") and plates.normalize(v.get("plate"))]
     for v in cfg["vehicles"]:
         v["access"] = proofs.clean(v)
+        v["words"] = [str(w) for w in v.get("words") if isinstance(w, str) and w.strip()][:10] if isinstance(v.get("words"), list) else []
     r = cfg["recognition"]
     r["seconds"], r["interval"] = max(2, min(60, r["seconds"])), max(0.3, min(10, r["interval"]))
     cfg["pictures"]["days"], cfg["waste"]["hour"] = max(0, min(30, int(cfg["pictures"]["days"]))), max(0, min(23, int(cfg["waste"]["hour"])))
@@ -644,6 +645,7 @@ class Daemon:
                 self.courier_day(c)
         self.tidy_pictures()
         self.waste_update()
+        self.tidy_lettering()
         self.tidy_unknown()                                   # plates go as soon as the switch is off
         want = self.cfg["mqtt"]["prefix"] if self.cfg["mqtt"]["enabled"] else None
         if self.mqtt and self.mqtt.prefix != want:
@@ -1220,6 +1222,7 @@ class Daemon:
         expected = [{"id": i, "pos": p["pos"], "width": p.get("width"), "look": p.get("look"), "fix": p.get("fix")} for i, p in c.presence.items()
                     if p.get("present") and p.get("pos") and not p.get("hidden") and not in_garage(cam, p["pos"])]
         stood = set()                                          # own vehicles read at their parking place
+        hints, sure = {}, set()                                # own vehicles that were read too badly to count, and those that count
         soft = {}                                              # own vehicles that were read, but not clearly: headlights dazzle the camera
         c.vals["busy"], c.late = 1, 0
         before = self.situation(c)
@@ -1239,7 +1242,7 @@ class Daemon:
             w, h = f.get("size") or (0, 0)
             for p in f["plates"]:
                 v = plates.find_vehicle(p["text"], self.cfg["vehicles"], r["tolerant"])
-                self.soften(soft, p, v, w, h)
+                self.soften(soft, p, v, w, h, bool(f.get("final")))
                 if not v and w and p.get("box"):
                     spots.setdefault(plates.normalize(p["text"]), []).append(((p["box"][0] + p["box"][2]) / 2.0 / w, (p["box"][1] + p["box"][3]) / 2.0 / h))
                 if not v or not w or p["conf"] < r_min or p.get("weakest", 1) < 0.5 or not p.get("box"):
@@ -1310,6 +1313,8 @@ class Daemon:
                 if self.bad_weather(c, cam, res, expected, known, bool(ok or likely), door or c.gate > t0 - GATE_S):
                     view = []                                  # who cannot be seen now has not left
                 self.update_presence(c, cam, known, view, source, t0, looks, fixes)
+                sure = set(known)
+                hints = {i: dict(s, view=view, t0=t0) for i, s in soft.items() if i not in known}
                 if door:
                     c.recheck = sorted(c.recheck + [time.time() + s for s in DOOR_RECHECK_S])
         except WorkerError as e:
@@ -1333,7 +1338,7 @@ class Daemon:
         self.publish(c)
         c.after = True
         if not c.error and not self.worker_error:
-            self.look_for_courier(c, res.get("foreign", 0), foreign, final, source, spots)
+            self.look_for_courier(c, res.get("foreign", 0), foreign, final, source, spots, hints, sure)
         c.done = time.time()
         if self.situation(c) != before or not source.startswith(("ONVIF (Bewegung)", "Nachkontrolle")):
             c.idle = 0
@@ -1373,7 +1378,7 @@ class Daemon:
         c.recheck = sorted(c.recheck + [now + (60 if c.hazy < 2 else 600)])[:4]       # tells by itself when the view is good again
         return True
 
-    def soften(self, soft, p, v, w, h):
+    def soften(self, soft, p, v, w, h, final=False):
         """collects the readings of own vehicles that are not good enough one by one"""
         exact = bool(v)
         v = v or p["conf"] >= self.cfg["recognition"]["min_conf"] and plates.misread(p["text"], self.cfg["vehicles"])
@@ -1385,6 +1390,7 @@ class Daemon:
         s["exact" if exact else "like"] += 1
         s["conf"] = max(s["conf"], p["conf"])
         s["track"].add(pos, width)
+        s["track"].visible = s["track"].visible or final
 
     def likely(self, c, cam, soft, clear, gate, vote):
         """which of them count for coming and leaving: the whole plate read several times, or a car that comes out of the own garage and was
@@ -1648,7 +1654,28 @@ class Daemon:
             except OSError as e:
                 log("ERROR", "Ereignisse nicht speicherbar: %s" % e)
 
-    def look_for_courier(self, c, foreign, seen=None, final=(), source="", spots=None):
+    def tidy_lettering(self):
+        """a lettering was adopted for an own vehicle: entries of the journal that show it belong to that vehicle, too"""
+        cars = [v for v in self.cfg["vehicles"] if v["words"]]
+        if not cars:
+            return
+        whose = lambda text: lettering.own_vehicle([{"text": t} for t in str(text or "").split(", ")], cars)  # noqa: E731
+        try:
+            with self.lock:
+                rows, n = read_json(JOURNAL_FILE, []) or [], 0
+                for e in rows:
+                    v = whose(e.get("text")) if e.get("event") == "lettering" and not e.get("id") else None
+                    if v:
+                        e.update(id=v["id"], vehicle=v["name"])
+                        n += 1
+                if n:
+                    write_json(JOURNAL_FILE, rows, 0o600)
+                    log("INFO", "Protokoll: %d Aufschrift(en) einem eigenen Fahrzeug zugeordnet" % n)
+        except OSError as e:
+            log("ERROR", "Protokoll nicht speicherbar: %s" % e)
+        self.save_unknown([r for r in read_json(UNKNOWN_FILE, []) or [] if r.get("plate") or not whose(r.get("text"))])
+
+    def look_for_courier(self, c, foreign, seen=None, final=(), source="", spots=None, hints=None, sure=()):
         """after the own vehicles, so that they never have to wait for it"""
         cfg = self.cfg["courier"]
         seen, read = seen or {}, bool(foreign or c.courier) and ocr_ready()
@@ -1674,10 +1701,20 @@ class Daemon:
         if moving and not still and res.get("stands"):         # stopped, but the lettering is not legible from here
             still = moving
         said = lettering.presentable([t for k in ("moving", "still") if res.get(k) for t in res[k]["texts"]])
+        cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), {})
+        mine = lettering.own_vehicle([t for k in ("moving", "still") if res.get(k) for t in res[k]["texts"]], self.cfg["vehicles"])
+        if mine:                                               # no service and no foreign vehicle
+            moving = still = None
+            res["place"] = None
+            h = (hints or {}).get(mine["id"])
+            if h:                                              # plate hardly legible, but the lettering fits as well: together that is enough
+                log("INFO", "%s: %s an Kennzeichen (unsicher) und Aufschrift erkannt, zählt für Ankunft und Abfahrt" % (c.id, mine["name"]))
+                self.update_presence(c, cam, {mine["id"]: h["track"]}, h["view"], source, h["t0"], only=mine["id"])
+        elif not moving and not still:                         # its lettering is not known yet, but its plate was read once while it drove
+            mine = next((v for v in self.cfg["vehicles"] for h in [(hints or {}).get(v["id"])] if h and h["exact"] and h["track"].moved), None)
         event, c.courier = lettering.courier_step(old, moving, still, there, res.get("place"), now)
         if event == "passed" and now - max(c.said.get("%s %s" % (k, moving[0]), 0) for k in ("delivered", "passed", "gone", "by")) < 900:
             event = ""                                         # on the way back, or turned round
-        cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), {})
         box, at = res.get("place"), [p for t in seen for p in (spots or {}).get(t, [])[-1:]]
         if box:                                                # where its wheels are
             at.append((box[0] + box[2] / 2.0, min(0.99, box[1] + box[3])))
@@ -1722,22 +1759,26 @@ class Daemon:
                        old if old and event in ("delivered", "gone") else "end" if event in ("stopped", "here") else "scene")
             c.said["%s %s" % (event, hit["id"])] = now
             self.courier_day(c)
+        elif text and mine:
+            if mine["id"] not in sure and now - c.said.get("own %d" % mine["id"], 0) > 900:      # otherwise its plate has told everything
+                self.entry(c, {"id": mine["id"], "vehicle": mine["name"], "event": "lettering", "text": text, "where": where}, None, "" if where == "street" else "scene")
+                c.said["own %d" % mine["id"]] = now
         elif text and not old and not moving and now - c.said.get(text, 0) > 900:
             self.entry(c, {"id": 0, "vehicle": "fremdes Fahrzeug", "event": "lettering", "text": text, "where": where}, None, "" if where == "street" else "scene")
             c.said[text] = now
         if c.courier and text:
             c.courier["text"] = text
-        if not old and not moving and source != "Nachkontrolle":
+        if not old and not moving and not mine and source != "Nachkontrolle":
             # on the public road only the lettering counts, never the plate
             self.remember_unknown(c, {} if where == "street" else seen, text)
         c.said = {k: t for k, t in c.said.items() if now - t < 3600}
         self.publish(c)
 
-    def update_presence(self, c, cam, tracks, view, source, t0=0, looks=None, fixes=None):
-        """decides for every own vehicle: arrived, left or no change"""
+    def update_presence(self, c, cam, tracks, view, source, t0=0, looks=None, fixes=None, only=0):
+        """decides for every own vehicle (or only one): arrived, left or no change"""
         changed, again = False, False
         for v in self.cfg["vehicles"]:
-            if not v.get("enabled", True):
+            if not v.get("enabled", True) or only and v["id"] != only:
                 continue
             old, t = c.presence.get(v["id"]) or {"present": None}, tracks.get(v["id"])
             event, new = presence.decide(old, t, presence.garage_for(garages(cam), t, old), presence.same_view(old.get("view"), view), cam.get("ground"), c.gate > (t0 or time.time()) - GATE_S, time.time(),
@@ -2147,6 +2188,7 @@ class Daemon:
                 if c.day != time.strftime("%Y-%m-%d"):
                     self.courier_day(c)
                     self.tidy_unknown()
+                    self.tidy_lettering()
                 self.publish(c)
                 if c.late and time.time() >= c.late:
                     self.trigger(c.id, "ONVIF (Bewegung)")

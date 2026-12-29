@@ -639,10 +639,12 @@ const viewNote = (cam, s) => undecided(cam) ? hideNote(cam, true) : !s.turned ||
 // ------------------------------------------------------------------ vehicles
 function vehiclesTab() {
   const row = v => `<tr data-id="${v.id}"><td>${v.id || "neu"}</td><td><input data-f="name" value="${esc(v.name)}" placeholder="Enyaq" maxlength="40"></td><td><input data-f="plate" value="${esc(v.plate)}" placeholder="RI-123AB" maxlength="15"></td>
+    <td><input data-f="words" value="${esc((v.words || []).join(", "))}" placeholder="z. B. Firmenname, Werbespruch" maxlength="700"></td>
     <td><input type="checkbox" data-f="enabled" ${v.enabled ? "checked" : ""}></td><td><button class="kz-btn small" data-a="save">Speichern</button> ${v.id ? `<button class="kz-btn small danger" data-a="del">Löschen</button>` : ""}</td></tr>`;
   view.innerHTML = `<div class="kz-card"><h3>Bekannte Fahrzeuge</h3>
-    <table class="kz-table kz-form-table"><tr><th>Nr.</th><th>Name</th><th>Kennzeichen</th><th>Aktiv</th><th></th></tr>${D.config.vehicles.map(row).join("")}${row({ id: 0, name: "", plate: "", enabled: true })}</table>
+    <table class="kz-table kz-form-table"><tr><th>Nr.</th><th>Name</th><th>Kennzeichen</th><th>Aufschrift (freiwillig)</th><th>Aktiv</th><th></th></tr>${D.config.vehicles.map(row).join("")}${row({ id: 0, name: "", plate: "", enabled: true })}</table>
     <p>Bindestrich, Leerzeichen und Wappen spielen keine Rolle. Die Nummer bleibt gleich, solange das Fahrzeug eingetragen ist; Loxone bekommt sie als <code>vehicle_id</code>.</p>
+    <p><b>Aufschrift:</b> Texte auf dem Auto, mit Beistrich getrennt. Ab zwei Texten müssen mindestens zwei davon passen. Das Auto steht dann nicht mehr als fremdes Fahrzeug im Protokoll. Ist das Kennzeichen nur unsicher lesbar, hilft die Aufschrift bei Ankunft und Abfahrt. Allein genügt sie dafür nicht, denn Firmenautos sehen oft gleich aus. Für ein Tor zählt sie nie.</p>
     <p><small><b>Datenschutzhinweis:</b> Hier gehören nur eigene Fahrzeuge hinein. Kennzeichen von Familie oder Besuch trage nur mit deren Einverständnis ein, denn ihr Kommen und Gehen wird protokolliert.</small></p></div>
     <div class="kz-card kz-hint"><b>Kein Schlüssel:</b> Ein Kennzeichen lässt sich mit einem Ausdruck fälschen. Tor oder Garage deshalb nie nur damit öffnen, sondern zusammen mit einem zweiten Merkmal, zum Beispiel dem BLE-Anhänger im Auto.</div><div id="v-access"></div><div id="v-unknown"></div>`;
   if ($("v-access")) accessCard($("v-access"));
@@ -651,7 +653,7 @@ function vehiclesTab() {
     const id = Number(tr.dataset.id);
     tr.querySelector("[data-a=save]").onclick = async () => {
       const f = k => tr.querySelector(`[data-f=${k}]`);
-      const r = await api("save_vehicle", { vehicle: { id, name: f("name").value, plate: f("plate").value, enabled: f("enabled").checked } });
+      const r = await api("save_vehicle", { vehicle: { id, name: f("name").value, plate: f("plate").value, words: f("words").value, enabled: f("enabled").checked } });
       if (r.ok) { D.config = r.config; toast("Gespeichert"); redraw(vehiclesTab, wVehicles); }
     };
     const del = tr.querySelector("[data-a=del]");
@@ -841,15 +843,43 @@ async function unknownBox(el) {
   if (!r.ok) return;
   const on = D.config.keep_unknown;
   el.innerHTML = `<div class="kz-card"><h3>Unbekannte Fahrzeuge</h3>
-    <p>Kennzeichen und Beschriftung fremder Fahrzeuge der letzten 7 Tage. Mit den Knöpfen rechts übernimmst du ein Fahrzeug als eigenen Eintrag mit Kategorie oder als Paketdienst. Beides bekommt in Loxone einen eigenen Wert.</p>
+    <p>Kennzeichen und Beschriftung fremder Fahrzeuge der letzten 7 Tage. Ist es dein eigenes Auto, ordnest du ihm mit „Mein Fahrzeug“ die Aufschrift zu. Sonst übernimmst du es als eigenen Eintrag mit Kategorie oder als Paketdienst. Beides bekommt in Loxone einen eigenen Wert.</p>
     <label class="kz-check"><input type="checkbox" id="u-on" ${on ? "checked" : ""}> Fremde Kennzeichen speichern</label>
     ${plateNote()}
     <p><small>Ist bei der Kamera dein Grundstück markiert, werden sie nur dort gespeichert, nie auf der Straße. Schalte das nur so lange ein, wie du es zum Übernehmen brauchst. Beim Ausschalten werden sie hier und im Verlauf gelöscht. Beschriftungen stehen auch ohne diesen Schalter hier.</small></p>
-    ${r.rows.length ? `<table class="kz-table"><tr><th>Zuletzt</th><th>Kennzeichen</th><th>Beschriftung</th><th>Gesehen</th><th></th></tr>${r.rows.map((x, i) => `<tr><td>${new Date(x.ts * 1000).toLocaleString("de-AT")}</td><td>${x.plate ? `<code>${esc(x.plate)}</code>` : on ? "nicht gelesen" : "nicht gespeichert"}</td><td>${esc(x.text || "keine")}</td><td>${esc(x.count)}×</td><td><button class="kz-btn small" data-take="${i}">Eigener Eintrag</button> <button class="kz-btn small ghost" data-take="${i}" data-as="courier">Paketdienst</button></td></tr>`).join("")}</table>
+    ${r.rows.length ? `<table class="kz-table"><tr><th>Zuletzt</th><th>Kennzeichen</th><th>Beschriftung</th><th>Gesehen</th><th></th></tr>${r.rows.map((x, i) => `<tr><td>${new Date(x.ts * 1000).toLocaleString("de-AT")}</td><td>${x.plate ? `<code>${esc(x.plate)}</code>` : on ? "nicht gelesen" : "nicht gespeichert"}</td><td>${esc(x.text || "keine")}</td><td>${esc(x.count)}×</td><td>${x.text && D.config.vehicles.length ? `<button class="kz-btn small" data-mine="${i}">Mein Fahrzeug</button> ` : ""}<button class="kz-btn small ghost" data-take="${i}">Eigener Eintrag</button> <button class="kz-btn small ghost" data-take="${i}" data-as="courier">Paketdienst</button></td></tr>`).join("")}</table>
       <div class="kz-row"><button class="kz-btn small danger" id="u-clear">Liste löschen</button></div>` : "<p>Noch kein fremdes Fahrzeug gelesen.</p>"}</div>`;
   $("u-on").onchange = async e => { if (e.target.checked && !(await askPlates())) { e.target.checked = false; return; } const a = await api("save_unknown", { on: e.target.checked }); if (a.ok) { D.config = a.config; toast("Gespeichert"); setTimeout(() => unknownBox(el), 1000); } };
+  el.querySelectorAll("[data-mine]").forEach(b => { b.onclick = () => adopt(r.rows[b.dataset.mine], () => vehiclesTab()); });
   el.querySelectorAll("[data-take]").forEach(b => { b.onclick = () => { const x = r.rows[b.dataset.take]; sessionStorage.setItem("kz-take", JSON.stringify({ text: x.text, plate: x.plate, courier: b.dataset.as === "courier" })); location.href = "index.php?tab=settings"; }; });
   if ($("u-clear")) $("u-clear").onclick = async () => { if (confirm("Liste der unbekannten Fahrzeuge löschen?") && (await api("unknown_clear")).ok) unknownBox(el); };
+}
+
+// a lettering that was read: it belongs to an own vehicle, or becomes an entry of its own
+function adopt(x, done) {
+  const other = courier => { sessionStorage.setItem("kz-take", JSON.stringify({ text: x.text, plate: x.plate, courier })); location.href = "index.php?tab=settings"; };
+  const cars = D.config.vehicles, parts = [...new Set(String(x.text || "").split(",").map(t => t.trim().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(t => t.length >= 3))];
+  if (!cars.length || !parts.length) return other(false);
+  const d = document.createElement("dialog");
+  d.className = "kz-ask";
+  d.innerHTML = `<h3>Zu welchem Fahrzeug gehört die Aufschrift?</h3>
+    <p><b>Mein Fahrzeug:</b> Die Texte kommen als zusätzliches Merkmal dazu. Lass nur Texte angehakt, die wirklich auf dem Auto stehen und vollständig gelesen wurden.</p>
+    <label>Fahrzeug <select data-car><option value="">Bitte wählen</option>${cars.map(v => `<option value="${v.id}">${esc(v.name)}</option>`).join("")}</select></label>
+    ${parts.map((t, i) => `<p><label class="kz-check"><input type="checkbox" data-word="${i}" ${t.length >= 5 ? "checked" : ""}> ${esc(t)}</label></p>`).join("")}
+    <div class="kz-row"><button class="kz-btn" type="button" data-ok disabled>Übernehmen</button><button class="kz-btn ghost" type="button" data-no>Abbrechen</button></div>
+    <p><b>Fremdes Fahrzeug?</b> <button class="kz-btn small ghost" type="button" data-other>Eigener Eintrag mit Kategorie</button> <button class="kz-btn small ghost" type="button" data-courier>Paketdienst</button></p>`;
+  const q = s => d.querySelector(s), words = () => [...d.querySelectorAll("[data-word]:checked")].map(b => parts[b.dataset.word]);
+  d.onchange = () => { q("[data-ok]").disabled = !q("[data-car]").value || !words().length; };
+  q("[data-ok]").onclick = () => busy(q("[data-ok]"), async () => {
+    const car = cars.find(v => v.id === Number(q("[data-car]").value)), a = await api("add_words", { id: car.id, words: words() });
+    if (a.ok) { D.config = a.config; d.remove(); toast(`Aufschrift bei ${car.name} übernommen`); done(); }
+  });
+  q("[data-no]").onclick = () => d.remove();
+  q("[data-other]").onclick = () => other(false);
+  q("[data-courier]").onclick = () => other(true);
+  d.onclose = () => d.remove();
+  $("kz-app").appendChild(d);
+  d.showModal();
 }
 
 // ------------------------------------------------------------------ journal
@@ -869,13 +899,13 @@ async function journalTab(name) {
     <a class="kz-btn small ghost" href="ajax.php?action=journal_csv">Als CSV herunterladen</a><button class="kz-btn small ghost" id="j-load">Aktualisieren</button><button class="kz-btn small danger kz-wend" id="j-clear" ${r.journal.length ? "" : "disabled"}>Protokoll löschen</button></div>
     ${week.length ? `<p>Letzte 7 Tage: ${week.length} ${week.length === 1 ? "Ereignis" : "Ereignisse"}, davon <b>${bad} als falsch markiert</b>.</p>` : ""}
     ${list.length ? `<table class="kz-table kz-journal"><tr><th>Bild</th><th>Zeit</th><th>Fahrzeug</th><th>Ereignis</th><th>Dauer</th><th>Aufschrift, Nachweise</th><th>Kamera</th><th></th></tr>${list.map(e => `<tr class="${wrong[e.k] ? "kz-wrong" : ""}"><td>${e.pic ? `<button type="button" class="kz-thumb" data-pic="${esc(e.pic)}" title="Bild vergrößern"><img loading="lazy" src="ajax.php?action=event_image&name=${encodeURIComponent(e.pic)}" alt="Bild zum Ereignis"></button>` : ""}</td><td>${new Date(e.ts * 1000).toLocaleString("de-AT")}</td><td>${esc(e.vehicle)}${e.category && e.category !== e.vehicle ? ` <small>${esc(e.category)}</small>` : ""}</td>
-      <td><span class="kz-badge ${(EVENTS[e.event] || EVENTS.lettering)[1]}">${(EVENTS[e.event] || EVENTS.lettering)[0]}</span>${e.where ? ` <small>${e.where === "own" ? "auf deinem Grundstück" : "auf der Straße"}</small>` : ""}</td><td>${e.seconds ? `${(EVENTS[e.event] || EVENTS.lettering)[2]}: ${duration(e.seconds)}` : ""}</td><td>${e.event === "flash" ? flashText(e) : e.by ? `am Sender „${esc(e.by)}“ und am Tor erkannt` : esc(e.text || "")}${e.event === "lettering" ? ` <a href="index.php?tab=settings" data-take="${esc(e.text || "")}">übernehmen</a>` : ""}</td><td>${esc(e.camera)}</td><td>${!e.k ? "" : wrong[e.k] ? `<small>falsch${wrong[e.k].note ? `: ${esc(wrong[e.k].note)}` : ""}</small> <button class="kz-btn small ghost" data-wrong="${esc(e.k)}" data-off>Zurücknehmen</button>` : `<button class="kz-btn small ghost" data-wrong="${esc(e.k)}">Falsch erkannt</button>`}</td></tr>`).join("")}</table>` : "<p>Noch kein Eintrag.</p>"}
+      <td><span class="kz-badge ${(EVENTS[e.event] || EVENTS.lettering)[1]}">${(EVENTS[e.event] || EVENTS.lettering)[0]}</span>${e.where ? ` <small>${e.where === "own" ? "auf deinem Grundstück" : "auf der Straße"}</small>` : ""}</td><td>${e.seconds ? `${(EVENTS[e.event] || EVENTS.lettering)[2]}: ${duration(e.seconds)}` : ""}</td><td>${e.event === "flash" ? flashText(e) : e.by ? `am Sender „${esc(e.by)}“ und am Tor erkannt` : esc(e.text || "")}${e.event === "lettering" && !e.id ? ` <a href="index.php?tab=settings" data-take="${esc(e.text || "")}">übernehmen</a>` : ""}</td><td>${esc(e.camera)}</td><td>${!e.k ? "" : wrong[e.k] ? `<small>falsch${wrong[e.k].note ? `: ${esc(wrong[e.k].note)}` : ""}</small> <button class="kz-btn small ghost" data-wrong="${esc(e.k)}" data-off>Zurücknehmen</button>` : `<button class="kz-btn small ghost" data-wrong="${esc(e.k)}">Falsch erkannt</button>`}</td></tr>`).join("")}</table>` : "<p>Noch kein Eintrag.</p>"}
     <p><small>Eigene Fahrzeuge, Zusteller und gelesene Aufschriften, keine fremden Kennzeichen; auf den Bildern sind sie unkenntlich, soweit sie gefunden wurden. Bilder werden nach ${D.config.pictures.days} Tagen gelöscht, als falsch markierte nach 30 Tagen. Ein falscher Eintrag zählt nicht mehr für den Tagesstand, und die Anwesenheit wird berichtigt. Die letzten 5000 Einträge bleiben gespeichert, hier stehen die neuesten 1000.</small></p></div>
     <div class="kz-card kz-hint"><b>So wird entschieden:</b> Bei jeder Auslösung verfolgt das Plugin, wo ein Kennzeichen zuerst und zuletzt zu sehen ist. Taucht es auf und bleibt, ist das Fahrzeug eingetroffen. Bewegt es sich und verschwindet, ist es weggefahren.
       Verschwindet es im Garagenbereich, gilt es weiter als da, denn dort kann das Tor es verdecken. Den Garagenbereich legst du bei der <a href="index.php?tab=cameras&edit=zone">Kamera</a> fest. Steht ein Fahrzeug bei der ersten Erkennung schon da, gibt es dafür keinen Eintrag.<br>
       <b>Zusteller</b> erkennt das Plugin am Text auf dem Fahrzeug. Hält eines an und fährt wieder weg, gilt das als <b>Zustellung erfolgt</b>. Fährt es nur durch das Bild, war der Zusteller heute schon da und hatte nichts dabei. Das setzt voraus, dass auch das Vorbeifahren eine Erkennung auslöst.</div>`;
   $("j-name").onchange = e => journalTab(e.target.value);
-  view.querySelectorAll("[data-take]").forEach(a => { a.onclick = () => sessionStorage.setItem("kz-take", JSON.stringify({ text: a.dataset.take, plate: "" })); });
+  view.querySelectorAll("[data-take]").forEach(a => { a.onclick = e => { e.preventDefault(); adopt({ text: a.dataset.take, plate: "" }, () => setTimeout(() => journalTab(name), 2500)); }; });
   view.querySelectorAll(".kz-thumb img").forEach(i => { i.onerror = () => i.parentNode.remove(); });          // already deleted
   view.querySelectorAll("[data-pic]").forEach(b => { b.onclick = () => {
     const d = document.createElement("dialog");

@@ -579,7 +579,7 @@ def scan(req, requests):
     src = open_camera(cam)
     if isinstance(src, HttpCamera):
         src = Ahead(src)
-    st = {"n": 0, "best": None, "errors": 0, "stop": False, "turned": False, "odd": [], "light": None}
+    st = {"n": 0, "best": None, "errors": 0, "stop": False, "turned": False, "odd": [], "light": None, "sure": set()}
     own = lambda p: plate_rules.find_vehicle(p["text"], vehicles, tolerant)  # noqa: E731
     places, seen, begin = {}, set(), time.time()
     end, wait = begin + base, float(req.get("wait", base))
@@ -624,6 +624,8 @@ def scan(req, requests):
                 SHOTS[v["id"]] = little
             if v:
                 ids[v["id"]] = p["box"]
+                if p["conf"] >= 0.85:
+                    st["sure"].add(v["id"])
             else:                                              # where foreign plates were last
                 strange[p["text"]] = ((p["box"][0] + p["box"][2]) / 2.0 / img.shape[1], (p["box"][1] + p["box"][3]) / 2.0 / img.shape[0])
         score = (len(ids), len(res))
@@ -708,14 +710,15 @@ def scan(req, requests):
                     seen.add(vid)
                     x, width = b[0], b[2] - b[0]
                     if vid not in places and (vid not in home or presence.moved(home[vid], ((b[0] + b[2]) / 2.0 / img.shape[1], (b[1] + b[3]) / 2.0 / img.shape[0]), width / float(img.shape[1]))):
-                        drives.append(t0)
+                        drives.append((t0, vid))
                     if vid in places and abs(places[vid][0] - x) + abs(places[vid][1] - b[1]) > 0.3 * width:
-                        drives.append(t0)
+                        drives.append((t0, vid))
                         end, drove = min(begin + base + FOLLOW_MAX, max(end, time.time() + FOLLOW_S)), True
                     places[vid] = (x, b[1])
                 pause(0.05)
             else:
                 pause(min(interval, 0.5) - (time.time() - t0))
+        drives = [t for t, vid in drives if vid in st["sure"]]      # hardly read: its lettering may tell more
         if drives:                                             # what drove just before or after was the own car with its plate out of sight
             LAST["views"] = [v for v in LAST["views"] if all(abs(v[3] - t) > OWN_S for t in drives)]
             LAST["place"] = LAST["place"] if LAST["views"] else None

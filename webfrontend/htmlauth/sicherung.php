@@ -146,7 +146,7 @@ function kz_restore($b, $now) {
         $norm = is_array($v) ? preg_replace('/[^A-Z0-9]/', '', strtr(strtoupper(kz_text($v, 'plate', 15)), array('Ä' => 'A', 'Ö' => 'O', 'Ü' => 'U', 'ä' => 'A', 'ö' => 'O', 'ü' => 'U'))) : '';
         if ($id < 1 || isset($ids[$id]) || kz_text($v, 'name', 40) === '' || strlen($norm) < 4 || strlen($norm) > 10) throw new KzBackupError('Ein Fahrzeug ist ungültig');
         $ids[$id] = true;
-        $n = array('id' => $id, 'name' => kz_text($v, 'name', 40), 'plate' => kz_text($v, 'plate', 15), 'enabled' => !empty($v['enabled']));
+        $n = array('id' => $id, 'name' => kz_text($v, 'name', 40), 'plate' => kz_text($v, 'plate', 15), 'enabled' => !empty($v['enabled']), 'words' => kz_words(isset($v['words']) && is_array($v['words']) ? $v['words'] : array()));
         if (isset($v['access']) && is_array($v['access'])) {
             $a = $v['access'];
             $proofs = kz_topics(isset($a['proofs']) ? $a['proofs'] : array(), array('event', 'state'));

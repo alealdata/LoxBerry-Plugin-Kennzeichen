@@ -76,6 +76,11 @@ class H(BaseHTTPRequestHandler):
                 r["events"] = []
                 s = r["state"]["cameras"]["einfahrt"]
                 s["last_scan"] = dict(s["last_scan"], ts=SCAN["ts"]) if 0 < SCAN["ts"] <= now else {}
+        elif a == "add_words":
+            print(json.dumps(q, ensure_ascii=False), flush=True)
+            v = next(x for x in CFG["vehicles"] if x["id"] == q["id"])
+            v["words"] = v.get("words", []) + q["words"]
+            r = {"ok": True, "config": CFG}
         elif a == "unknown":
             r = {"ok": True, "rows": [{"ts": now - 60, "camera": "einfahrt", "plate": "W12345X", "text": "Elektro Maier, 24h", "count": 3}, {"ts": now - 600, "camera": "einfahrt", "plate": "", "text": "<img src=x onerror=alert(1)>", "count": 1}]}
         elif a == "try":

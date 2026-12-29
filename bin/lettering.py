@@ -80,6 +80,20 @@ def find_service(texts, services):
     return best[1] if best else None
 
 
+def own_vehicle(texts, vehicles):
+    """-> the own vehicle with this lettering or None. Companies have many cars that look the same: of several texts two must fit,
+    and if two own vehicles fit equally well it is neither. Good for the journal, never enough for coming, leaving or a door"""
+    said, best = [w for t in texts for w in words(t["text"]) if t.get("conf", 1) >= 0.5], []
+    fits = lambda k, w: near(k, w) or len(k) >= 5 and k in w or len(w) >= 5 and w in k  # noqa: E731
+    for v in vehicles:
+        keys = [k for k in ([p for p in words(x) if len(p) >= 3] for x in v.get("words") or []) if k] if v.get("enabled", True) else []
+        n = sum(all(any(fits(p, w) for w in said) for p in k) for k in keys)
+        if keys and n >= min(2, len(keys)):
+            best.append((n, v))
+    best.sort(key=lambda b: -b[0])
+    return best[0][1] if best and (len(best) == 1 or best[0][0] > best[1][0]) else None
+
+
 def added(texts, before):
     """texts that were not already at the same place before"""
     def same(a, b):

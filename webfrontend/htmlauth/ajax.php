@@ -172,10 +172,29 @@ case 'save_vehicle':
     $max = 0; $found = false;
     foreach ($cfg['vehicles'] as $o) $max = max($max, (int)$o['id']);
     $n = array('id' => $id ?: $max + 1, 'name' => $name, 'plate' => $plate, 'enabled' => !empty($v['enabled']));
-    foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $n['id']) { if (isset($o['access'])) $n['access'] = $o['access']; $o = $n; $found = true; }
+    foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $n['id']) {
+        if (isset($o['access'])) $n['access'] = $o['access'];
+        $n['words'] = isset($v['words']) ? kz_words(str_in($v, 'words', 700)) : (isset($o['words']) ? $o['words'] : array());
+        $o = $n; $found = true;
+    }
     unset($o);
-    if (!$found) $cfg['vehicles'][] = $n;
+    if (!$found) $cfg['vehicles'][] = $n + array('words' => kz_words(str_in($v, 'words', 700)));
     if (count($cfg['vehicles']) > 30) fail('Höchstens 30 Fahrzeuge');
+    save($cfg);
+
+case 'add_words':                                          // lettering from the journal for an own vehicle, in addition to what it has
+    $id = (int)(isset($in['id']) ? $in['id'] : 0);
+    $new = kz_words(isset($in['words']) && is_array($in['words']) ? $in['words'] : array());
+    if (!$new) fail('Mindestens einen Text mit 3 bis 60 Zeichen wählen');
+    $found = false;
+    foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $id) {
+        $all = array_merge(isset($o['words']) && is_array($o['words']) ? $o['words'] : array(), $new);
+        if (count(array_unique(array_map('mb_strtolower', $all))) > 10) fail('Höchstens 10 Texte je Fahrzeug. Lösche zuerst welche bei „Fahrzeuge“');
+        $o['words'] = kz_words($all);
+        $found = true;
+    }
+    unset($o);
+    if (!$found) fail('Fahrzeug nicht gefunden');
     save($cfg);
 
 case 'save_access':                                        // headlight flash and proofs of one vehicle

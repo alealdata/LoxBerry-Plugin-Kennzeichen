@@ -611,6 +611,66 @@ class Lettering(unittest.TestCase):
         e, st = step(*[step(st, None, None, None, None, 9)[1]], None, None, None, None, 9)
         self.assertEqual((e, st), ("delivered", None))
 
+    def test_own_vehicle(self):
+        """lettering as an additional sign of an own vehicle"""
+        cars = [{"id": 1, "name": "Bus", "words": ["Unterwegs", "zukunft", "Musterwerk"]}, {"id": 2, "name": "Kombi", "words": ["Tischlerei Holz"]}, {"id": 3, "name": "Rad"}]
+        who = lambda *t, **k: (lettering.own_vehicle(said(*t, **k), cars) or {}).get("id")  # noqa: E731
+        self.assertEqual([who("Unterwegs", "für die"), who("rwegs", "zukunft."), who("Unterwegs"), who("Holz"), who("TISCHLEREI HOLZ"), who(), who("Musterwerk", "zukunft", conf=.3)], [None, 1, None, None, 2, None, None])
+        cars.append({"id": 4, "name": "Bus 2", "words": ["Unterwegs", "zukunft"]})
+        self.assertEqual([who("Unterwegs", "zukunft"), who("Unterwegs", "zukunft", "Musterwerk")], [None, 1])   # both look the same: nobody
+        self.assertEqual(lettering.own_vehicle(said("Tischlerei Holz"), [dict(cars[1], enabled=False)]), None)
+
+    def own_scan(self, plates, texts, state, words=("Unterwegs", "zukunft")):
+        """one recognition with a foreign looking vehicle -> (state, events of the journal, is there an unknown vehicle)"""
+        for d in (kz.CFGDIR, kz.DATADIR, kz.LOGDIR, kz.RAMDIR):
+            os.makedirs(d, exist_ok=True)
+        for p in (kz.JOURNAL_FILE, kz.PRESENCE_FILE, kz.UNKNOWN_FILE):
+            if os.path.exists(p):
+                os.remove(p)
+        kz.write_json(kz.CFG_FILE, {"cameras": [{"id": "einfahrt", "url": "http://x/"}], "vehicles": [{"id": 1, "name": "Bus", "plate": "RI-123AB", "enabled": True, "words": list(words)}],
+                                    "mqtt": {"enabled": False}, "pictures": {"days": 0}, "waste": {"enabled": False}})
+        d = kz.Daemon()
+        d.apply_config()
+        c, ready = d.cams["einfahrt"], kz.ocr_ready
+        kz.ocr_ready = lambda: True
+        self.addCleanup(setattr, kz, "ocr_ready", ready)
+        c.presence[1] = dict(state)
+
+        def call(req, timeout, on_frame=lambda f: None):
+            if req["cmd"] == "lettering":
+                return {"ok": True, "place": None, "moving": {"texts": said(*texts)}, "still": None, "there": None}
+            if req["cmd"] != "scan":
+                return {"ok": True}
+            for n, (text, conf, y) in enumerate(plates):
+                on_frame({"plates": [{"text": text, "conf": conf, "weakest": .3, "box": [1230, y, 1330, y + 30]}] if text else [], "size": [2560, 1440], "ms": 1, "final": n == len(plates) - 1, "view": list(range(576))})
+            return {"ok": True, "foreign": 1}
+        d.worker.call = call
+        d.scan("einfahrt", "ONVIF (Bewegung)")
+        return c.presence[1].get("present"), [(e["event"], e["id"]) for e in reversed(kz.read_json(kz.JOURNAL_FILE, []) or [])], bool(kz.read_json(kz.UNKNOWN_FILE, []))
+
+    def test_own_lettering(self):
+        there, away, text = {"present": 1, "pos": [.5, .3], "width": .04, "missing": 0, "since": 1}, {"present": 0, "since": 1}, ("Unterwegs", "zukunft")
+        come = [("", 0, 0), ("RI123AB", .6, 700)]
+        self.assertEqual(self.own_scan([("", 0, 0)], text, away), (0, [("lettering", 1)], False))              # lettering alone: only the journal
+        self.assertEqual(self.own_scan([("", 0, 0)], text, away, ()), (0, [("lettering", 0)], True))            # not adopted yet: foreign
+        self.assertEqual(self.own_scan([("", 0, 0)], ("Gärtnerei", "Blume"), away), (0, [("lettering", 0)], True))
+        self.assertEqual(self.own_scan(come, text, away), (1, [("arrived", 1), ("lettering", 1)], False))       # plate read badly and the lettering
+        self.assertEqual(self.own_scan(come, (), away)[:2], (0, []))                                          # badly read plate alone
+        drive = [("RI123AB", .6, 700), ("RI128AB", .95, 1000), ("", 0, 0)]                                      # one plate right, one nearly
+        self.assertEqual([self.own_scan(drive, t, there)[0] for t in (text, ())], [0, 1])                      # drives away: only with the lettering
+        self.assertEqual(self.own_scan([("RI999ZZ", .6, 700), ("", 0, 0)], text, there)[1], [("lettering", 1)])
+
+    def test_adopt(self):
+        """entries from before belong to the vehicle as soon as its lettering is adopted"""
+        self.own_scan([("", 0, 0)], ("Unterwegs", "zukunft"), {"present": 0}, ())
+        cfg = kz.read_json(kz.CFG_FILE)
+        cfg["vehicles"][0]["words"] = ["Unterwegs", "zukunft", 5, ""]
+        kz.write_json(kz.CFG_FILE, cfg)
+        d = kz.Daemon()
+        d.apply_config()
+        self.assertEqual([(e["id"], e["vehicle"], e["text"]) for e in kz.read_json(kz.JOURNAL_FILE)], [(1, "Bus", "Unterwegs, zukunft")])
+        self.assertEqual((kz.read_json(kz.UNKNOWN_FILE), d.cfg["vehicles"][0]["words"]), ([], ["Unterwegs", "zukunft"]))
+
     def test_whole_visit(self):
         for d in (kz.CFGDIR, kz.DATADIR, kz.LOGDIR, kz.RAMDIR):
             os.makedirs(d, exist_ok=True)
