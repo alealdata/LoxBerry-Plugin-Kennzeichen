@@ -910,14 +910,14 @@ const services = k => SERVICES.map((n, i) => [i + 1, n, "courier", "Zusteller"])
 function duration(s) { const m = Math.round(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24); return d ? `${d} T ${h % 24} h` : h ? `${h} h ${m % 60} min` : `${m} min`; }
 function statsCard(s) {
   if (!s || !s.weeks.some(w => w.n)) return "";
-  const day = ts => new Date(ts * 1000).toLocaleDateString("de-AT", { day: "2-digit", month: "2-digit" }), v = n => n || "–", old = s.weeks.some(w => w.old);
-  const cells = x => `<td>${v(x.n)}</td><td>${v(x.plate)}</td><td>${v(x.soft)}</td><td>${v(x.gone)}</td><td>${v(x.tag)}</td>${old ? `<td>${v(x.old)}</td>` : ""}<td>${x.wrong ? `<b>${x.wrong}</b>` : "–"}</td>`;
-  const head = `<th>Fahrten</th><th>Kennzeichen sicher</th><th>unsicher</th><th>nur am Fehlen</th><th>Sender im Auto</th>${old ? "<th>ohne Angabe</th>" : ""}<th>falsch</th>`;
+  const day = ts => new Date(ts * 1000).toLocaleDateString("de-AT", { day: "2-digit", month: "2-digit" }), v = n => n || "–", old = s.weeks.some(w => w.old), pers = s.weeks.some(w => w.person);
+  const cells = x => `<td>${v(x.n)}</td><td>${v(x.plate)}</td><td>${v(x.soft)}</td><td>${v(x.gone)}</td><td>${v(x.tag)}</td>${pers ? `<td>${v(x.person)}</td>` : ""}${old ? `<td>${v(x.old)}</td>` : ""}<td>${x.wrong ? `<b>${x.wrong}</b>` : "–"}</td>`;
+  const head = `<th>Fahrten</th><th>Kennzeichen sicher</th><th>unsicher</th><th>nur am Fehlen</th><th>Sender im Auto</th>${pers ? "<th>Wo ist?</th>" : ""}${old ? "<th>ohne Angabe</th>" : ""}<th>falsch</th>`;
   const lights = [["day", "Tageslicht"], ["light", "Scheinwerfer"], ["dark", "Dunkelheit"]].filter(l => s.light[l[0]].n);
   return `<div class="kz-card"><h3>Wie gut klappt die Erkennung?</h3><p>Ankünfte und Abfahrten deiner Fahrzeuge, nach Wochen.</p>
     <table class="kz-table"><tr><th>Woche ab</th>${head}</tr>${s.weeks.map((w, i) => `<tr><td>${day(w.from)}${i ? "" : " <small>(läuft)</small>"}</td>${cells(w)}</tr>`).join("")}</table>
     ${lights.length ? `<h4>Nach Licht, alle Wochen zusammen</h4><table class="kz-table"><tr><th>Licht</th>${head}</tr>${lights.map(l => `<tr><td>${l[1]}</td>${cells(s.light[l[0]])}</tr>`).join("")}</table>` : ""}
-    <p><small><b>Unsicher:</b> Kennzeichen kaum lesbar, mehrere Merkmale zusammen haben gereicht. <b>Nur am Fehlen:</b> Die Abfahrt wurde nicht gesehen, das Auto war danach weg. <b>Falsch:</b> von dir mit „Falsch erkannt“ markiert.${old ? " <b>Ohne Angabe:</b> Einträge aus der Zeit vor Version 0.9.20." : ""} Eine Fahrt, die das Plugin gar nicht bemerkt hat, fehlt hier.</small></p></div>`;
+    <p><small><b>Unsicher:</b> Kennzeichen kaum lesbar, mehrere Merkmale zusammen haben gereicht. <b>Nur am Fehlen:</b> Die Abfahrt wurde nicht gesehen, das Auto war danach weg. <b>Falsch:</b> von dir mit „Falsch erkannt“ markiert.${pers ? " <b>Wo ist?:</b> Die Kamera hat die Fahrt nicht erkannt, der Adapter hat sie nachgetragen." : ""}${old ? " <b>Ohne Angabe:</b> Einträge aus der Zeit vor Version 0.9.20." : ""} Eine Fahrt, die das Plugin gar nicht bemerkt hat, fehlt hier.</small></p></div>`;
 }
 async function journalTab(name) {
   const r = await api("journal");
@@ -929,7 +929,7 @@ async function journalTab(name) {
     <a class="kz-btn small ghost" href="ajax.php?action=journal_csv">Als CSV herunterladen</a><button class="kz-btn small ghost" id="j-load">Aktualisieren</button><button class="kz-btn small danger kz-wend" id="j-clear" ${r.journal.length ? "" : "disabled"}>Protokoll löschen</button></div>
     ${week.length ? `<p>Letzte 7 Tage: ${week.length} ${week.length === 1 ? "Ereignis" : "Ereignisse"}, davon <b>${bad} als falsch markiert</b>.</p>` : ""}
     ${list.length ? `<table class="kz-table kz-journal"><tr><th>Bild</th><th>Zeit</th><th>Fahrzeug</th><th>Ereignis</th><th>Dauer</th><th>Aufschrift, Nachweise</th><th>Kamera</th><th></th></tr>${list.map(e => `<tr class="${wrong[e.k] ? "kz-wrong" : ""}"><td>${e.pic ? `<button type="button" class="kz-thumb" data-pic="${esc(e.pic)}" title="Bild vergrößern"><img loading="lazy" src="ajax.php?action=event_image&name=${encodeURIComponent(e.pic)}" alt="Bild zum Ereignis"></button>` : ""}</td><td>${new Date(e.ts * 1000).toLocaleString("de-AT")}</td><td>${esc(e.vehicle)}${e.category && e.category !== e.vehicle ? ` <small>${esc(e.category)}</small>` : ""}</td>
-      <td><span class="kz-badge ${(EVENTS[e.event] || EVENTS.lettering)[1]}">${(EVENTS[e.event] || EVENTS.lettering)[0]}</span>${e.where ? ` <small>${e.where === "own" ? "auf deinem Grundstück" : "auf der Straße"}</small>` : ""}</td><td>${e.seconds ? `${(EVENTS[e.event] || EVENTS.lettering)[2]}: ${duration(e.seconds)}` : ""}</td><td>${e.event === "flash" ? flashText(e) : e.by ? `am Sender „${esc(e.by)}“ und am Tor erkannt` : esc(e.text || "")}${e.event === "lettering" && !e.id ? ` <a href="index.php?tab=settings" data-take="${esc(e.text || "")}">übernehmen</a>` : ""}</td><td>${esc(e.camera)}</td><td>${!e.k ? "" : wrong[e.k] ? `<small>falsch${wrong[e.k].note ? `: ${esc(wrong[e.k].note)}` : ""}</small> <button class="kz-btn small ghost" data-wrong="${esc(e.k)}" data-off>Zurücknehmen</button>` : `<button class="kz-btn small ghost" data-wrong="${esc(e.k)}">Falsch erkannt</button>`}</td></tr>`).join("")}</table>` : "<p>Noch kein Eintrag.</p>"}
+      <td><span class="kz-badge ${(EVENTS[e.event] || EVENTS.lettering)[1]}">${(EVENTS[e.event] || EVENTS.lettering)[0]}</span>${e.where ? ` <small>${e.where === "own" ? "auf deinem Grundstück" : "auf der Straße"}</small>` : ""}</td><td>${e.seconds ? `${(EVENTS[e.event] || EVENTS.lettering)[2]}: ${duration(e.seconds)}` : ""}</td><td>${e.event === "flash" ? flashText(e) : e.how === "person" ? "nachgetragen laut „Wo ist?“ und Garagentor" : e.by ? `am Sender „${esc(e.by)}“ und am Tor erkannt, Kennzeichen war nicht lesbar` : esc(e.text || "")}${e.event === "lettering" && !e.id ? ` <a href="index.php?tab=settings" data-take="${esc(e.text || "")}">übernehmen</a>` : ""}</td><td>${esc(e.camera)}</td><td>${!e.k ? "" : wrong[e.k] ? `<small>falsch${wrong[e.k].note ? `: ${esc(wrong[e.k].note)}` : ""}</small> <button class="kz-btn small ghost" data-wrong="${esc(e.k)}" data-off>Zurücknehmen</button>` : `<button class="kz-btn small ghost" data-wrong="${esc(e.k)}">Falsch erkannt</button>`}</td></tr>`).join("")}</table>` : "<p>Noch kein Eintrag.</p>"}
     <p><small>Eigene Fahrzeuge, Zusteller und gelesene Aufschriften, keine fremden Kennzeichen; auf den Bildern sind sie unkenntlich, soweit sie gefunden wurden. Bilder werden nach ${D.config.pictures.days} Tagen gelöscht, als falsch markierte nach 30 Tagen. Ein falscher Eintrag zählt nicht mehr für den Tagesstand, und die Anwesenheit wird berichtigt. Die letzten 5000 Einträge bleiben gespeichert, hier stehen die neuesten 1000.</small></p></div>
     ${statsCard(r.stats)}
     <div class="kz-card kz-hint"><b>So wird entschieden:</b> Bei jeder Auslösung verfolgt das Plugin, wo ein Kennzeichen zuerst und zuletzt zu sehen ist. Taucht es auf und bleibt, ist das Fahrzeug eingetroffen. Bewegt es sich und verschwindet, ist es weggefahren.
@@ -1205,6 +1205,65 @@ function backupBox(el, note) {
   });
 }
 
+// adapters: other plugins on the same LoxBerry, each with its own switch
+async function adaptersTab() {
+  const c = D.config, w = c.woist, sh = c.shelly;
+  view.innerHTML = "<p>Lade …</p>";
+  const r = await api("adapters");
+  if (!r.ok) { view.innerHTML = `<div class="kz-alert">Die anderen Plugins ließen sich nicht abfragen: ${esc(r.error || "keine Antwort")}</div>`; return; }
+  const st = () => (D.state || {}).adapters || {}, cap = k => k.charAt(0).toUpperCase() + k.slice(1).replace(/_/g, " ");
+  const badge = (key, on) => !r.installed[key] ? '<span class="kz-badge grey">Plugin nicht installiert</span>' : on ? '<span class="kz-badge ok">eingeschaltet</span>' : '<span class="kz-badge grey">ausgeschaltet</span>';
+  const who = [...new Set(r.persons.concat(w.drivers.flatMap(d => d.who)))].sort(), of = id => (w.drivers.find(d => d.id === id) || {}).who;
+  const plain = t => t.toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss");
+  // first setup: a car that is called like a person probably belongs to that person
+  const ticked = (v, k) => w.drivers.length ? (of(v.id) || []).includes(k) : plain(v.name).split(/[^a-z0-9]+/).includes(k);
+  const starts = r.start.concat(sh.start.filter(s => !r.start.some(x => x.topic === s.topic)).map(s => Object.assign({ group: "Nicht mehr gefunden" }, s)));
+  const door = c.cameras.some(k => (k.watch || []).length), garage = c.cameras.some(k => k.zone || (k.areas || []).some(a => a.kind === "garage"));
+  const places = r.waste.length ? r.waste : wastePlaces();
+  view.innerHTML = `<div class="kz-card"><h3>Adapter</h3><p>Verbindet die Kennzeichenerkennung mit anderen Plugins auf diesem LoxBerry. Jeder Adapter lässt sich einzeln einschalten. Ein Tor wird dadurch nie geöffnet.</p>
+    ${c.mqtt.enabled ? "" : '<div class="kz-alert">MQTT ist ausgeschaltet. „Wo ist?“ und Shelly brauchen es. Einschalten bei <a href="index.php?tab=loxone">Loxone</a>.</div>'}</div>
+  <div class="kz-card"><h3>Wo ist? ${badge("woist", w.enabled)}</h3>
+    <p>Kommt jemand nach Hause, achtet das Plugin genauer auf das Auto dieser Person. Fahrten aus der Garage, die die Kamera nicht erkannt hat, trägt es nach.</p>
+    <div class="kz-form">${check("a-woist", w.enabled, "Adapter „Wo ist?“ verwenden")}${check("a-book", w.book, "Nicht erkannte Garagenfahrten nachtragen")}</div>
+    ${!c.vehicles.length ? "<p>Trage zuerst deine Fahrzeuge ein.</p>" : !who.length ? `<div class="kz-alert">Keine Personen gefunden. Lege sie im Plugin „Wo ist?“ beim Reiter Anwesenheit an und schalte dort MQTT ein.</div>`
+      : `<p><b>Wer fährt welches Auto?</b></p><table class="kz-table"><tr><th>Fahrzeug</th>${who.map(k => `<th>${esc(cap(k))}</th>`).join("")}</tr>${c.vehicles.map(v => `<tr data-car="${v.id}"><td>${esc(v.name)}</td>${who.map(k => `<td><input type="checkbox" data-who="${esc(k)}" aria-label="${esc(v.name + ", " + cap(k))}" ${ticked(v, k) ? "checked" : ""}></td>`).join("")}</tr>`).join("")}</table>
+      <div id="a-people"></div>`}
+    ${w.book && !(door && garage) ? '<p><small>Zum Nachtragen fehlt noch: eine eingezeichnete Garage und der Kontakt am Garagentor als zusätzlicher Auslöser (<a href="index.php?tab=cameras">Kameras</a>).</small></p>' : ""}
+    <p><small><b>Datenschutzhinweis:</b> Das Plugin liest nur, ob eine Person zu Hause oder auf dem Heimweg ist, keine Positionen. Ein nachgetragener Eintrag im Protokoll zeigt, wann ein Auto gefahren ist. Informiere die Personen darüber.</small></p>
+    <div class="kz-row"><button class="kz-btn" data-asave>Speichern</button></div></div>
+  <div class="kz-card"><h3>Abfallkalender ${badge("waste", c.waste.enabled)}</h3>${r.installed.waste ? wasteInfo() : "<p>Dafür muss das Plugin „Abfallkalender“ auf diesem LoxBerry eingerichtet sein.</p>"}<div class="kz-form">
+    ${check("a-waste", c.waste.enabled, "Termine aus dem Plugin Abfallkalender verwenden")}
+    <label>Ort<select id="a-wplace">${places.map(p => `<option value="${esc(p.id)}" ${p.id === c.waste.place ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
+    <label>Am Vortag erinnern ab (Uhr)<input id="a-whour" type="number" min="0" max="23" step="1" value="${esc(c.waste.hour)}"></label>
+    ${check("a-nwaste", c.notify.waste, "LoxBerry-Benachrichtigung: morgen Abholung, Tonne kann herein")}</div>
+    <div class="kz-row"><button class="kz-btn" data-asave>Speichern</button></div></div>
+  <div class="kz-card"><h3>Shelly ${badge("shelly", sh.enabled)}</h3>
+    <p>Solange dein Garagentor laut Shelly-Kontakt offen ist, zählen auch schlecht lesbare Kennzeichen beim Herausfahren. Das Plugin überwacht außerdem Batterie und Empfang der Shellys, die du als Auslöser oder Nachweis verwendest.</p>
+    <div class="kz-form">${check("a-shelly", sh.enabled, "Adapter Shelly verwenden")}</div>
+    <div id="a-devices"></div>
+    ${starts.length ? `<details ${sh.start.length ? "open" : ""}><summary>Erkennung zusätzlich starten, wenn sich ein Shelly einschaltet</summary><p>Zum Beispiel ein Bewegungsmelder an der Einfahrt oder der Schalter der Scheinwerfer. Höchstens 10. Kontakte und Taster wählst du wie bisher bei <a href="index.php?tab=cameras">Kameras</a> unter „Zusätzliche Auslöser“.</p>
+      ${[...new Set(starts.map(s => s.group))].map(g => `<p><b>${esc(g)}</b></p><div class="kz-form">${starts.map((s, i) => s.group === g ? check("a-start" + i, sh.start.some(x => x.topic === s.topic), esc(s.name)) : "").join("")}</div>`).join("")}</details>` : "<p>Keine Bewegungsmelder oder Schalter gefunden.</p>"}
+    <div class="kz-row"><button class="kz-btn" data-asave>Speichern</button></div></div>`;
+  const live = () => {
+    const p = $("a-people"), d = $("a-devices"), x = st();
+    if (p) p.innerHTML = !D.config.woist.enabled || !x.woist ? "" : !x.woist.online ? '<div class="kz-alert">Der Dienst von „Wo ist?“ läuft nicht, der Adapter wartet.</div>'
+      : `<p>${x.woist.persons.map(q => `<span class="kz-badge ${q.minutes !== null ? "warn" : q.home === 1 ? "ok" : "grey"}">${esc(cap(q.key))}: ${q.minutes === 0 ? "gerade gekommen" : q.minutes !== null ? q.minutes >= 60 ? "auf dem Heimweg" : `kommt in ${q.minutes} min` : q.home === 1 ? "zu Hause" : q.home === 0 ? "nicht zu Hause" : "unbekannt"}</span>`).join(" ")}</p>`;
+    if (d) d.innerHTML = !D.config.shelly.enabled || !x.shelly ? "" : x.shelly.length ? `<table class="kz-table"><tr><th>Verwendeter Shelly</th><th>Batterie</th><th>Zustand</th></tr>${x.shelly.map(q => `<tr><td>${esc(q.name)}${q.door ? " <small>Garagentor</small>" : ""}</td><td>${q.battery === null ? "–" : q.battery + " %"}</td><td>${q.trouble ? `<span class="kz-badge bad">${esc(q.trouble)}</span>` : `<span class="kz-badge ok">in Ordnung</span>${q.heard ? ` <small>zuletzt ${esc(ago(q.heard))}</small>` : ""}`}</td></tr>`).join("")}</table>`
+      : "<p>Noch kein Shelly als Auslöser oder Nachweis eingetragen.</p>";
+  };
+  live();
+  clearInterval(adaptersTab.timer);
+  adaptersTab.timer = setInterval(live, 5000);
+  if ($("s-wadd")) $("s-wadd").onclick = () => { location.href = "index.php?tab=settings&add=truck"; };
+  view.querySelectorAll("[data-asave]").forEach(b => { b.onclick = () => busy(b, async () => {               // each button saves all of these cards
+    const drivers = who.length ? [...view.querySelectorAll("[data-car]")].map(t => ({ id: Number(t.dataset.car), who: [...t.querySelectorAll("[data-who]:checked")].map(i => i.dataset.who) })).filter(d => d.who.length) : w.drivers;
+    const start = starts.filter((s, i) => $("a-start" + i).checked).map(s => ({ topic: s.topic, name: s.name }));
+    if (start.length > 10) return toast("Höchstens 10 Shellys als Auslöser", true);
+    const a = await api("save_adapters", { adapters: { woist: { enabled: $("a-woist").checked, book: $("a-book").checked, prefix: r.persons.length ? r.prefix : w.prefix, drivers },
+      shelly: { enabled: $("a-shelly").checked, start }, waste: { enabled: $("a-waste").checked, place: $("a-wplace").value, hour: Number($("a-whour").value), notify: $("a-nwaste").checked } } });
+    if (a.ok) { D.config = a.config; toast("Gespeichert"); adaptersTab(); }
+  }); });
+}
 function settingsTab() {
   const c = D.config, r = c.recognition, n = c.notify;
   const numf = (id, label, v, min, max, step, small) => `<label>${label}<input id="${id}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(v)}">${small ? `<small>${small}</small>` : ""}</label>`;
@@ -1241,12 +1300,7 @@ function settingsTab() {
     <div class="kz-row"><button class="kz-btn" data-ksave>Speichern</button></div>
     <p><small>Für beide Listen: Alle Wörter eines Textes müssen auf dem Fahrzeug stehen, egal in welcher Zeile. Mehrere mögliche Texte mit Komma trennen. Es genügt, wenn Text oder Kennzeichen passt. Telefonnummern und Kennzeichen in Aufschriften werden nicht gespeichert.</small></p>
     <div class="kz-hint"><b>Datenschutzhinweis:</b> Trägst du hier ein fremdes Kennzeichen ein, bleibt es gespeichert, bis du den Eintrag löschst, und jedes Kommen steht im Protokoll. Verwende wenn möglich nur den Text auf dem Fahrzeug. Bei Privatpersonen hole vorher das Einverständnis ein.</div></div>
-  <div class="kz-card"><h3>Müllabfuhr und Abfallkalender</h3>${wasteInfo()}<div class="kz-form">
-    ${check("s-waste", c.waste.enabled, "Termine aus dem Plugin Abfallkalender verwenden")}
-    <label>Ort<select id="s-wplace">${wastePlaces().map(p => `<option value="${esc(p.id)}" ${p.id === c.waste.place ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
-    ${numf("s-whour", "Am Vortag erinnern ab (Uhr)", c.waste.hour, 0, 23, 1)}
-    ${check("s-nwaste", n.waste, "LoxBerry-Benachrichtigung: morgen Abholung, Tonne kann herein")}</div>
-    <div class="kz-row"><button class="kz-btn" data-ssave>Speichern</button></div></div>
+  <div class="kz-card"><h3>Andere Plugins</h3><p>Abfallkalender, „Wo ist?“ und Shelly schaltest du bei <a href="index.php?tab=adapters">Adapter</a> ein.</p></div>
   <div class="kz-card"><h3>Benachrichtigungen (LoxBerry)</h3><div class="kz-form">${check("s-n", n.enabled, "Benachrichtigungen senden")}${check("s-ncam", n.camera, "Kamera nicht erreichbar")}${check("s-nwork", n.worker, "Erkennung gestört")}</div>
     <div class="kz-row"><button class="kz-btn" data-ssave>Speichern</button><button class="kz-btn small ghost" id="s-ntest">Testmeldung senden</button></div></div>
   <div class="kz-card" id="s-backup"></div>
@@ -1259,11 +1313,11 @@ function settingsTab() {
   $("s-unknown").onchange = async e => { if (e.target.checked && !unknownOk && !(unknownOk = await askPlates())) $("s-unknown").checked = false; };
   view.querySelectorAll("[data-ssave]").forEach(b => { b.onclick = async () => {              // each button saves all of these cards
     const a = await api("save_settings", { settings: { enabled: on("s-enabled"), seconds: v("s-seconds"), interval: v("s-interval"), min_hits: v("s-hits"), min_conf: v("s-conf"), threads: v("s-threads"),
-      hold_seconds: v("s-hold"), repeat_minutes: v("s-repeat"), tolerant: on("s-tolerant"), whole: on("s-whole"), keep_unknown: on("s-unknown"), unknown_ok: unknownOk || agreed("unknown"), notify_enabled: on("s-n"), notify_camera: on("s-ncam"), notify_worker: on("s-nwork"), notify_waste: on("s-nwaste"),
-      picture_days: v("s-pictures"), journal_days: v("s-journal"), waste_enabled: on("s-waste"), waste_place: $("s-wplace").value, waste_hour: v("s-whour") } });
+      hold_seconds: v("s-hold"), repeat_minutes: v("s-repeat"), tolerant: on("s-tolerant"), whole: on("s-whole"), keep_unknown: on("s-unknown"), unknown_ok: unknownOk || agreed("unknown"), notify_enabled: on("s-n"), notify_camera: on("s-ncam"), notify_worker: on("s-nwork"),
+      picture_days: v("s-pictures"), journal_days: v("s-journal") } });
     if (a.ok) { D.config = a.config; toast("Gespeichert"); }
   }; });
-  if ($("s-wadd")) $("s-wadd").onclick = () => { const t = row({ name: "Müllabfuhr", category: "Müllabfuhr" }); t.scrollIntoView({ block: "center" }); t.querySelector("[data-o=text]").focus(); toast("Text vom Müllauto eintragen und speichern"); };
+  const addTruck = () => { const t = row({ name: "Müllabfuhr", category: "Müllabfuhr" }); t.scrollIntoView({ block: "center" }); t.querySelector("[data-o=text]").focus(); toast("Text vom Müllauto eintragen und speichern"); };
   const texts = (o, hint) => `<td><input data-o="text" maxlength="400" style="width:100%" value="${esc((o.words || []).join(", "))}" placeholder="${hint}"></td><td><input data-o="plate" maxlength="15" size="10" value="${esc(o.plate || "")}" ${agreed("plates") || o.plate ? 'placeholder="wenn bekannt"' : 'placeholder="gesperrt" disabled'}></td>`;
   const row = (o, courier) => {                             // courier: list of parcel services, otherwise the own entries
     const t = document.createElement("tr");
@@ -1280,6 +1334,7 @@ function settingsTab() {
     k.own.forEach((o, i) => row(Object.assign({ no: 21 + i }, o), isCourier(o)));
   };
   fill(c.courier);
+  if (new URLSearchParams(location.search).get("add") === "truck" && !c.courier.own.some(isTruck)) addTruck();
   $("k-addc").onclick = () => row({ name: "" }, true).querySelector("input").focus();
   $("k-add").onclick = () => row({ name: "" }).querySelector("input").focus();
   const take = JSON.parse(sessionStorage.getItem("kz-take") || "null");         // from the journal or the unknown vehicles
@@ -1459,7 +1514,7 @@ function wFinish() {
 
 // ------------------------------------------------------------------ main
 // ---------------------------------------------------------------- help: one file, chapters with an id
-const CHAPTER = { overview: "overview", wizard: "start", cameras: "cameras", vehicles: "vehicles", journal: "journal", loxone: "loxone", speech: "speech", settings: "settings" };
+const CHAPTER = { overview: "overview", wizard: "start", cameras: "cameras", vehicles: "vehicles", journal: "journal", loxone: "loxone", speech: "speech", adapters: "adapters", settings: "settings" };
 async function helpTab() {
   let html = "";
   try { const r = await fetch("hilfe.html?v=" + encodeURIComponent(PLUGIN_VERSION)); if (r.ok) html = await r.text(); } catch (e) { /* message below */ }
@@ -1478,7 +1533,7 @@ async function helpTab() {
   $("h-toc").onclick = e => { if (e.target.hash) { e.preventDefault(); history.replaceState(null, "", e.target.hash); jump(); } };
   jump();
 }
-function render() { ({ overview, wizard, cameras: camerasTab, vehicles: vehiclesTab, journal: () => journalTab(), loxone: loxoneTab, speech: speechTab, settings: settingsTab, help: helpTab }[TAB] || overview)(); }
+function render() { ({ overview, wizard, cameras: camerasTab, vehicles: vehiclesTab, journal: () => journalTab(), loxone: loxoneTab, speech: speechTab, adapters: adaptersTab, settings: settingsTab, help: helpTab }[TAB] || overview)(); }
 // the privacy information comes before everything else; what was confirmed is kept in the plugin's configuration on the LoxBerry
 function infoGate() {
   if ($("g-sure")) return;                                    // the overview is drawn again every few seconds

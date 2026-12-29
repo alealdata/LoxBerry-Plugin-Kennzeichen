@@ -155,6 +155,8 @@
 <h4>Richtig aufblenden</h4>
 <ul><li><b>Zwei- bis dreimal kurz</b> aufblenden, danach etwa zwei Sekunden Pause.</li>
 <li>Gezählt wird von 4 Sekunden vor bis 30 Sekunden nach dem Lesen des Kennzeichens. Du kannst also gleich beim Hinfahren aufblenden.</li>
+<li><b>Wann schaut das Plugin hin?</b> Wenn ein Nachweis neu dazukommt (3 Minuten lang), wenn das Kennzeichen gelesen wird und wenn die Kamera Bewegung meldet, während das Auto weg ist.</li>
+<li>Steht das Auto quer zur Kamera, ist kein Kennzeichen zu sehen. Dann hilft nur ein Nachweis mit „auch ohne Kennzeichen“. Hat sich das Tor nach dem Eintreffen des Nachweises schon bewegt, öffnet es ohne Kennzeichen nicht noch einmal.</li>
 <li>Die Kamera muss das Licht sehen, direkt oder als hellen Fleck auf Tor oder Wand. In heller Sonne kann das zu schwach sein.</li>
 <li>Der Blinker zählt nicht. Auf grauen Nachtbildern sieht zweimaliges Warnblinken beim Aufsperren aber wie eine Lichthupe aus.</li></ul>
 <h4>Lichthupen-Test mit E-Mail</h4>
@@ -198,7 +200,7 @@
 <li><b>Text:</b> Alle Wörter müssen auf dem Fahrzeug stehen, egal in welcher Zeile. Mehrere mögliche Texte trennst du mit Komma: <code>Huber Entsorgung, Huber GmbH</code>.</li>
 <li>Es genügt, wenn Text <b>oder</b> Kennzeichen passt.</li></ul>
 <h4>Müllabfuhr</h4>
-<p>Ist auf demselben LoxBerry das Plugin „Abfallkalender“ eingerichtet, erinnert dich dieses Plugin am Vorabend an die Abholung. Trägst du auch das Müllauto als eigenen Eintrag mit der Kategorie Müllabfuhr ein, meldet es danach „Tonne kann herein“. Ohne Abfallkalender wird das Müllauto trotzdem erkannt, es fehlen nur Erinnerung und Tonnen-Meldung.</p>
+<p>Ist auf demselben LoxBerry das Plugin „Abfallkalender“ eingerichtet und bei <a href="index.php?tab=adapters">Adapter</a> eingeschaltet, erinnert dich dieses Plugin am Vorabend an die Abholung. Trägst du auch das Müllauto als eigenen Eintrag mit der Kategorie Müllabfuhr ein, meldet es danach „Tonne kann herein“. Ohne Abfallkalender wird das Müllauto trotzdem erkannt, es fehlen nur Erinnerung und Tonnen-Meldung.</p>
 </section>
 
 <section id="h-loxone"><h3>Loxone einbinden</h3>
@@ -240,6 +242,23 @@
 <p>Voreingestellt ist täglich 21:00 bis 07:00. Du kannst mehrere Zeiten anlegen, jede mit eigenen Wochentagen. Was in die Sperrzeit fällt, wird nicht nachgeholt.</p>
 <h4>Datenschutz</h4>
 <p>Loxone wandelt den Text im Internet in Sprache um. Deshalb fragt das Plugin vor dem Einschalten nach. Kennzeichen werden nie angesagt.</p>
+</section>
+
+<section id="h-adapters"><h3>Adapter zu anderen Plugins</h3>
+<p>Im Reiter Adapter verbindest du die Kennzeichenerkennung mit anderen Plugins auf demselben LoxBerry. Jeder Adapter hat einen eigenen Schalter. „Wo ist?“ und Shelly brauchen MQTT. Ein Adapter öffnet nie ein Tor.</p>
+<h4>Wo ist?</h4>
+<ol><li>Im Plugin „Wo ist?“ beim Reiter Anwesenheit für jede Person einen Eintrag anlegen.</li><li>Hier ankreuzen, wer welches Auto fährt, Adapter einschalten und speichern.</li></ol>
+<ul><li><b>Jemand kommt nach Hause:</b> Das Plugin wertet jeden Alarm der Kamera sofort aus. Für das Auto dieser Person genügen zwei schlecht lesbare Bilder, wenn es sich bewegt.</li>
+<li><b>Jemand kommt oder geht:</b> Das Plugin sieht gleich nach, wer da ist.</li>
+<li><b>Nicht erkannte Garagenfahrten nachtragen:</b> Geht eine Person, ihr Auto stand in der Garage und genau eine Torbewegung in den 75 Minuten davor ist nicht anders erklärt, gilt das Auto als weggefahren. Beim Heimkommen gilt das umgekehrt für 25 Minuten. Kommen mehrere Autos oder Torbewegungen in Frage, trägt das Plugin nichts ein.</li>
+<li><b>Grenzen:</b> „Wo ist?“ fragt nur alle 10 bis 60 Minuten ab, der Eintrag kommt daher später. Ist er älter als 10 Minuten, gibt es dafür weder einen Impuls an Loxone noch eine Ansage, <code>present_N</code> stimmt trotzdem. Fährt jemand mit dem Rad durch das Garagentor weg, kann der Eintrag falsch sein. Dann klicke bei Kommen &amp; Gehen auf „Falsch erkannt“.</li></ul>
+<h4>Abfallkalender</h4>
+<p>Erinnert am Vorabend an die Abholung und meldet „Tonne kann herein“. Mehr dazu bei <a href="index.php?tab=help#h-courier">Post, Pakete und eigene Einträge</a>.</p>
+<h4>Shelly</h4>
+<p>Für Geräte aus dem Plugin „Shelly Manager“.</p>
+<ul><li><b>Offenes Garagentor:</b> Ist ein Shelly-Kontakt als Auslöser eingetragen, zählen schlecht lesbare Kennzeichen beim Herausfahren, solange das Tor offen ist. Sonst gilt das nur 2 Minuten nach der Torbewegung.</li>
+<li><b>Zusätzlich starten:</b> Schaltet sich ein gewählter Bewegungsmelder oder Schalter ein, startet die Erkennung.</li>
+<li><b>Überwachung:</b> Du bekommst eine LoxBerry-Benachrichtigung, wenn die Batterie eines verwendeten Shellys auf 15 % fällt oder vom Kontakt am Garagentor über einen Tag nichts kommt. Dafür muss bei den Benachrichtigungen „Kamera nicht erreichbar“ eingeschaltet sein.</li></ul>
 </section>
 
 <section id="h-settings"><h3>Einstellungen</h3>

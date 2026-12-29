@@ -36,6 +36,7 @@ import mailer
 import onvif
 import plates
 import focus
+import adapters
 import presence
 import proofs
 import speech
@@ -43,7 +44,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.22"
+VERSION = "0.9.23"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -71,6 +72,9 @@ TUNE_WAIT_S = 5
 OWN_RE = r"^(?:dark|light|day) (?:[a-z]+=[0-9]{1,3},?){0,3}$"       # values of the user for one light
 TESTS = {"Kameratest": "", "Kameratest dark": "dark", "Kameratest light": "light", "Kameratest day": "day"}
 SOFT_CONF = 0.5                                                # readings of an own plate below that are worthless
+COMING_S = 180                                                 # so long the headlight flash is looked for after a proof has come near
+SHOT_S = 150                                                   # so long a picture for an entry without the camera may still turn up
+LATE_S = 600                                                   # a drive entered later than that gives no impulse and no announcement
 HOW_S = 300                                                    # a departure belongs to the drive that was seen so long before
 CALM_S, CALM_MAX_S = 6, 600                                       # an alarm waits so long whether anything moves at all; at the latest then a real look
 IDLE_MAX, IDLE_S, IDLE_LONG_S = 3, 20, 120                    # alarms without a result before the next one waits, by how much more each time
@@ -120,6 +124,8 @@ DEFAULTS = {
     "journal": {"days": 0},                                    # 0 = no limit; new installations start with 90 (config/kennzeichen.json)
     "waste": {"enabled": True, "place": "", "hour": 18},
     "tts": {"enabled": False, "ms": "1", "zones": [], "events": [], "skip": [], "quiet": {"enabled": True, "times": [{"days": [0, 1, 2, 3, 4, 5, 6], "from": "21:00", "to": "07:00"}]}},
+    "woist": {"enabled": False, "prefix": "woist", "book": True, "drivers": []},
+    "shelly": {"enabled": False, "start": []},
     "consent": {"ask": False, "info": {"ts": 0}},              # ask: new installation, no picture is taken before the privacy information is confirmed in the plugin
     "cameras": [],
     "vehicles": [],
@@ -397,7 +403,7 @@ class Watcher:
     """bin/flash.py for one camera: looks for a headlight flash while a vehicle arrives"""
 
     def __init__(self, cam, seconds, out, on_event):
-        self.on_event, self.end = on_event, time.time() + seconds + 12
+        self.on_event, self.end = on_event, time.time() + seconds + 25      # opening the video, also a second time
         env = dict(os.environ, HOME=MODEL_HOME, USERPROFILE=MODEL_HOME, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", ORT_DISABLE_TELEMETRY="1")
         self.p = subprocess.Popen([VENV_PY, os.path.join(BINDIR, "flash.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=DATADIR)
         self.p.stdin.write((json.dumps({"camera": cam, "seconds": seconds, "out": out}) + "\n").encode("utf-8"))      # never as argument: it holds the password
@@ -415,6 +421,16 @@ class Watcher:
             self.on_event(m)
         if not done:
             self.on_event({"type": "end", "error": "Videoauswertung abgebrochen", "fps": 0})
+
+    def longer(self, seconds):
+        """looks at least so long from now on"""
+        if time.time() + seconds + 25 > self.end + 1:
+            self.end = time.time() + seconds + 25
+            try:
+                self.p.stdin.write((json.dumps({"until": time.time() + seconds}) + "\n").encode("utf-8"))
+                self.p.stdin.flush()
+            except OSError:
+                pass                                           # it has just ended
 
     def alive(self):
         if self.p.poll() is None and time.time() > self.end:
@@ -580,7 +596,7 @@ class Camera:
         self.idle, self.late, self.done = 0, 0, 0              # alarms of the camera without any result in a row, one put off, end of the last scan
         self.begun, self.quiet, self.saved = 0, 0, 0           # start of the last complete scan, last alarm without any movement, how many of them
         self.light, self.how = "", {}                          # day, light (floodlights) or dark; how own cars were recognised {id: (kind, ts)}
-        self.tuned_at = 0
+        self.tuned_at, self.turn = 0, 0                         # when the picture looked as if the camera had turned; checked with the parked cars
         self.tune_next, self.tune_read = 0, False              # when the values of the camera are looked at again; already read
         self.tune = {}                                         # test of the picture settings, for the page
         self.look, self.focus, self.blur = {}, {}, 0           # movement in the picture, sharpness for the page, blurred readings in a row
@@ -607,11 +623,14 @@ class Daemon:
         self.cams, self.jobs = {}, queue.Queue()
         self.pending, self.lock = set(), threading.RLock()
         self.worker, self.events = Worker(), read_json(EVENTS_FILE, []) or []
+        self.flash_from, self.begun = {}, time.time()          # proofs that have already started looking for the headlight flash
         self.shots, self.waste, self.waste_ts, self.tidy_ts = [], {}, 0, 0
         self.wrong, self.wrong_mtime = read_json(WRONG_FILE, {}) or {}, self._mtime(WRONG_FILE)
         self.worker_error, self.warned = "", {}
         self.proofs = proofs.Proofs()
         self.tags = {}                                        # tags in the cars: near or not
+        self.persons, self.moves = adapters.Persons(), []     # plugin Wo ist?: who is at home or coming, [(person, event, time)] still to be matched
+        self.shelly, self.shelly_ts, self.shelly_names = adapters.Devices(time.time()), 0, ("shelly", {})
         self.tune_ts = 0
         self.onvif = {}                                       # camera id: subscription to the alarms of this camera
         self.looker, self.look_ts = None, 0
@@ -641,7 +660,9 @@ class Daemon:
                 for k in known:
                     c.vals.setdefault(k, 0)
                 for v in self.cfg["vehicles"]:
-                    c.presence.setdefault(v["id"], saved.get(str(v["id"])) or {"present": None})
+                    p = c.presence.setdefault(v["id"], saved.get(str(v["id"])) or {"present": None})
+                    if p.get("hidden"):
+                        p["garaged"] = True
                     c.vals["present_%d" % v["id"]] = 1 if c.presence[v["id"]].get("present") else 0
                 for k in [k for k in c.vals if re.match(r"((vehicle|arrived|left|present|courier_day|seen|open)_\d+|open)$", k) and k not in known]:
                     del c.vals[k]
@@ -668,8 +689,12 @@ class Daemon:
         self.watched = {k: v for k, v in self.watched.items() if k[0] in watch}
         for t in [t for t in list(self.proofs.last) if t not in topics]:
             self.proofs.last.pop(t, None)
+        if self.cfg["shelly"]["enabled"]:
+            self.shelly_names = adapters.shelly_names(LBHOME)
+        self.shelly_ts = 0
         if self.mqtt:
-            self.mqtt.watch(topics | watch)
+            self.mqtt.watch(topics | watch | adapters.person_topics(self.cfg["woist"]) | set(adapters.starts(self.cfg["shelly"]))
+                            | {"%s/%s/%s" % (self.shelly_names[0], d, x) for d in self.shelly_devices() for x in ("battery", "rssi", "online")})
         self.listen()
         return fresh
 
@@ -831,6 +856,14 @@ class Daemon:
         if c.tune.get("busy") or time.time() - c.tuned_at < 60:    # the test of the picture settings has changed the picture
             return
         c.blur = 0
+        if any(p.get("present") and p.get("pos") and not p.get("hidden") for p in c.presence.values()):
+            c.turn = time.time()                               # or only another light? The parked cars tell
+            c.recheck = sorted(c.recheck + [time.time() + 1])
+            return
+        self.refocus(c, cam)
+
+    def refocus(self, c, cam):
+        c.turn = 0
         go = focus.settings(cam).get("auto") and self.auto_focus(c, "turned", TURN_GAP_S, TURN_DAY)
         log("INFO", "%s: Kamera hat sich bewegt%s" % (c.id, ", Schärfe wird nachgestellt" if go else ""))
 
@@ -1083,6 +1116,7 @@ class Daemon:
 
     def on_value(self, topic, payload, retained):
         self.proofs.message(topic, payload, retained)
+        self.on_adapter(topic, payload, retained)
         for cam in self.cfg["cameras"]:
             for w in proofs.watches(cam):
                 if w["topic"] != topic:
@@ -1104,6 +1138,98 @@ class Daemon:
                         self.cams[cam["id"]].gates = self.cams[cam["id"]].gates[-19:] + [time.time()]
                     self.trigger(cam["id"], "Auslöser " + w["name"])
 
+    # ---- adapters: other plugins on this LoxBerry
+    def on_adapter(self, topic, payload, retained):
+        w, now = self.cfg["woist"], time.time()
+        if w["enabled"] and topic.startswith(w["prefix"] + "/"):
+            hit = self.persons.message(w["prefix"], topic, payload, retained, now)
+            if hit and self.persons.online and any(hit[0] in who for who in adapters.drivers(w).values()):
+                self.moves.append(hit + (now,))
+                for cid in list(self.cams):
+                    self.trigger(cid, "Adapter Wo ist?")
+        if not self.cfg["shelly"]["enabled"]:
+            return
+        dev = adapters.device(topic, self.shelly_names[0])
+        if dev:
+            self.shelly.message(dev, topic, payload, retained, now)
+        name = adapters.starts(self.cfg["shelly"]).get(topic)
+        if name:
+            on, old = str(payload).strip().lower() in adapters.YES, self.watched.get((topic, "", ""))
+            self.watched[(topic, "", "")] = on
+            if on and old is False and not retained:            # goes on
+                for cid in list(self.cams):
+                    self.trigger(cid, "Shelly " + name)
+
+    def shelly_devices(self):
+        """{device: has to be heard all the time} of the Shellys behind the triggers and proofs"""
+        out = {}
+        if self.cfg["shelly"]["enabled"]:
+            for t, door in [(w["topic"], w["kind"] == "state" and is_contact(w["topic"])) for cam in self.cfg["cameras"] for w in proofs.watches(cam)] \
+                    + [(p["topic"], False) for v in self.cfg["vehicles"] for p in v["access"]["proofs"]] + [(t, False) for t in adapters.starts(self.cfg["shelly"])]:
+                dev = adapters.device(t, self.shelly_names[0])
+                if dev:
+                    out[dev] = out.get(dev) or door
+        return out
+
+    def shelly_check(self):
+        """tells (once a week) when a sensor is going to fail: without the contact of the garage door drives are missed"""
+        self.shelly_ts = time.time()
+        for dev, door in self.shelly_devices().items():
+            kind, text = self.shelly.trouble(dev, self.shelly_ts, door)
+            if kind and time.time() - self.warned.get("shelly " + dev, 0) > 7 * 86400:
+                self.warned["shelly " + dev] = time.time()
+                text = "Shelly „%s“: %s.%s" % (adapters.nice(dev, self.shelly_names[1]), text, " Ohne den Kontakt am Tor entgehen dem Plugin Fahrten aus der Garage." if door else "")
+                log("WARNING", text)
+                self.warn("camera", text)
+            elif not kind:
+                self.warned.pop("shelly " + dev, None)
+
+    def door_open(self, cam):
+        """the contact of the garage door is a Shelly and says "open". Only with the adapter: other contacts may mean it the other way round"""
+        return self.cfg["shelly"]["enabled"] and any(
+            w["kind"] == "state" and w["topic"].endswith(("/window", "/contact", "/door")) and adapters.device(w["topic"], self.shelly_names[0])
+            and str(self.watched.get((w["topic"], w["field"], cam["id"]))).strip().lower() in adapters.YES for w in proofs.watches(cam))
+
+    def on_way(self):
+        """{vehicle id: minutes} of the cars whose driver is coming home or has just come"""
+        w, out, now = self.cfg["woist"], {}, time.time()
+        for i, who in adapters.drivers(w).items() if w["enabled"] else ():
+            n = [m for m in (self.persons.minutes(k, now) for k in who) if m is not None]
+            if n:
+                out[i] = min(n)
+        return out
+
+    def person_check(self):
+        """somebody has gone or come: has a car driven that the camera could not recognise?"""
+        now = time.time()
+        for m in [m for m in list(self.moves) if now - m[2] >= adapters.WAIT_S[m[1]]]:
+            busy = any(i in self.pending for i in self.cams)
+            if busy and now - m[2] < 600:
+                continue                                        # the camera first
+            self.moves.remove(m)
+            if self.cfg["woist"]["enabled"] and self.cfg["woist"]["book"]:
+                self.person_drive(*m)
+
+    def person_drive(self, who, event, at):
+        own = {i for i, keys in adapters.drivers(self.cfg["woist"]).items() if who in keys}
+        for c in list(self.cams.values()):
+            cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), None)
+            if not cam or not garages(cam) or not has_contact(cam):
+                continue
+            cars = []
+            for v in self.cfg["vehicles"]:
+                if v["id"] in own and v.get("enabled", True):
+                    p, near = c.presence.get(v["id"]) or {}, [self.proofs.near(x)[0] for x in v["access"]["proofs"] if x.get("car")]
+                    hidden = bool(p.get("hidden") or in_garage(cam, p.get("pos")))
+                    cars.append({"id": v["id"], "present": p.get("present"), "hidden": hidden, "garaged": bool(p.get("garaged")), "since": p.get("since", 0),
+                                 "tag": True if True in near else False if False in near else None})
+            others = [e["ts"] for e in (read_json(JOURNAL_FILE, []) or [])[:200] if e.get("id") and e["id"] not in own and e.get("event") in ("arrived", "left") and e.get("k") not in self.wrong]
+            vid, t = adapters.missed(event, at, cars, c.gates, others)
+            if vid:
+                self.tag_book(c, next(v for v in self.cfg["vehicles"] if v["id"] == vid), {"name": "Wo ist?"}, event, t, "person")
+            else:
+                log("INFO", "%s: Wo ist? meldet %s, keine Fahrt nachgetragen: %s" % (c.id, "eine Ankunft" if event == "arrived" else "eine Abfahrt", t))
+
     def on_command(self, cid, cmd):
         if cmd == "scan":
             self.trigger(cid, "MQTT")
@@ -1112,7 +1238,8 @@ class Daemon:
         """alarm of the camera. Many cameras report "motion" all the time (rain, insects, trees). When that has led to nothing several
         times and the plugin watches the picture itself, the next one waits a little; it is never dropped"""
         c = self.cams.get(cid)
-        if c and name == "Bewegung" and c.idle >= IDLE_MAX and c.look.get("ok"):
+        near = any(n <= adapters.ETA_NEAR for n in self.on_way().values())       # an own car may come round the corner at any moment
+        if c and name == "Bewegung" and c.idle >= IDLE_MAX and c.look.get("ok") and not near:
             pause = min(IDLE_S * (c.idle - IDLE_MAX + 1), IDLE_LONG_S)
             if time.time() < max(c.done, c.quiet) + pause:
                 c.late = c.late or max(c.done, c.quiet) + pause
@@ -1259,6 +1386,8 @@ class Daemon:
         by_hand, seconds = door or source in ("HTTP", "MQTT"), max(r["seconds"], STAY_S if t0 - c.gate < GATE_S else DOOR_S) if door else r["seconds"]
         if by_hand and any(v.get("enabled", True) and v["access"]["flash"] for v in self.cfg["vehicles"]):
             self.watch_flash(c, cam, seconds + FLASH_S)
+        elif source not in ("Nachkontrolle", "Start") and self.may_come(c):       # the camera has seen a movement, and a car is on its way
+            self.watch_flash(c, cam, seconds + FLASH_S, auto=True)
 
         def on_frame(f):
             times.append(f["ms"])
@@ -1336,9 +1465,15 @@ class Daemon:
                     c.light = "dark" if str(res["clear"][1])[:1] == "n" else tune.colour(time.time())
                 c.begun = t0
                 ok = vote.confirmed_known()
+                if c.turn and t0 >= c.turn:
+                    if stood or held:
+                        c.turn = 0
+                        log("INFO", "%s: Anderes Licht, die geparkten Autos stehen an derselben Stelle: Die Kamera hat sich nicht bewegt" % cid)
+                    else:
+                        self.refocus(c, cam)
                 if cam.get("hide") and not cam.get("hide_show") and not c.turned:
                     fixes = {i: [t.last[0], t.last[1], t.width] for i, t in tracks.items() if i in ok and i not in held and t.visible}
-                likely = self.likely(c, cam, soft, set(ok) | held | stood, door or c.gate > t0 - GATE_S, vote)
+                likely = self.likely(c, cam, soft, set(ok) | held | stood, door or c.gate > t0 - GATE_S or self.door_open(cam), vote)
                 tracks.update({i: soft[i]["track"] for i in likely})
                 known = {i: t for i, t in tracks.items() if i in ok or i in held or i in stood or i in likely}
                 if self.bad_weather(c, cam, res, expected, known, bool(ok or likely), door or c.gate > t0 - GATE_S):
@@ -1370,6 +1505,8 @@ class Daemon:
         if not c.error and not self.worker_error:
             log("INFO", "%s: %s nach %d Bildern (%.1f s, %d ms je Bild)" % (cid, result, vote.frames, c.last_scan["seconds"], c.last_scan["ms"]))
         self.publish(c)
+        if res.get("foreign") and not foreign and not [i for i in tracks if tracks[i].moved]:
+            log("INFO", "%s: Ein Fahrzeug ist gefahren, ein Kennzeichen war daran nicht zu lesen (%d undeutlich)" % (cid, vote.weak))
         c.after = True
         if not c.error and not self.worker_error:
             self.look_for_courier(c, res.get("foreign", 0), foreign, final, source, spots, hints, sure)
@@ -1431,12 +1568,12 @@ class Daemon:
     def likely(self, c, cam, soft, clear, gate, vote):
         """which of them count for coming and leaving: the whole plate read several times, or a car that comes out of the own garage and was
         read nearly right. It never counts as recognised: no message to the Miniserver "vehicle recognised", nothing for opening a door"""
-        out, names = set(), {v["id"]: v["name"] for v in self.cfg["vehicles"]}
+        out, names, way = set(), {v["id"]: v["name"] for v in self.cfg["vehicles"]}, self.on_way()
         for i, s in soft.items():
             if i in clear:
                 continue
             t = s["track"]
-            if s["exact"] >= 2 or gate and s["exact"] + s["like"] >= 3 and t.moved and in_garage(cam, t.first):
+            if s["exact"] >= 2 or gate and s["exact"] + s["like"] >= 3 and t.moved and in_garage(cam, t.first) or i in way and s["exact"] + s["like"] >= 2 and t.moved and not (c.presence.get(i) or {}).get("present"):
                 out.add(i)
             if t.moved or not (c.presence.get(i) or {}).get("present"):
                 log("INFO", "%s: %s nur unsicher gelesen (%d Bilder, höchstens %d %%)%s" % (c.id, names.get(i, "?"), s["exact"] + s["like"], round(100 * s["conf"]),
@@ -1515,11 +1652,43 @@ class Daemon:
                 time.sleep(0.5)
 
     # ---- headlight flash: the trigger for a gate, if plate or proofs of the vehicle allow it. The test sends nothing
-    def watch_flash(self, c, cam, seconds, test=False, mail=False):
+    def may_come(self, c):
+        """does a car with the headlight flash come home? Its fob has just appeared, or it is away"""
+        way = self.on_way()
+        return any(v.get("enabled", True) and v["access"]["flash"] and (v["id"] in way or (c.presence.get(v["id"]) or {}).get("present") == 0
+                                                                       or any(self.proofs.fresh(p) for p in v["access"]["proofs"])) for v in self.cfg["vehicles"])
+
+    def flash_check(self):
+        """the fob in the car comes near: look for the headlight flash at once, whether or not the camera has noticed the car"""
+        now = time.time()
+        for v in self.cfg["vehicles"]:
+            for p in v["access"]["proofs"] if v.get("enabled", True) and v["access"]["flash"] else []:
+                fresh = self.proofs.fresh(p, now)              # first: this is what notices the coming and going
+                k, at = (v["id"],) + self.proofs.key(p), self.proofs.since(p)
+                if at <= self.flash_from.get(k, self.begun) or not fresh:
+                    continue
+                self.flash_from[k] = at
+                if now - at > COMING_S:
+                    continue
+                for cam in self.cfg["cameras"]:
+                    c = self.cams.get(cam["id"])
+                    if c and video_url(cam):
+                        log("INFO", "%s: %s: „%s“ ist gekommen, die Lichthupe wird beobachtet" % (c.id, v["name"], p["name"]))
+                        self.watch_flash(c, cam, COMING_S, auto=True)
+        for c in list(self.cams.values()):
+            if c.lit:                                          # a flash was there before the fob was heard
+                self.match_flash(c)
+
+    def watch_flash(self, c, cam, seconds, test=False, mail=False, auto=False):
+        """auto: nobody has asked for it, so nothing is reported when it does not work"""
         if c.watcher and c.watcher.alive():
             if not test:
+                if not c.flash.get("test"):
+                    c.watcher.longer(seconds)
                 return
             c.watcher.stop()
+        if auto and (not video_url(cam) or not self.worker.installed() or c.flash.get("error") and time.time() - c.flash.get("ts", 0) < 600):
+            return                                             # a wrong password over and over again would lock the user
         url = video_url(cam)
         c.flash = {"running": bool(url), "test": test, "ts": int(time.time()), "hits": [], "fps": 0, "error": "" if url else "Adresse des Videostroms fehlt"}
         if mail:
@@ -1613,6 +1782,9 @@ class Daemon:
             with self.lock:
                 c.near[vid] = time.time()
             self.match_flash(c)
+            cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), None)
+            if cam:
+                self.watch_flash(c, cam, FLASH_S, auto=True)
 
     def match_flash(self, c):
         """Who flashed? First a vehicle whose plate was just read, then one that needs no plate and has just come. One entry, and the trigger if allowed"""
@@ -1620,7 +1792,9 @@ class Daemon:
             for m in list(c.lit):
                 cars = [v for v in self.cfg["vehicles"] if v.get("enabled", True) and v["access"]["flash"]]
                 near = [v for v in cars if v["id"] in c.near and -FLASH_BEFORE_S <= m["ts"] - c.near[v["id"]] <= FLASH_S]
-                come = [v for v in cars if v["access"]["mode"] in ("one", "plate") and any(self.proofs.fresh(p) for p in v["access"]["proofs"])]
+                # the door has moved since the fob came: the car is already through, blinking lights when it is locked must not open again
+                come = [v for v in cars if v["access"]["mode"] in ("one", "plate")
+                        and any(self.proofs.fresh(p) and not any(g > self.proofs.since(p) + 1 for g in c.gates if g < m["ts"]) for p in v["access"]["proofs"])]
                 v = max(near, key=lambda x: c.near[x["id"]]) if near else come[0] if come else None
                 if not v or time.time() - m["ts"] > FLASH_S:
                     continue
@@ -1852,7 +2026,7 @@ class Daemon:
                 changed = changed or not old.get("look")
                 new["look"] = look
             if new.get("hidden") and not old.get("hidden"):
-                changed = True
+                changed = new["garaged"] = True
                 log("INFO", "%s: %s ist in der Garage" % (c.id, v["name"]))
             if event or new.get("present") != old.get("present"):
                 new["since"], changed = int(time.time()), True
@@ -1931,19 +2105,29 @@ class Daemon:
             return event
         return False
 
-    def tag_book(self, c, v, p, event, at):
+    def tag_book(self, c, v, p, event, at, how="tag"):
         old = c.presence.get(v["id"]) or {"present": None}
         new = {k: x for k, x in old.items() if k not in ("hidden", "out", "went", "gate")}
         new.update(present=1 if event == "arrived" else 0, missing=0, since=int(at))
+        if old.get("hidden"):
+            new["garaged"] = True                             # this car uses the garage
         if event == "arrived":
-            new["hidden"] = True
+            new["hidden"] = new["garaged"] = True
         c.presence[v["id"]] = new
-        c.vals["present_%d" % v["id"]], c.vals["%s_%d" % (event, v["id"])] = new["present"], 1
+        c.vals["present_%d" % v["id"]] = new["present"]
         c.texts.update(last_event="%s %s" % (v["name"], EVENT_TEXT[event]), event_ts=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)))
-        c.hold_until = time.time() + self.cfg["hold_seconds"]
-        log("INFO", "%s: %s: Sender „%s“ im Auto %s" % (c.id, v["name"], p["name"], "wieder da" if event == "arrived" else "nicht mehr zu empfangen"))
+        if how == "tag" or time.time() - at < LATE_S:           # an impulse that comes much too late would only confuse
+            c.vals["%s_%d" % (event, v["id"])] = 1
+            c.hold_until = time.time() + self.cfg["hold_seconds"]
+        if how == "tag":
+            log("INFO", "%s: %s: Sender „%s“ im Auto %s" % (c.id, v["name"], p["name"], "wieder da" if event == "arrived" else "nicht mehr zu empfangen"))
+        else:
+            log("INFO", "%s: %s: Fahrt um %s nachgetragen, laut Wo ist? und Garagentor" % (c.id, v["name"], time.strftime("%H:%M", time.localtime(at))))
         known = old.get("since") and old.get("present") == (0 if event == "arrived" else 1)
-        self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": event, "ts": int(at), "by": p["name"], "how": "tag", "light": c.light}, max(0, int(at) - old["since"]) if known else None)
+        # the camera has not read the plate, but it may have seen the car; the fob is noticed later than the car leaves
+        near = [at - 180, at + 90] if how == "person" or event == "left" else [at - 120, time.time() + SHOT_S]
+        self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": event, "ts": int(at), "by": p["name"], "how": how, "light": c.light}, max(0, int(at) - old["since"]) if known else None,
+                   {"near": near, "camera": c.id, "until": time.time() + SHOT_S, "next": time.time() + 45})
         self.save_presence()
         self.publish(c)
 
@@ -1964,7 +2148,7 @@ class Daemon:
     def entry(self, c, ev, seconds, shot=""):
         """shot: which picture belongs to it; a dict = the stay that ends here, it has already got one"""
         ev = dict({"ts": int(time.time()), "camera": c.id, "k": secrets.token_hex(4)}, **ev)
-        if isinstance(shot, dict) and "file" not in shot:
+        if isinstance(shot, dict) and "file" not in shot and "near" not in shot:
             if shot.get("pic"):
                 ev["pic"] = shot["pic"]
         elif shot and self.cfg["pictures"]["days"]:
@@ -1977,7 +2161,8 @@ class Daemon:
                 write_json(JOURNAL_FILE, ([ev] + (read_json(JOURNAL_FILE, []) or []))[:JOURNAL_MAX], 0o600)
         except OSError as e:
             log("ERROR", "Protokoll nicht speicherbar: %s" % e)
-        self.speak(ev["event"], ev["vehicle"], ev.get("category", ""), ev["id"], not ev.get("service"))
+        if ev.get("how") != "person" or time.time() - ev["ts"] < LATE_S:
+            self.speak(ev["event"], ev["vehicle"], ev.get("category", ""), ev["id"], not ev.get("service"))
         if waste.TRUCK.search(str(ev.get("category") or "")):
             self.waste_ts = 0                                  # the main loop does it at once
 
@@ -1985,15 +2170,22 @@ class Daemon:
     def take_shots(self, c):
         todo, self.shots, done = self.shots, [], {}
         for k, ts, what in todo:
-            if c.turned:
+            near = isinstance(what, dict) and what.get("near")
+            if near and time.time() < what["next"]:
+                self.shots.append((k, ts, what))
                 continue
+            if c.turned and not near:                          # the ones kept for later do not show the public area
+                continue
+            cam = next((x for x in self.cfg["cameras"] if near and x["id"] == what["camera"]), {})
             name = "%d_%s.jpg" % (ts, k)
             try:
                 os.makedirs(PICTURE_DIR, mode=0o700, exist_ok=True)
-                res = self.worker.call({"cmd": "shot", "what": what if not isinstance(what, dict) else None, "file": what["file"] if isinstance(what, dict) else "", "out": os.path.join(PICTURE_DIR, name), "vehicles": self.cfg["vehicles"],
+                res = self.worker.call({"cmd": "shot", "near": near or None, "camera": with_views(cam) if cam else {}, "what": what if not isinstance(what, dict) else None, "file": what.get("file", "") if isinstance(what, dict) else "", "out": os.path.join(PICTURE_DIR, name), "vehicles": self.cfg["vehicles"],
                                         "tolerant": self.cfg["recognition"]["tolerant"], "threads": self.cfg["recognition"]["threads"]}, 60)
                 if res.get("ok"):
                     done[k] = name
+                elif near and time.time() < what["until"]:     # the recognition that shows the car may still be running
+                    self.shots.append((k, ts, dict(what, next=time.time() + 20)))
                 else:
                     log("WARNING", "%s: kein Bild zum Ereignis: %s" % (c.id, res.get("error")))
             except (WorkerError, OSError) as e:
@@ -2206,11 +2398,23 @@ class Daemon:
                 if k in ("known", "unknown", "vehicle_id", "delivered", "passed", "courier_id") or k.startswith(("vehicle_", "arrived_", "left_", "seen_")):
                     c.vals[k] = 0
 
+    def adapter_state(self):
+        """for the page; persons only in the memory, nothing of it is stored"""
+        now, w, out = time.time(), self.cfg["woist"], {}
+        if w["enabled"]:
+            keys = sorted({k for who in adapters.drivers(w).values() for k in who})
+            out["woist"] = {"online": self.persons.online, "persons": [{"key": k, "home": (self.persons.who.get(k) or {}).get("home"), "minutes": self.persons.minutes(k, now)} for k in keys]}
+        if self.cfg["shelly"]["enabled"]:
+            out["shelly"] = [{"name": adapters.nice(d, self.shelly_names[1]), "door": door, "battery": self.shelly.battery.get(d), "heard": int(self.shelly.heard.get(d, 0)),
+                              "trouble": self.shelly.trouble(d, now, door)[1]} for d, door in sorted(self.shelly_devices().items())]
+        return out
+
     def write_state(self):
         st = {"ts": int(time.time()), "version": VERSION, "pid": os.getpid(), "started": int(self.started),
               "installed": self.worker.installed(), "lettering": ocr_ready(), "worker_running": self.worker.alive(), "worker_error": self.worker_error,
               "mqtt": {"connected": bool(self.mqtt and self.mqtt.connected), "error": self.mqtt.error if self.mqtt else ""},
               "udp": {"error": self.udp_error}, "speech": dict(self.speech, quiet=speech.is_quiet(self.cfg["tts"]["quiet"])), "waste": self.waste, "cameras": {},
+              "adapters": self.adapter_state(),
               "proofs": {str(v["id"]): self.proof_state(v) for v in self.cfg["vehicles"] if v["access"]["proofs"]}}
         for c in list(self.cams.values()):
             st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan, "flash": c.flash,
@@ -2265,6 +2469,10 @@ class Daemon:
                 self.look_check()
                 self.tune_check()
                 self.tag_check()
+                self.flash_check()
+                self.person_check()
+                if self.cfg["shelly"]["enabled"] and last - self.shelly_ts >= 600:
+                    self.shelly_check()
                 self.counter = (self.counter + 1) % 1000
                 if self.mqtt and self.mqtt.connected:
                     self.mqtt.publish(self.mqtt.prefix + "/status/zaehler", self.counter, retain=False)
@@ -2489,6 +2697,10 @@ def main():
                 out = {"ok": True, "message": focus.control(cam).test()}
             except focus.FocusError as e:
                 out = {"ok": False, "error": str(e)}
+        elif a.action == "adapters":
+            m, (prefix, names) = proofs.known()[0], adapters.shelly_names(LBHOME)
+            who = adapters.persons_of(m)
+            out = {"ok": True, "installed": adapters.installed(LBHOME), "prefix": who[0], "persons": who[1], "start": adapters.starters(m, prefix, names), "waste": waste.places(LBHOME)}
         elif a.action == "triggers":
             out = {"ok": True, "list": proofs.trigger_list(*proofs.known())}
         elif a.action == "speech-test":

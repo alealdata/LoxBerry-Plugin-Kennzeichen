@@ -3,7 +3,7 @@ require_once "loxberry_web.php";
 require_once "common.php";
 ini_set('display_errors', '0');
 
-$tabs = array('overview' => 'Übersicht', 'wizard' => 'Assistent', 'cameras' => 'Kameras', 'vehicles' => 'Fahrzeuge', 'journal' => 'Kommen & Gehen', 'loxone' => 'Loxone', 'speech' => 'Sprache', 'settings' => 'Einstellungen', 'help' => 'Hilfe');
+$tabs = array('overview' => 'Übersicht', 'wizard' => 'Assistent', 'cameras' => 'Kameras', 'vehicles' => 'Fahrzeuge', 'journal' => 'Kommen & Gehen', 'loxone' => 'Loxone', 'speech' => 'Sprache', 'adapters' => 'Adapter', 'settings' => 'Einstellungen', 'help' => 'Hilfe');
 $tab = isset($_GET['tab']) && is_string($_GET['tab']) && isset($tabs[$_GET['tab']]) ? $_GET['tab'] : 'overview';
 $navbar = array();
 $i = 1;

@@ -47,7 +47,7 @@ Die Liste ist erweiterbar: Eingebaute Dienste bekommen weitere Texte oder ein Ke
 
 **Eigene Einträge** (Einstellungen, getrennt von den Paketdiensten): Name, Text auf dem Fahrzeug und/oder Kennzeichen, freie Kategorie (Müllabfuhr, Rauchfangkehrer …). Jeder Eintrag N hat `seen_N` (0/1, 1 solange er da steht) und `courier_day_N` (1 = vorbeigefahren, 2 = war da), dazu `last_visit` als Text. `delivered` und `passed` lösen nur Paketdienste aus.
 
-**Müllabfuhr:** Ist auf demselben LoxBerry das Plugin „Abfallkalender“ eingerichtet, liest das Plugin dessen Termine mit: `waste_tomorrow`, `waste_today`, `waste_done` (0/1) und `waste_text` (MQTT). Hält am Abholtag ein eigener Eintrag der Kategorie Müllabfuhr an und fährt wieder weg, heißt es „Tonne kann herein“. Kommen mehrere Müllautos, gilt das schon nach dem ersten.
+**Müllabfuhr:** Ist auf demselben LoxBerry das Plugin „Abfallkalender“ eingerichtet und im Reiter Adapter eingeschaltet, liest das Plugin dessen Termine mit: `waste_tomorrow`, `waste_today`, `waste_done` (0/1) und `waste_text` (MQTT). Hält am Abholtag ein eigener Eintrag der Kategorie Müllabfuhr an und fährt wieder weg, heißt es „Tonne kann herein“. Kommen mehrere Müllautos, gilt das schon nach dem ersten.
 
 **Protokoll:** Zu jedem Eintrag gehört ein kleines Bild (Standard 7 Tage, einstellbar, 0 = aus). Gefundene fremde Kennzeichen sind darauf unkenntlich, Personen nicht. „Falsch erkannt“ nimmt den Eintrag aus dem Tagesstand und berichtigt die Anwesenheit.
 
@@ -64,6 +64,8 @@ Dass etwas abgegeben wurde, sieht das Plugin nicht; es schließt aus dem Anhalte
 **Bildschärfe** (Reiter Kameras): Das Plugin überwacht die Schärfe und stellt die Kamera auf Wunsch scharf, auch nachdem sie sich bewegt hat (`bin/focus.py`): INSTAR, ONVIF oder eigene Adresse, bei Bedarf mit einem eigenen Zugang zum Steuern.
 
 **Kamera für Kennzeichen einstellen** (INSTAR 2K+): testet an den geparkten eigenen Autos WDR, Infrarot-Stärke und ISO-Obergrenze, getrennt bei Dunkelheit, mit Scheinwerfern am Haus und bei Tageslicht, je mit eigenem Knopf, schlägt Werte vor und stellt auf Wunsch alles zurück (`bin/tune.py`).
+
+**Adapter** (Reiter Adapter, je Plugin einzeln einschaltbar, `bin/adapters.py`): „Wo ist?“ liefert über MQTT, ob eine Person zu Hause oder auf dem Heimweg ist (keine Positionen). Das Plugin achtet dann genauer auf ihr Auto und trägt nicht erkannte Garagenfahrten nach, wenn genau eine Torbewegung und ein Auto passen. „Shelly Manager“ liefert den Zustand des Garagentors, zusätzliche Auslöser (Bewegungsmelder, Schalter) und Warnungen bei leerer Batterie. „Abfallkalender“ liefert die Abholtermine. Kein Adapter zählt als Nachweis zum Öffnen eines Tors.
 
 **Schlechtwetter**: Ist bei Nebel, starkem Regen oder Schnee kein Kennzeichen lesbar, erscheint eine Fehlermeldung, und geparkte Autos bleiben solange „da“. Das Plugin schließt aus dem Bild auf das Wetter.
 

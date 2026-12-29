@@ -82,6 +82,8 @@ function kz_restore($b, $now) {
         if (array_key_exists($k, $new)) $cfg[$k] = kz_like($now[$k], $new[$k]);
     if (!preg_match('#^[A-Za-z0-9_\-]+(/[A-Za-z0-9_\-]+)*$#', $cfg['mqtt']['prefix'])) $cfg['mqtt']['prefix'] = $now['mqtt']['prefix'];
     if ($cfg['udp']['port'] < 1 || $cfg['udp']['port'] > 65535) $cfg['udp']['port'] = $now['udp']['port'];
+    if (isset($new['woist'])) $cfg['woist'] = kz_woist($new['woist']);
+    if (isset($new['shelly'])) $cfg['shelly'] = kz_shelly($new['shelly']);
     if (!preg_match('/^[a-z0-9_]{0,40}$/', $cfg['waste']['place'])) $cfg['waste']['place'] = '';
     foreach (array('own', 'more') as $k) $cfg['courier'][$k] = array_values(array_filter($cfg['courier'][$k], function ($o) { return is_array($o) && isset($o['no']) && is_int($o['no']) && isset($o['words']) && is_array($o['words']) && !array_filter($o['words'], 'is_array')
         && isset($o['plate']) && is_string($o['plate']) && (!isset($o['name']) || is_string($o['name'])) && (!isset($o['category']) || is_string($o['category'])); }));

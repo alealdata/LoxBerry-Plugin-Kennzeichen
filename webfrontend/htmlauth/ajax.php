@@ -403,13 +403,25 @@ case 'save_settings':
         $cfg['keep_unknown'] = !empty($s['keep_unknown']);
         if (!$cfg['keep_unknown']) $cfg['consent']['unknown'] = 0;
         elseif (!empty($s['unknown_ok']) && empty($cfg['consent']['unknown'])) $cfg['consent']['unknown'] = time();
-        $cfg['notify'] = array('enabled' => !empty($s['notify_enabled']), 'camera' => !empty($s['notify_camera']), 'worker' => !empty($s['notify_worker']), 'waste' => !empty($s['notify_waste']));
+        $cfg['notify'] = array('enabled' => !empty($s['notify_enabled']), 'camera' => !empty($s['notify_camera']), 'worker' => !empty($s['notify_worker']), 'waste' => !empty($cfg['notify']['waste']));
         $cfg['pictures'] = array('days' => (int)num($s['picture_days'], 0, 30, 'Bilder im Protokoll'));
         $cfg['journal'] = array('days' => (int)num($s['journal_days'], 0, 3650, 'Protokoll'));
-        $place = str_in($s, 'waste_place', 40);
-        if (!preg_match('/^[a-z0-9_]*$/', $place)) fail('Ort ungültig');
-        $cfg['waste'] = array('enabled' => !empty($s['waste_enabled']), 'place' => $place, 'hour' => (int)num($s['waste_hour'], 0, 23, 'Uhrzeit der Erinnerung'));
     }
+    save($cfg);
+
+case 'adapters':                                           // which plugins are there and what they offer
+    out(kz_cli('adapters', array(), 20));
+
+case 'save_adapters':
+    $s = isset($in['adapters']) && is_array($in['adapters']) ? $in['adapters'] : fail('Keine Daten');
+    $w = isset($s['waste']) && is_array($s['waste']) ? $s['waste'] : fail('Keine Daten');
+    $place = str_in($w, 'place', 40);
+    if (!preg_match('/^[a-z0-9_]*$/', $place)) fail('Ort ungültig');
+    $cfg['waste'] = array('enabled' => !empty($w['enabled']), 'place' => $place, 'hour' => (int)num(isset($w['hour']) ? $w['hour'] : 18, 0, 23, 'Uhrzeit der Erinnerung'));
+    $cfg['notify']['waste'] = !empty($w['notify']);
+    $cfg['woist'] = kz_woist(isset($s['woist']) ? $s['woist'] : array());
+    if ($cfg['woist']['enabled'] && !$cfg['woist']['drivers']) fail('Wo ist?: Ordne mindestens einem Fahrzeug eine Person zu');
+    $cfg['shelly'] = kz_shelly(isset($s['shelly']) ? $s['shelly'] : array());
     save($cfg);
 
 case 'save_courier':

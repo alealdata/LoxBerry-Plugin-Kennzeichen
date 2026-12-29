@@ -32,11 +32,12 @@ function kz_config() {
         'notify' => array('enabled' => true, 'camera' => true, 'worker' => true, 'waste' => true),
         'pictures' => array('days' => 7), 'journal' => array('days' => 0), 'consent' => array('ask' => false, 'info' => array('ts' => 0), 'plates' => 0, 'unknown' => 0, 'tts' => 0), 'waste' => array('enabled' => true, 'place' => '', 'hour' => 18),
         'tts' => array('enabled' => false, 'ms' => '1', 'zones' => array(), 'events' => array(), 'skip' => array(), 'quiet' => array('enabled' => true, 'times' => array(array('days' => array(0, 1, 2, 3, 4, 5, 6), 'from' => '21:00', 'to' => '07:00')))),
+        'woist' => array('enabled' => false, 'prefix' => 'woist', 'book' => true, 'drivers' => array()), 'shelly' => array('enabled' => false, 'start' => array()),
         'cameras' => array(), 'vehicles' => array(),
     );
     foreach ($d as $k => $v) {
         if (!isset($cfg[$k])) $cfg[$k] = $v;
-        elseif (in_array($k, array('mqtt', 'udp', 'recognition', 'notify', 'courier', 'pictures', 'journal', 'consent', 'waste', 'tts'), true)) $cfg[$k] = is_array($cfg[$k]) ? array_merge($v, $cfg[$k]) : $v;
+        elseif (in_array($k, array('mqtt', 'udp', 'recognition', 'notify', 'courier', 'pictures', 'journal', 'consent', 'waste', 'tts', 'woist', 'shelly'), true)) $cfg[$k] = is_array($cfg[$k]) ? array_merge($v, $cfg[$k]) : $v;
         elseif (is_array($v) && !is_array($cfg[$k])) $cfg[$k] = $v;
     }
     if ($cfg['trigger_key'] === '') {
@@ -121,9 +122,9 @@ function kz_words($list) {
 }
 
 /* how well the recognition works: drives of the own vehicles per week (newest first) and per light. how: plate, soft (hardly legible),
-   gone (only noticed that the car is missing), tag (sensor in the car); entries of older versions have none */
+   gone (only noticed that the car is missing), tag (sensor in the car), person (adapter Wo ist?); entries of older versions have none */
 function kz_weeks($journal, $wrong, $now, $most = 5) {
-    $empty = array('n' => 0, 'plate' => 0, 'soft' => 0, 'gone' => 0, 'tag' => 0, 'old' => 0, 'wrong' => 0);
+    $empty = array('n' => 0, 'plate' => 0, 'soft' => 0, 'gone' => 0, 'tag' => 0, 'person' => 0, 'old' => 0, 'wrong' => 0);
     $first = strtotime('monday this week', $now);
     $weeks = array();
     for ($i = 0; $i < $most; $i++) $weeks[] = array('from' => strtotime("-$i week", $first)) + $empty;
@@ -133,13 +134,35 @@ function kz_weeks($journal, $wrong, $now, $most = 5) {
         $w = 0;
         while ($w < $most && $e['ts'] < $weeks[$w]['from']) $w++;
         if ($w >= $most) continue;
-        $how = isset($e['how']) && in_array($e['how'], array('plate', 'soft', 'gone', 'tag'), true) ? $e['how'] : (isset($e['by']) ? 'tag' : 'old');
+        $how = isset($e['how']) && in_array($e['how'], array('plate', 'soft', 'gone', 'tag', 'person'), true) ? $e['how'] : (isset($e['by']) ? 'tag' : 'old');
         $keys = array('n', isset($e['k'], $wrong[$e['k']]) ? 'wrong' : $how);
         foreach ($keys as $k) $weeks[$w][$k]++;
         if (isset($e['light'], $light[$e['light']])) foreach ($keys as $k) $light[$e['light']][$k]++;
     }
     while (count($weeks) > 1 && !$weeks[count($weeks) - 1]['n']) array_pop($weeks);
     return array('weeks' => $weeks, 'light' => $light);
+}
+
+// settings of the adapters, as they come from the page or from a backup: only what fits
+function kz_woist($w) {
+    $w = is_array($w) ? $w : array();
+    $p = isset($w['prefix']) && is_string($w['prefix']) && strlen($w['prefix']) <= 60 && preg_match('#^[A-Za-z0-9_\-]+(/[A-Za-z0-9_\-]+)*$#D', $w['prefix']) ? $w['prefix'] : 'woist';
+    $rows = array();
+    foreach (isset($w['drivers']) && is_array($w['drivers']) ? $w['drivers'] : array() as $d) {
+        if (!is_array($d) || !isset($d['id']) || !is_int($d['id']) || $d['id'] < 1 || !isset($d['who']) || !is_array($d['who'])) continue;
+        $who = array_values(array_unique(array_filter($d['who'], function ($k) { return is_string($k) && preg_match('/^[a-z0-9_]{1,30}$/D', $k); })));
+        if ($who) $rows[$d['id']] = array('id' => $d['id'], 'who' => array_slice($who, 0, 10));
+    }
+    return array('enabled' => !empty($w['enabled']), 'prefix' => $p, 'book' => !isset($w['book']) || !empty($w['book']), 'drivers' => array_slice(array_values($rows), 0, 30));
+}
+function kz_shelly($s) {
+    $rows = array();
+    foreach (isset($s['start']) && is_array($s['start']) ? $s['start'] : array() as $x) {
+        if (!is_array($x) || !isset($x['topic'], $x['name']) || !is_string($x['topic']) || !is_string($x['name']) || strlen($x['topic']) > 200 || !preg_match('#^[^\s+\#/][^\s+\#]*/[^\s+\#]+$#D', $x['topic'])) continue;
+        $name = mb_substr(trim(preg_replace('/[\x00-\x1f<>"]+/u', '', $x['name'])), 0, 60);
+        if ($name !== '') $rows[$x['topic']] = array('topic' => $x['topic'], 'name' => $name);
+    }
+    return array('enabled' => !empty($s['enabled']), 'start' => array_slice(array_values($rows), 0, 10));
 }
 
 function kz_areas($list) {

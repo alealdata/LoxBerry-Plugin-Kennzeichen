@@ -142,6 +142,32 @@ class Backup(unittest.TestCase):
         self.assertEqual((now["hold_seconds"], now["recognition"]["seconds"], now["keep_unknown"], now["tts"]["enabled"]), (11, 12, False, False))
 
 
+class AdapterSettings(Backup):
+    test_all = test_auto = test_updating = None
+
+    def test_save(self):
+        w = {"enabled": True, "prefix": "woist", "book": False, "drivers": [{"id": 1, "who": ["max", "max", "../x"]}, {"id": "2", "who": ["a"]}]}
+        waste = {"enabled": True, "place": "", "hour": 19, "notify": False}
+        s = {"enabled": True, "start": [{"topic": "shelly/a/motion", "name": "<b>Melder</b>"}, {"topic": "shelly/#", "name": "x"}]}
+        r = self.post("save_adapters", adapters={"woist": w, "shelly": s, "waste": waste})
+        want = ({"enabled": True, "prefix": "woist", "book": False, "drivers": [{"id": 1, "who": ["max"]}]}, {"enabled": True, "start": [{"topic": "shelly/a/motion", "name": "bMelder/b"}]})
+        now = self.read("kennzeichen.json")
+        self.assertEqual((r["ok"], now["woist"], now["shelly"], now["waste"]["hour"], now["notify"]["waste"]), (True,) + want + (19, False))
+        self.assertEqual(now["cameras"], CFG["cameras"])
+        b = self.post("backup")["backup"]
+        self.write("kennzeichen.json", CFG)
+        self.assertTrue(self.post("restore", backup=b)["ok"])
+        now = self.read("kennzeichen.json")
+        self.assertEqual((now["woist"], now["shelly"]), want)
+        b["config"]["woist"] = {"enabled": 1, "prefix": "a/#", "drivers": [["x"], {"id": 1, "who": [["y"]]}]}
+        b["config"]["shelly"] = "x"
+        self.assertTrue(self.post("restore", backup=b)["ok"])
+        now = self.read("kennzeichen.json")
+        self.assertEqual((now["woist"]["prefix"], now["woist"]["drivers"], now["shelly"]), ("woist", [], {"enabled": False, "start": []}))
+        self.assertFalse(self.post("save_adapters", adapters={"woist": {"enabled": True}, "waste": waste})["ok"])
+        self.assertFalse(self.post("save_adapters", adapters={"waste": dict(waste, place="../x")})["ok"])
+
+
 class Upgrade(unittest.TestCase):
     """preupgrade.sh and postupgrade.sh in a folder of their own, with what LoxBerry does in between"""
     def setUp(self):

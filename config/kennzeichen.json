@@ -5,6 +5,7 @@
  "trigger_key": "",
  "pictures": {"days": 3},
  "journal": {"days": 90},
+ "waste": {"enabled": false},
  "consent": {"ask": true},
  "cameras": [],
  "vehicles": []

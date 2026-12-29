@@ -19,6 +19,7 @@ CFG = {"enabled": True, "mqtt": {"enabled": True, "prefix": "kennzeichen"}, "udp
        "cameras": [{"id": "einfahrt", "name": "Einfahrt", "url": "http://192.168.1.20/snap.cgi", "user": "x", "password": "********", "roi": None}],
        "vehicles": [{"id": 1, "name": "Enyaq", "plate": "RI-123AB", "enabled": True}, {"id": 2, "name": "Combo", "plate": "RI-456CD", "enabled": True}]}
 
+CFG.update(woist={"enabled": False, "prefix": "woist", "book": True, "drivers": []}, shelly={"enabled": False, "start": []})
 SCAN = {"ts": 0}
 if EMPTY:
     CFG.update(cameras=[], vehicles=[])
@@ -71,6 +72,8 @@ class H(BaseHTTPRequestHandler):
                  "events": [{"ts": now - 8, "camera": "einfahrt", "vehicle": "Enyaq", "conf": 99}, {"ts": now - 900, "camera": "einfahrt", "vehicle": "unbekannt", "conf": 93}]}
             r["state"]["proofs"] = {"1": [{"name": p["name"], "ok": p["kind"] == "state", "why": "" if p["kind"] == "state" else "nicht gedrückt"} for p in CFG["vehicles"][0].get("access", {}).get("proofs", [])]} if CFG["vehicles"] else {}
             r["state"]["cameras"]["einfahrt"].update(tune=TU, weather=now - 600 if os.environ.get("FOG") else 0)
+            r["state"]["adapters"] = {"woist": {"online": True, "persons": [{"key": "anna", "home": 0, "minutes": 7}, {"key": "max", "home": 1, "minutes": None}]},
+                                      "shelly": [{"name": "garagentor", "door": True, "battery": 9, "heard": now - 20, "trouble": "Batterie nur noch 9 %"}, {"name": "taster", "door": False, "battery": None, "heard": 0, "trouble": ""}]}
             if FL["ts"]:
                 age = now - FL["ts"]
                 r["state"]["cameras"]["einfahrt"]["flash"] = {"running": age < 5, "ready": age > 1, "test": True, "ts": FL["ts"], "hits": [{"ts": now, "n": 2, "grey": False}] if age > 2 else [], "fps": 14.8, "error": "", **({"mail": "wait" if age < 7 else "sent"} if FL.get("mail") else {})}
@@ -179,6 +182,12 @@ class H(BaseHTTPRequestHandler):
         elif a == "save_tts":
             print(json.dumps(q["tts"], ensure_ascii=False), flush=True)
             CFG["tts"] = q["tts"]
+            r = {"ok": True, "config": CFG}
+        elif a == "adapters":
+            r = {"ok": True, "installed": {"woist": True, "shelly": True, "waste": True}, "prefix": "woist", "persons": ["anna", "enyaq", "max"], "waste": [{"id": "", "name": "Zuhause"}, {"id": "arbeit", "name": "<b>Arbeit</b>"}],
+                 "start": [{"group": "Bewegungsmelder", "topic": "shelly/ble_motion/motion", "name": "motion <b>x</b>"}, {"group": "Schalter und Lampen", "topic": "shelly/plug/switch/0/output", "name": "Scheinwerfer"}]}
+        elif a == "save_adapters":
+            CFG.update({k: q["adapters"][k] for k in ("woist", "shelly", "waste")})
             r = {"ok": True, "config": CFG}
         elif a == "save_settings":
             print(json.dumps(q["settings"], ensure_ascii=False), flush=True)

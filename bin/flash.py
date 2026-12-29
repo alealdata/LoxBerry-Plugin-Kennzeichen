@@ -12,7 +12,9 @@ In grey night pictures there is no colour: two blinks of the hazard lights (unlo
 """
 import json
 import os
+import queue
 import sys
+import threading
 import time
 
 import numpy as np
@@ -22,6 +24,7 @@ WINDOW_S, QUIET_S = 4.5, 0.9   # what is looked at, and how long it has to be qu
 ON_S, GAP_S = (0.05, 1.1), (0.08, 1.2)
 RISE = 28                      # brighter by this much (0-255) counts as "on"
 MIN_CELLS = 5
+STALL_S, OPEN_MAX = 3.0, 3        # no picture for so long: open the video anew; so many failures in a row end it
 
 
 class Flash:
@@ -102,6 +105,59 @@ def say(**kw):
     sys.__stdout__.flush()
 
 
+class Video:
+    """reads in its own thread: a stream that hangs (the camera switches between day and night) is given up and opened anew"""
+
+    def __init__(self, open_it, stall=STALL_S):
+        self.open_it, self.stall, self.src, self.fails, self.again = open_it, stall, None, 0, 0
+        self.start()
+
+    def start(self):
+        self.src = self.open_it()                              # raises if it cannot be opened
+        self.q = queue.Queue(60)
+        threading.Thread(target=self._read, args=(self.src, self.q), daemon=True).start()
+
+    @staticmethod
+    def _read(src, q):
+        while True:
+            got = src.next()
+            try:
+                q.put(got, timeout=30)
+            except queue.Full:
+                return                                         # nobody listens any more
+            if got is None:
+                return
+
+    def next(self, error):
+        """-> (time, picture), None = just opened anew; raises the given error when that fails several times"""
+        try:
+            got = self.q.get(timeout=self.stall)
+        except queue.Empty:
+            got = None
+        if got is not None:
+            self.fails = 0
+            return got
+        while True:
+            self.fails += 1
+            if self.fails > OPEN_MAX:
+                raise error("Videostrom abgebrochen")
+            try:
+                self.start()
+                self.again += 1
+                return None
+            except error:
+                time.sleep(1)
+
+
+def longer(state):
+    """the service tells that it is to look longer: {"until": time}"""
+    for raw in sys.stdin.buffer:
+        try:
+            state["until"] = max(state["until"], float(json.loads(raw.decode("utf-8"))["until"]))
+        except (ValueError, KeyError, TypeError):
+            pass
+
+
 def main():
     req = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -111,29 +167,36 @@ def main():
         os.nice(5)                                             # before the recognition: a missed picture cannot be read again
     cv2.setNumThreads(1)
     try:
-        src = worker.RtspCamera(req["camera"], every=True)
+        src = Video(lambda: worker.RtspCamera(req["camera"], every=True))
     except worker.CameraError as e:
         say(type="end", error=worker.mask(e, req["camera"]), fps=0)
         return 1
     look, n, begin, error, img, hits = Flash(), 0, time.time(), "", None, 0
+    state = {"until": begin + float(req["seconds"])}
+    threading.Thread(target=longer, args=(state,), daemon=True).start()
     keep = []                                                  # (time, picture): the one with the light on is shown in the journal
     try:
-        while time.time() - begin < float(req["seconds"]):
-            got = src.next()
-            if got is None:
+        while time.time() < state["until"]:
+            try:
+                got = src.next(worker.CameraError)
+            except worker.CameraError:
                 error = "Videostrom abgebrochen"
                 break
+            if got is None:
+                look, keep = Flash(look.seen), []              # nothing may be compared across the gap
+                continue
             t, img = got
             n += 1
             if n == 1:
-                begin = time.time()
+                state["until"], begin = state["until"] + time.time() - begin, time.time()
                 say(type="ready", size=[img.shape[1], img.shape[0]])
                 bright = cv2.resize(worker.cover(np.full_like(img, 255), req["camera"]), (W, H), interpolation=cv2.INTER_AREA)[:, :, 0] > 250
                 look = Flash(bright if bright.any() else None)
-                if worker.turned(req["camera"], src.view):
+                if worker.turned(req["camera"], src.src.view):
                     req["out"] = ""                             # no picture: the public area would be on it
-            keep.append((t, img))
-            while keep[0][0] < t - WINDOW_S or len(keep) > 160:
+            if not keep or t - keep[-1][0] >= 0.1:             # ten small pictures a second: all of them would take a gigabyte
+                keep.append((t, worker.shrink(img)))
+            while keep[0][0] < t - WINDOW_S:
                 keep.pop(0)
             hit = look.feed(t, cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA))
             if hit:
@@ -152,7 +215,7 @@ def main():
             except (OSError, worker.CameraError):
                 pass
     finally:
-        say(type="end", error=error, fps=round(n / max(0.1, time.time() - begin), 1))
+        say(type="end", error=error, fps=round(n / max(0.1, time.time() - begin), 1), again=src.again)
         os._exit(0)                                            # a hanging video thread must not keep the process alive
 
 

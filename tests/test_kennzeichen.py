@@ -1811,6 +1811,42 @@ class Movement(unittest.TestCase):
         self.assertFalse(presence.same_place(ref, worker.place(np.zeros_like(car), pos, width)))
         self.assertEqual(worker.place(car, (2, 2), width), [])
 
+    def test_kept_picture(self):
+        """a car that drives without a readable plate leaves a picture for an entry that is made later; a lamp does not"""
+        import cv2, numpy as np
+        import queue
+        import tempfile
+        base = np.random.RandomState(1).randint(60, 120, (9, 16, 3), np.uint8).repeat(80, 0).repeat(80, 1)
+
+        def at(x, shade=20):
+            i = base.copy()
+            i[250:550, x:x + 400] = shade
+            return i
+        way = [base, base, at(100), at(250), at(400), at(550), base, base]
+
+        class Src:
+            view = None
+            def __init__(self): self.n = 0
+            def grab(self): time.sleep(.05); self.n += 1; return way[min(self.n // 3, len(way) - 1)].copy()
+            def close(self): pass
+        fake = mock.Mock()
+        fake.analyze = lambda *a, **k: []
+        fake.alpr.detector.predict = lambda i: []
+        cam, out = {"id": "e", "url": "x"}, os.path.join(tempfile.mkdtemp(), "a.jpg")
+        worker.ENDS.clear()
+        worker.RECENT.clear()
+        t = time.time()
+        with mock.patch.object(worker, "analyzer", lambda *a: fake), mock.patch.object(worker, "answer", lambda **k: None), mock.patch.object(worker, "open_camera", lambda c: Src()):
+            worker.scan({"camera": cam, "vehicles": [], "seconds": 3, "wait": 3, "expect": []}, queue.Queue())
+            self.assertEqual(len(worker.RECENT), 1)
+            ask = {"near": [t - 5, t + 60], "camera": cam, "out": out}
+            worker.shot(ask, None)
+            self.assertLess(cv2.imread(out)[300:380, 300:600].min(), 45)                     # the car is on it
+            for other in (dict(ask, near=[t - 90, t - 60]), dict(ask, camera=dict(cam, id="x")), dict(ask, camera=dict(cam, hide=[[[0, 0], [1, 0], [1, 1]]]))):
+                self.assertRaises(worker.CameraError, worker.shot, other, None)
+        worker.remember(cam, t + worker.RECENT_S + 1, .2, base)
+        self.assertEqual(len(worker.RECENT), 1)                                              # the old one is gone
+
     def test_new_car(self):
         """a car that already stands there in the first picture: looked for at once where the picture has changed since the last scan"""
         import numpy as np
@@ -2637,6 +2673,328 @@ class Watch(unittest.TestCase):
         d.on_look(looker, {"type": "beat", "id": "einfahrt", "ts": now, "stir": now})
         self.assertLessEqual(c.late, time.time())
         d.looker = None
+
+
+class Coming(unittest.TestCase):
+    """headlight flash without the camera having read the plate, pictures for entries made by the fob, light instead of a turned camera"""
+    FOB = {"name": "Enyaq", "topic": "presence/aggregated/discovery/AA", "field": "is_online", "value": "1", "kind": "state"}
+    T = 1800000000
+
+    def setUp(self):
+        self.now = self.T
+        p = mock.patch.object(kz.time, "time", lambda: self.now)
+        p.start()
+        self.addCleanup(p.stop)
+        self.d, self.c = Access.make(self, "plate", [self.FOB])
+        self.d.begun = self.T - 1
+        self.asked, me = [], self
+
+        class Watcher:
+            def __init__(self, cam, seconds, out, on_event): self.on = True; me.asked.append(("new", seconds))
+            def alive(self): return self.on
+            def longer(self, s): me.asked.append(("longer", s))
+            def stop(self): self.on = False
+        for x in (mock.patch.object(kz, "Watcher", Watcher), mock.patch.object(self.d.worker, "installed", lambda: True)):
+            x.start()
+            self.addCleanup(x.stop)
+
+    def fob(self, t, near):
+        self.now = self.T + t
+        self.d.on_value(self.FOB["topic"], '{"is_online": %d}' % near, False)
+        self.d.flash_check()
+
+    def light(self, t):
+        self.now = self.T + t
+        self.d.flash_event(self.c, self.c.flash, {"type": "flash", "ts": self.now, "n": 2, "grey": False, "pos": [.5, .5], "rise": 99})
+        return [(e["plate"], e["sent"]) for e in kz.read_json(kz.JOURNAL_FILE, []) or [] if e["event"] == "flash"]
+
+    def test_fob(self):
+        self.fob(0, 1)
+        self.assertEqual(self.asked, [])                                                    # it was here before the service: says nothing
+        self.fob(10, 0)
+        self.fob(100, 1)
+        self.assertEqual(self.asked, [])                                                    # only a gap in the radio signal
+        self.fob(200, 0)
+        self.fob(500, 1)
+        self.d.flash_check()
+        self.assertEqual(self.asked, [("new", kz.COMING_S)])                                # looked for at once, only one time
+        self.assertEqual(self.light(520), [(False, True)])
+        self.assertEqual(self.c.vals["open_1"], 1)
+
+    def test_locked(self):
+        """the car is through the door: blinking when it is locked must not open again"""
+        self.fob(1, 0)
+        self.fob(500, 1)
+        self.c.gates = [self.T + 510]
+        self.assertEqual(self.light(560), [])
+        self.c.near[1] = self.now                                                           # with its plate it is a new drive
+        self.assertEqual(self.light(561), [(True, True)])
+
+    def test_early(self):
+        """the flash was a little earlier than the message of the fob"""
+        self.fob(1, 0)
+        self.c.flash = {"hits": []}
+        self.assertEqual(self.light(490), [])
+        self.fob(500, 1)
+        self.assertEqual([e["sent"] for e in kz.read_json(kz.JOURNAL_FILE)], [True])
+
+    def test_motion(self):
+        cam = self.d.cfg["cameras"][0]
+        self.d.worker.call = lambda *a: {"ok": True}
+        run = lambda source: (self.asked.clear(), self.d.scan(cam["id"], source), list(self.asked))[2]  # noqa: E731
+        self.assertEqual(run("ONVIF (Bewegung)"), [])                                       # nobody expected
+        self.c.presence[1] = {"present": 1}
+        self.assertEqual(run("ONVIF (Bewegung)"), [])
+        self.c.presence[1] = {"present": 0}
+        self.assertEqual([run("Nachkontrolle"), run("Start")], [[], []])
+        self.assertEqual([len(run("ONVIF (Bewegung)")), run("Bewegung im Bild")[0][0]], [1, "longer"])
+        self.c.watcher.on = False
+        self.c.flash.update(error="Videostrom laesst sich nicht oeffnen", ts=self.now)
+        self.assertEqual(run("ONVIF (Bewegung)"), [])                                       # does not lock the user by trying again and again
+        self.now += 601
+        self.assertEqual(run("ONVIF (Bewegung)")[0][0], "new")
+
+    def test_picture(self):
+        """arrival noticed only by the fob: a picture is asked for until the recognition that shows the car is over"""
+        self.d.cfg["pictures"]["days"] = 3
+        answers = [{"ok": False, "error": "x"}, {"ok": True}]
+        calls = []
+        self.d.worker.call = lambda req, *a: calls.append(req) or answers.pop(0)
+        self.d.tag_book(self.c, self.d.cfg["vehicles"][0], self.FOB, "arrived", self.now - 30)
+        self.d.take_shots(self.c)
+        self.assertEqual(len(calls), 0)
+        for t in (50, 55, 80, 85):
+            self.now = self.T + t
+            self.d.take_shots(self.c)
+        self.assertEqual((len(calls), calls[0]["near"][0], calls[0]["camera"]["id"], calls[0]["what"], self.d.shots), (2, self.T - 150, "einfahrt", None, []))
+        self.assertTrue(kz.read_json(kz.JOURNAL_FILE)[0]["pic"])
+
+    def test_no_picture(self):
+        self.d.cfg["pictures"]["days"] = 3
+        n = []
+        self.d.worker.call = lambda req, *a: n.append(1) or {"ok": False, "error": "Kein Bild"}
+        self.d.tag_book(self.c, self.d.cfg["vehicles"][0], self.FOB, "left", self.now - 30)
+        for t in range(0, 400, 5):
+            self.now = self.T + t
+            self.d.take_shots(self.c)
+        self.assertEqual((self.d.shots, len(n) < 9), ([], True))
+        self.d.cfg["pictures"]["days"] = 0
+        self.d.tag_book(self.c, self.d.cfg["vehicles"][0], self.FOB, "arrived", self.now)
+        self.assertEqual(self.d.shots, [])
+
+    def test_only_light(self):
+        """the floodlight goes out: the picture looks different, but the parked car stands at the same place"""
+        self.d.cfg["cameras"][0]["focus"] = {"auto": True, "watch": True}
+        self.c.presence[2] = {"present": 1, "pos": [.5, .5], "width": .04, "view": list(range(576))}
+        jobs = lambda: [self.d.jobs.get()[1] for _ in range(self.d.jobs.qsize())]  # noqa: E731
+        plate = self.d.cfg["vehicles"][1]["plate"].replace("-", "")
+        self.d.on_turned(self.c)
+        self.assertEqual((jobs(), bool(self.c.recheck)), ([], True))
+
+        def with_plate(x):
+            def call(req, timeout, on_frame=None):
+                for final in (False, False, True):
+                    on_frame({"plates": [{"text": plate, "conf": .97, "weakest": .9, "box": [x, 700, x + 100, 740]}] if x else [], "size": [2560, 1440], "ms": 1, "final": final, "view": list(range(576))})
+                return {"ok": True}
+            self.d.worker.call = call
+            self.now += 5
+            self.d.scan("einfahrt", "Nachkontrolle")
+        with_plate(1230)
+        self.assertEqual((jobs(), self.c.turn), ([], 0))
+        self.d.on_turned(self.c)
+        with_plate(0)                                                                       # not at its place any more: the camera has turned
+        self.assertEqual((jobs(), self.c.turn), (["Scharfstellen"], 0))
+
+
+class Adapters(unittest.TestCase):
+    """plugins Wo ist? and Shelly Manager"""
+    T = 1800000000
+
+    def setUp(self):
+        for d in (kz.CFGDIR, kz.DATADIR, kz.LOGDIR, kz.RAMDIR):
+            os.makedirs(d, exist_ok=True)
+        for f in (kz.JOURNAL_FILE, kz.PRESENCE_FILE, kz.WRONG_FILE):
+            if os.path.exists(f):
+                os.remove(f)
+        zone = {"x": .7, "y": .1, "w": .3, "h": .4}
+        self.conf = {"cameras": [{"id": "einfahrt", "url": "http://x/", "zone": zone, "watch": [{"name": "Tor", "topic": "shelly/ble_tor/window", "field": "", "value": "1", "kind": "state"}]}],
+                     "vehicles": [{"id": 1, "name": "Rot", "plate": "RI-123AB", "enabled": True}, {"id": 2, "name": "Blau", "plate": "RI-456CD", "enabled": True}],
+                     "mqtt": {"enabled": False}, "waste": {"enabled": False}, "woist": {"enabled": True, "drivers": [{"id": 1, "who": ["max"]}, {"id": 2, "who": ["anna"]}]},
+                     "shelly": {"enabled": True, "start": [{"topic": "shelly/ble_melder/motion", "name": "Melder"}]}}
+        self.notes = []
+        kz.notify = lambda text, error=False: self.notes.append(text)
+        self.now = self.T
+        p = mock.patch.object(kz.time, "time", lambda: self.now)
+        p.start()
+        self.addCleanup(p.stop)
+        self.start()
+
+    def start(self, **more):
+        kz.write_json(kz.CFG_FILE, dict(self.conf, **more))
+        self.d = kz.Daemon()
+        self.d.apply_config()
+        self.c = self.d.cams["einfahrt"]
+        self.said = []
+        self.d.speak = lambda *a: self.said.append(a[:2])
+
+    def at(self, t, topic=None, value=None, kept=False):
+        self.now = self.T + t
+        if topic:
+            self.d.on_value(topic, str(value), kept)
+
+    def settle(self):
+        """the triggered recognition is over"""
+        self.d.pending.clear()
+        self.d.person_check()
+
+    def events(self):
+        return [(e["vehicle"], e["event"], e["ts"] - self.T, e["how"]) for e in kz.read_json(kz.JOURNAL_FILE, []) or []]
+
+    def test_off(self):
+        self.assertEqual((kz.DEFAULTS["woist"]["enabled"], kz.DEFAULTS["shelly"]["enabled"]), (False, False))
+        self.start(woist={"enabled": False, "drivers": [{"id": 1, "who": ["max"]}]}, shelly={"enabled": False, "start": self.conf["shelly"]["start"]})
+        self.assertEqual((kz.adapters.person_topics(self.d.cfg["woist"]), kz.adapters.starts(self.d.cfg["shelly"]), self.d.shelly_devices()), (set(), {}, {}))
+        for v in (1, 0):
+            self.at(v, "woist/presence/max", v)
+            self.at(v, "shelly/ble_melder/motion", 1 - v)
+        self.assertEqual((self.d.jobs.qsize(), self.d.moves, self.d.on_way(), self.d.adapter_state()), (0, [], {}, {}))
+
+    def test_missed_departure(self):
+        self.c.presence[1] = {"present": 1, "hidden": True, "since": 1}
+        self.at(0, "woist/presence/max", 1, True)
+        self.at(100, "shelly/ble_tor/window", 0, True)
+        self.at(200, "shelly/ble_tor/window", 1)
+        self.at(260, "shelly/ble_tor/window", 0)
+        self.at(1500, "woist/presence/max", 0)
+        self.assertGreater(self.d.jobs.qsize(), 0)                                          # the camera looks first
+        self.settle()
+        self.assertEqual(self.events(), [])
+        self.at(1570)
+        self.settle()
+        self.assertEqual(self.events(), [("Rot", "left", 260, "person")])
+        self.assertEqual((self.c.vals["present_1"], self.c.vals["left_1"], self.said), (0, 0, []))       # too late for an impulse or an announcement
+        self.settle()
+        self.assertEqual(len(self.events()), 1)
+        # and home again: the door opens only after the telephone is at home
+        self.at(9000, "woist/presence/max", 1)
+        self.at(9060, "shelly/ble_tor/window", 1)
+        self.at(9120, "shelly/ble_tor/window", 0)
+        self.settle()
+        self.assertEqual(len(self.events()), 1)
+        self.at(9190)
+        self.settle()
+        self.assertEqual(self.events()[0], ("Rot", "arrived", 9120, "person"))
+        self.assertEqual((self.c.vals["present_1"], self.c.vals["arrived_1"], self.c.presence[1]["hidden"], self.said), (1, 1, True, [("arrived", "Rot")]))
+
+    def test_missed_rules(self):
+        """in doubt nothing is entered"""
+        car = {"id": 1, "present": 1, "hidden": True, "garaged": True, "since": 0, "tag": None}
+        m = lambda event="left", cars=(car,), gates=(9000, 9060), drives=(), at=10000: kz.adapters.missed(event, at, list(cars), list(gates), list(drives))[0]  # noqa: E731
+        self.assertEqual(m(), 1)
+        self.assertEqual(m(gates=()), 0)
+        self.assertEqual(m(gates=(9000, 9060, 9500)), 0)                                     # two movements
+        self.assertEqual(m(gates=(9000, 9060, 9500), drives=(9550,)), 1)                     # another car explains the second one
+        self.assertEqual(m(drives=(9100,)), 0)
+        self.assertEqual(m(at=9000 + 78 * 60), 0)                                            # too long ago
+        self.assertEqual(m(cars=(car, dict(car, id=2))), 0)                                  # two cars
+        self.assertEqual(m(cars=(dict(car, hidden=False),)), 0)                              # stands in the picture: the camera knows better
+        self.assertEqual(m(cars=(car, dict(car, id=2, present=0, since=9100))), 0)           # went with the other one, already recognised
+        self.assertEqual((m(cars=(dict(car, tag=True),)), m(cars=(dict(car, tag=False),))), (0, 1))
+        away = dict(car, present=0, hidden=False)
+        self.assertEqual((m("arrived", (away,)), m("arrived", (dict(away, garaged=False),)), m("arrived", (dict(away, tag=False),))), (1, 0, 0))
+
+    def test_not_booked(self):
+        self.start(woist=dict(self.conf["woist"], book=False))
+        self.c.presence[1] = {"present": 1, "hidden": True, "since": 1}
+        self.c.gates = [self.T + 200]
+        self.at(0, "woist/presence/max", 1, True)
+        self.at(500, "woist/presence/max", 0)
+        self.at(600)
+        self.settle()
+        self.assertEqual((self.events(), self.d.moves), ([], []))
+
+    def test_retained(self):
+        """what the broker has kept, the stop of the other plugin and strange values are no news"""
+        for v, kept in ((1, True), (0, True), (1, True), ("", False), (0, False), ("nan", False), ("1e999", False)):
+            self.at(1, "woist/presence/max", v, kept)
+        self.at(2, "woist/presence/fremd", 1)
+        self.at(2, "woist/presence/fremd", 0)
+        self.at(2, "woist/presence/max/zone1/left", 1)
+        self.at(2, "woist/anything", 1)
+        self.assertEqual((self.d.moves, self.d.jobs.qsize()), ([], 0))
+
+    def test_on_way(self):
+        self.at(0, "woist/presence/max", 0, True)
+        self.assertEqual(self.d.on_way(), {})
+        self.at(0, "woist/presence/max/coming", 1)
+        self.assertEqual(self.d.on_way(), {1: 60})                                           # older version without a time
+        for eta, want in ((12, {1: 12}), (999, {}), (4, {1: 4})):
+            self.at(1, "woist/presence/max/eta", eta)
+            self.assertEqual(self.d.on_way(), want)
+        c = self.c
+        c.idle, c.done, c.look = 9, self.now, {"ok": True}
+        self.d.alarm("einfahrt", "Bewegung")
+        self.assertEqual((c.late, self.d.jobs.qsize()), (0, 1))                              # no pause while somebody comes round the corner
+        self.d.pending.clear()
+        self.at(1, "woist/service/online", 0)
+        self.assertEqual(self.d.on_way(), {})
+        self.d.alarm("einfahrt", "Bewegung")
+        self.assertEqual((c.late > 0, self.d.jobs.qsize()), (True, 1))
+        self.at(2, "woist/service/online", 1)
+        self.at(3000)
+        self.assertEqual(self.d.on_way(), {})                                                # nothing heard any more
+        self.at(3001, "woist/presence/max", 1)
+        self.assertEqual(self.d.on_way(), {1: 0})
+        self.at(3700)
+        self.assertEqual(self.d.on_way(), {})
+
+    def test_soft(self):
+        """two bad readings are enough for the car that is expected, but never for one that only stands there"""
+        def soft(moved, present=0):
+            t = kz.presence.Track((.3, .8), .05)
+            t.add((.5, .5) if moved else (.3, .8), .05)
+            self.c.presence[1] = {"present": present}
+            return self.d.likely(self.c, self.d.cfg["cameras"][0], {1: {"exact": 0, "like": 2, "conf": .9, "track": t}}, set(), False, mock.Mock(weak=0))
+        self.assertEqual(soft(True), set())
+        self.at(0, "woist/presence/max", 0, True)
+        self.at(0, "woist/presence/max/eta", 3)
+        self.assertEqual((soft(True), soft(False), soft(True, 1)), ({1}, set(), set()))
+
+    def test_shelly(self):
+        cam = self.d.cfg["cameras"][0]
+        self.assertEqual(self.d.shelly_devices(), {"ble_tor": True, "ble_melder": False})
+        for v, kept, n in ((1, True, 0), (0, False, 0), (1, False, 1), (1, False, 1), (0, False, 1), (1, False, 2)):
+            self.at(1, "shelly/ble_melder/motion", v, kept)
+            self.d.pending.clear()
+            self.assertEqual(self.d.jobs.qsize(), n)
+        self.assertFalse(self.d.door_open(cam))
+        self.at(2, "shelly/ble_tor/window", 1, True)
+        self.assertTrue(self.d.door_open(cam))
+        self.at(3, "shelly/ble_tor/window", 0)
+        self.assertFalse(self.d.door_open(cam))
+        self.at(4, "shelly/ble_tor/battery", 95)
+        self.d.shelly_check()
+        self.assertEqual(self.notes, [])
+        self.at(5, "shelly/ble_tor/battery", 12)
+        self.d.shelly_check()
+        self.d.shelly_check()
+        self.assertEqual((len(self.notes), "„tor“: Batterie nur noch 12 %" in self.notes[0], "Fahrten" in self.notes[0]), (1, True, True))
+        self.at(6, "shelly/ble_tor/battery", 100)
+        self.d.shelly_check()
+        self.at(7 + 25 * 3600)
+        self.d.shelly_check()
+        self.assertEqual((len(self.notes), "nichts empfangen" in self.notes[-1]), (2, True))          # the motion sensor may be silent
+        self.assertEqual([x["door"] for x in self.d.adapter_state()["shelly"]], [False, True])
+
+    def test_lists(self):
+        a = kz.adapters
+        m = {"woist/presence/anyone": "1", "woist/service/online": "1", "woist/presence/max": "1", "woist/presence/anna": "0", "woist/presence/max/eta": "999", "x/presence/anyone": "1", "x/presence/y": "1",
+             "shelly/ble_melder/motion": "0", "shelly/cam_1/camerazone/200/motion": "0", "shelly/plug/switch/0/output": "0", "shelly/plug/switch/0/power": "1", "shelly/plug/switch/1/output": "0", "other/a/motion": "1"}
+        self.assertEqual(a.persons_of(m), ("woist", ["anna", "max"]))
+        self.assertEqual(a.persons_of({}), ("woist", []))
+        self.assertEqual([x["name"] for x in a.starters(m, "shelly", {"plug": "Scheinwerfer"})], ["cam 1 Zone 200", "melder", "Scheinwerfer", "Scheinwerfer Ausgang 2"])
+        self.assertEqual([a.device(t, "shelly") for t in ("shelly/ble_tor/window", "shelly/plugin", "shellies/x/y", "a/shelly/x/y")], ["ble_tor", "", "", ""])
+        self.assertEqual(a.drivers({"drivers": [{"id": 1, "who": ["max", "../x", 5]}, {"id": "2", "who": ["a"]}, 7, {"id": 3, "who": []}]}), {1: ["max"]})
 
 
 if __name__ == "__main__":

@@ -541,6 +541,8 @@ def cut(img, box):
 LAST = {"views": [], "place": None, "first": None, "final": None, "own": None}      # own: (vehicle id, views of it while driving, first picture)
 SHOTS = {}                # small pictures of the last scan for the journal: {vehicle id | "scene" | "end": picture}
 ENDS = {}                 # small picture at the end of the last scan of each camera: {id: (picture, time)}; what is different now is new
+RECENT = []               # the biggest moving object of each scan, for entries that are made later: (camera, time, size, JPEG); only in the memory
+RECENT_S, RECENT_MAX = 90 * 60, 40
 ENDS_S = 6 * 3600         # after that the light is another one
 START_S = 1.0            # so long only movement counts before the whole picture is searched
 QUIET_S = 4.0            # nothing moved for so long: the scan ends early
@@ -588,6 +590,7 @@ def scan(req, requests):
     moved, confirm, strange, standing = False, [], {}, set()
     mine = []                                                # the largest views of own cars that drive, for their lettering
     drives, home = [], {e["id"]: e["pos"] for e in req.get("expect") or []}      # when an own car was seen driving
+    big, before = None, None                                 # biggest moving object of this scan; a lamp that is switched moves only once
     stay, drove = float(req.get("stay") or 0), False         # the garage door has moved: a driver may still be getting in
 
     def grab():
@@ -676,6 +679,11 @@ def scan(req, requests):
             now = small(img)
             parts = moving_parts(old, now, img.shape[1], img.shape[0])
             thing = moving_object(old, now) if parts else None
+            if thing and 0.05 <= thing[2] * thing[3] <= 0.55:
+                size = thing[2] * thing[3] * (1 if before else 0.3)
+                if not big or size > big[1]:
+                    big = (t0, size, shrink(img))
+            before = thing
             old = now
             if parts is None or parts:
                 last_move, moved = t0, moved or last_full > 0 or bool(parts)
@@ -752,6 +760,8 @@ def scan(req, requests):
             ENDS[cam.get("id")] = (small(img), time.time())
     finally:
         src.close()
+        if big and not st["turned"]:
+            remember(cam, *big)
     if st["light"] and all(presence.same_view(v, st["light"]) for v in st["odd"]):
         st["turned"] = False
     else:                                                      # also when it was dark, light and something else during this scan
@@ -784,11 +794,28 @@ def shrink(img, width=1280):
     return cv2.resize(img, (width, int(h * float(width) / w)), interpolation=cv2.INTER_AREA) if w > width else img.copy()
 
 
+def view_id(cam):
+    """which camera with which public area: a picture from before a change must not be used any more"""
+    return repr([cam.get(k) for k in ("id", "url", "hide", "hide_show", "hide_skip", "hide_ask")])
+
+
+def remember(cam, ts, size, img):
+    import cv2
+    ok, data = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    if ok:
+        RECENT.append((view_id(cam), ts, size, data))
+    RECENT[:] = [x for x in RECENT if ts - x[1] < RECENT_S][-RECENT_MAX:]
+
+
 def shot(req, _requests):
     """picture for the journal. Every plate that is not an own one is made unreadable, even if it could only be found and not read"""
     import cv2
     if req.get("file"):                                        # headlight flash: a picture of the video
         img = cv2.imread(req["file"])
+    elif req.get("near"):                                      # a drive that was noticed later by something else than the camera
+        a, b = req["near"]
+        hits = [x for x in RECENT if x[0] == view_id(req.get("camera") or {}) and a <= x[1] <= b]
+        img = cv2.imdecode(max(hits, key=lambda x: x[2])[3], cv2.IMREAD_COLOR) if hits else None
     else:
         img = next((SHOTS[k] for k in [req.get("what"), "scene", "end"] if k in SHOTS), None)
     if img is None:

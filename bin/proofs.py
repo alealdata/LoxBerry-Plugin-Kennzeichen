@@ -47,6 +47,10 @@ class Proofs:
         now = now or time.time()
         return self.check(p, now)[0] and (p.get("kind") == "event" or now - self.came.get(self.key(p), 0) <= FRESH_S)
 
+    def since(self, p):
+        """when it came: the button was pressed or the fob was heard again, 0 = not known"""
+        return self.last.get(p["topic"], ("", 0))[1] if p.get("kind") == "event" else self.came.get(self.key(p), 0)
+
     @staticmethod
     def key(p):
         return p["topic"], p.get("field") or "", str(p["value"])

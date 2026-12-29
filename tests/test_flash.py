@@ -82,5 +82,32 @@ class FlashTest(unittest.TestCase):
                 self.assertEqual(self.hits(light, **kw), [])
 
 
+class Video(unittest.TestCase):
+    """a stream that hangs or ends is opened anew"""
+    def test_again(self):
+        import threading
+        hang = threading.Event()
+        self.addCleanup(hang.set)
+        todo = [[1, 2, "hang"], [3, None], [4]]
+
+        class Src:
+            def __init__(self):
+                if not todo:
+                    raise OSError("weg")
+                self.p = todo.pop(0)
+
+            def next(self):
+                x = self.p.pop(0) if self.p else "hang"
+                if x == "hang":
+                    hang.wait(20)
+                return x if x != "hang" else None
+        v = flash.Video(Src, stall=.2)
+        flash.time.sleep, old = (lambda s: None), flash.time.sleep
+        self.addCleanup(setattr, flash.time, "sleep", old)
+        self.assertEqual([v.next(OSError) for _ in range(6)], [1, 2, None, 3, None, 4])
+        self.assertEqual(v.again, 2)
+        self.assertRaises(OSError, v.next, OSError)
+
+
 if __name__ == "__main__":
     unittest.main()
