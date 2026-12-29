@@ -2197,36 +2197,65 @@ class Onvif(unittest.TestCase):
         self.assertEqual((d.onvif, x.halt.is_set()), ({}, True))
 
     def test_silent(self):
-        """a camera that answers only when something happens keeps its subscription; one that has gone is noticed"""
+        """a camera that answers only when something happens: the question stays open, nothing is asked meanwhile"""
         o = kz.onvif
         cam, seen = self.camera([])
         c = o.Client(cam)
         c.connect()
-        real, script, limits = c.send, [], []
+        real, limits, note = c.send, [], self.note(self.TOPIC, "Changed", "IsMotion", "true")
+        answers = {"PullMessages": [note, note, ""]}
 
         def send(url, body, action, ws, timeout, refs):
-            if "PullMessages" in body and script:
-                limits.append(timeout)
-                x = script.pop(0)
+            if "PullMessages" in body:
+                limits.append(int(timeout))
+                x = answers["PullMessages"].pop(0)
                 if x is None:
                     raise o.Silent("still")
                 return o.parse(("<x xmlns:wsnt='a' xmlns:tt='b'>%s</x>" % x).encode())
             return real(url, body, action, ws, timeout, refs)
-        c.send, note = send, self.note(self.TOPIC, "Changed", "IsMotion", "true")
-        script[:] = [note, None, note, None, None, None, note]
-        got = [len(c.pull()) for _ in range(7)]
-        self.assertEqual((got, c.patient, c.quiet), ([1, 0, 1, 0, 0, 0, 1], True, 0))
-        self.assertEqual((limits[1], limits[3] > 60, sum(s[0] == "Renew" for s in seen)), (30, True, 4))
-        self.assertFalse(any(s[0] == "Unsubscribe" for s in seen))
-        script[:] = [None] * 20
-        with self.assertRaises(o.Silent):
-            for _ in range(20):
-                c.pull()
-        c = o.Client(cam)
-        c.connect()
-        real, c.send, script[:] = c.send, send, [None, None]                                                # not known yet whether alarms still arrive: once only
-        self.assertEqual(c.pull(), [])
+        c.send = send
+        self.assertEqual(c.life, 120)                                                        # the camera has not said how long
+        c.life, c.until = 600, time.time() + 500
+        self.assertEqual([len(c.pull()), len(c.pull())], [1, 1])
+        self.assertTrue(all(490 <= x <= 495 for x in limits), limits)
+        self.assertFalse(any(s[0] == "Renew" for s in seen))
+        c.until = time.time() + 200                                                          # less than half is left
+        c.pull()
+        self.assertEqual((sum(s[0] == "Renew" for s in seen), c.until - time.time() > 100, c.prompt), (1, True, False))
+        answers["PullMessages"] = [None]
         self.assertRaises(o.Silent, c.pull)
+        self.assertEqual(sum(s[0] == "Renew" for s in seen), 1)
+        c.prompt, answers["PullMessages"] = True, [note]                                       # this one answers in time: a silence means it has gone
+        c.pull()
+        self.assertEqual(limits[-1], 30)
+        g = lambda a, b: c.granted(o.parse(("<x><CurrentTime>2026-12-29T10:00:00%s</CurrentTime><TerminationTime>%s</TerminationTime></x>" % (a, b)).encode()))  # noqa: E731
+        self.assertEqual([g("Z", "2026-12-29T10:10:00Z"), g(".5Z", "2026-12-29T10:01:00Z"), g("Z", "2027-12-29T10:01:00Z"), g("Z", "x"), c.granted(o.parse(b"<x/>"))], [600, 60, 120, 120, 120])
+
+    def test_short(self):
+        """a camera that refuses the long subscription gets the short one"""
+        o = kz.onvif
+        c = o.Client(self.camera([])[0])
+        real, asked = c.send, []
+
+        def send(url, body, *a):
+            if "CreatePull" in body:
+                asked.append(body.count("PT600S"))
+                if asked[-1]:
+                    raise o.OnvifError("zu lang")
+            return real(url, body, *a)
+        c.send = send
+        c.connect()
+        self.assertEqual((asked[-2:], c.life), ([1, 0], 120))
+
+    def test_lost(self):
+        """after a silence that was too long it subscribes anew at once, without waiting for an answer to the farewell"""
+        o, waits, logs = kz.onvif, [], []
+        cam, seen = self.camera([])
+        x = o.Listener(cam, None, lambda *a: logs.append(a[1]))
+        x.halt.wait = lambda s: (waits.append(s), x.halt.set() if len(waits) > 1 else None)
+        with mock.patch.object(o.Client, "pull", side_effect=o.Silent("still")):
+            x.run()
+        self.assertEqual((waits, x.state["again"], len(logs), any(s[0] == "Unsubscribe" for s in seen)), ([1, 1], 2, 1, False))
 
     def test_timeout(self):
         """really no answer from a connected camera"""
