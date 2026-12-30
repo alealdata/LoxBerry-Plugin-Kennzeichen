@@ -745,7 +745,9 @@ async function accessCard(el, open) {
       const r = await api("get"), f = r.ok ? ((r.state.cameras || {})[id] || {}).flash || {} : {};
       if (!f.ts || f.ts < begin - 1 || !f.test) { if (i > 8) { out.innerHTML = `<div class="kz-alert">Der Dienst antwortet nicht.</div>`; return; } continue; }
       const hits = (f.hits || []).map(x => `<span class="kz-badge ok">${new Date(x.ts * 1000).toLocaleTimeString("de-AT")}: ${x.n}× aufgeblendet${x.grey ? ", Graubild" : ""}</span>`).join(" ");
-      out.innerHTML = f.error ? `<div class="kz-alert">${esc(f.error)}</div>` : `<p><b>${f.running ? (f.ready ? "Jetzt aufblenden." : "Verbinde mit dem Videostrom …") : `Fertig, ${esc(f.fps)} Bilder je Sekunde.`}</b> ${hits || (f.running ? "" : "Keine Lichthupe erkannt.")}</p>${!f.running && f.fps < 8 ? `<div class="kz-alert">Der Videostrom liefert zu wenige Bilder. Stelle in der Kamera mindestens 10, besser 15 Bilder je Sekunde ein.</div>` : ""}`;
+      const weak = (f.weak || []).reduce((a, x) => !a || x.rise > a.rise ? x : a, null);
+      const none = weak ? `Ein Licht war zu schwach: ${esc(weak.rise)} Stufen heller, nötig sind ${esc(weak.need)}.` : f.running ? "" : "Keine Lichthupe erkannt.";
+      out.innerHTML = f.error ? `<div class="kz-alert">${esc(f.error)}</div>` : `<p><b>${f.running ? (f.ready ? "Jetzt aufblenden." : "Verbinde mit dem Videostrom …") : `Fertig, ${esc(f.fps)} Bilder je Sekunde.`}</b> ${hits || none}</p>${!f.running && f.fps < 8 ? `<div class="kz-alert">Der Videostrom liefert zu wenige Bilder. Stelle in der Kamera mindestens 10, besser 15 Bilder je Sekunde ein.</div>` : ""}`;
       if (!f.running && f.mail) out.innerHTML += f.mail === "sent" ? `<p>E-Mail mit dem Ergebnis gesendet.</p>` : f.mail === "error" ? `<div class="kz-alert">${esc(f.mail_error)}</div>` : `<p>E-Mail wird gesendet …</p>`;
       if (!f.running && f.mail !== "wait") return;
     }

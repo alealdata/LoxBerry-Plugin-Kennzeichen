@@ -71,6 +71,42 @@ class FlashTest(unittest.TestCase):
         self.assertEqual(hits(two, colour=ORANGE), [])
         self.assertEqual(hits(two, mask=~seen), [])                                  # the lights are in the public area
 
+    def test_weak(self):
+        """a lamp that flickers by 30 is told as weak, once; a real flash right after it still counts"""
+        r, yy, xx = np.random.default_rng(3), *np.mgrid[0:flash.H, 0:flash.W]
+        lamp = np.exp(-((xx - 84) ** 2 + (yy - 5) ** 2) / 40.0)
+        dim, two = pulses([1, 1.6, 6, 6.6]), pulses([4, 4.6])
+
+        def run(real, lamps=()):
+            f, out = flash.Flash(lamps=lamps), []
+            for i in range(150):
+                t = i / 15.0
+                img = 60 + 38 * dim(t) * lamp + (150 * two(t) * np.exp(-((xx - 40) ** 2 + (yy - 35) ** 2) / 20.0) if real else 0) + r.normal(0, 2, (flash.H, flash.W))
+                out.append(f.feed(1000 + t, np.repeat(np.clip(img, 0, 255)[:, :, None], 3, 2).astype(np.uint8)))
+            return [x for x in out if x]
+        self.assertTrue(run(False) and all(x["weak"] and x["pos"][0] > .8 for x in run(False)))
+        self.assertEqual([round(x["pos"][0], 1) for x in run(True) if not x["weak"]], [.4])
+        self.assertEqual(run(False, [[.88, .1]]), [])
+
+    def test_own_ground(self):
+        """the car flashes on the road: its light on the own ground does not count"""
+        own = np.zeros((flash.H, flash.W), bool)
+        own[:, 68:] = True                                                          # both lamps are left of it, their glow is not
+        two = pulses([3, 3.6])
+
+        def hits(mask):
+            f = flash.Flash(None, mask)
+            return [h for h in (f.feed(t, i) for t, i in video(two, size=4)) if h]
+        self.assertEqual(hits(own), [])
+        self.assertEqual([h["weak"] for h in hits(~own)], [False])
+
+    def test_at_car(self):
+        things = [(10, (.5, .4, .3, .3)), (10.4, (.5, .4, .3, .3)), (20.1, (.0, .0, .2, .2)), (20.2, (.0, .0, .2, .2))]
+        self.assertTrue(flash.at_car(things, 20, (.6, .5)))
+        self.assertFalse(flash.at_car(things, 20, (.1, .1)))                        # only the flash itself moved the picture there
+        self.assertFalse(flash.at_car(things, 200, (.6, .5)))                       # long ago
+        self.assertFalse(flash.at_car(things[1:], 20, (.6, .5)))
+
     def test_no_flash(self):
         blink = lambda t: 1.0 if t > 2 and (t % 0.7) < 0.35 else 0.0  # noqa: E731
         for name, (light, kw) in {

@@ -46,8 +46,9 @@ class Collector:
 
     def __init__(self, folder, cid):
         self.folder, self.cid, self.old, self.last, self.box, self.after = folder, cid, [], 0, None, []
-        self.new = 0
-        os.makedirs(folder, mode=0o700, exist_ok=True)
+        self.new, self.things = 0, []                          # what moved in the last minutes [(time, box)]
+        if folder:                                             # "": only notices what moves, keeps no pictures
+            os.makedirs(folder, mode=0o700, exist_ok=True)
 
     def feed(self, t, img):
         """-> number of pictures that wait to be read, 0 = nothing new"""
@@ -60,6 +61,10 @@ class Collector:
             thing = worker.moving_object(before, now, True) if before is not None else None
             if thing and not SMALL <= thing[2] * thing[3] <= LARGE:
                 thing = None
+            self.things = [x for x in self.things if t - x[0] < 120] + ([(t, thing)] if thing else [])
+            if not self.folder:
+                self.last = t
+                return 0
             wait = SLOW_S if len(waiting(self.folder, self.cid)) >= FULL else EVERY_S
             if thing and t - self.last >= wait - 0.02:
                 self.box, self.after = thing, [t + s for s in AFTER_S]

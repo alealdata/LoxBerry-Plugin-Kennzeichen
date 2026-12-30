@@ -952,8 +952,45 @@ class Access(unittest.TestCase):
 
     def flash(self, d, c, ts):
         c.flash = me = {"hits": []}
-        d.flash_event(c, me, {"type": "flash", "ts": ts, "n": 2, "grey": False, "pos": [.5, .5], "rise": 99})
+        d.flash_event(c, me, {"type": "flash", "ts": ts, "n": 2, "grey": False, "pos": [.5, .5], "rise": 99, "car": True})
         return kz.read_json(kz.JOURNAL_FILE, []) or []
+
+    def test_lamp(self):
+        """2026-12-30: a lamp in the carport flickered 34 times within an hour, a car on the road had its lights on"""
+        now = time.time()
+        d, c = self.make("plate", [])
+        if os.path.exists(kz.LAMPS_FILE):
+            os.remove(kz.LAMPS_FILE)
+        base = {"type": "flash", "n": 2, "grey": False, "pos": [.88, .09], "rise": 31}
+        told = []
+        c.watcher = mock.Mock(alive=lambda: True, tell=lambda **kw: told.append(kw))
+        c.near[1] = now
+        c.flash = me = {"hits": [], "test": True}
+        for i in range(8):                                                          # the test teaches nothing: there the user tries until it works
+            d.flash_event(c, me, dict(base, ts=now + 60 * i, weak=True, need=50))
+        self.assertEqual((kz.lamps("einfahrt"), me["hits"], me["weak"][-1]["rise"]), ([], [], 31))
+        c.flash = me = {"hits": []}
+        for i, x in enumerate((.88, .90, .87)):
+            d.flash_event(c, me, dict(base, ts=now + 90 * i, pos=[x, .09], weak=True))
+        self.assertEqual((kz.lamps("einfahrt"), told), ([], []))
+        d.flash_event(c, me, dict(base, ts=now + 275, weak=True))
+        self.assertEqual([len(kz.lamps("einfahrt", now + 300)), len(told[0]["lamps"])], [1, 1])
+        self.assertAlmostEqual(kz.lamps("einfahrt", now + 300)[0][0], .88, 1)
+        self.assertEqual(kz.lamps("einfahrt", now + 8 * 86400), [])
+        self.assertEqual((me["hits"], kz.read_json(kz.JOURNAL_FILE, []) or []), ([], []))
+        self.assertEqual(c.vals["open_1"], 0)
+
+    def test_at_vehicle(self):
+        """bright enough, but no car there: nothing, although the plate was read"""
+        now = time.time()
+        d, c = self.make("plate", [])
+        c.near[1], c.at[1] = now, (.3, .8, .04)
+        c.flash = me = {"hits": []}
+        far = {"type": "flash", "ts": now, "n": 2, "grey": False, "pos": [.7, .2], "rise": 99, "weak": False, "car": False}
+        d.flash_event(c, me, far)
+        self.assertEqual((kz.read_json(kz.JOURNAL_FILE, []) or [], c.vals["open_1"]), ([], 0))
+        d.flash_event(c, me, dict(far, pos=[.38, .85]))                             # at its plate
+        self.assertEqual([e["sent"] for e in kz.read_json(kz.JOURNAL_FILE)], [True])
 
     def test_match(self):
         now = time.time()
@@ -990,7 +1027,7 @@ class Access(unittest.TestCase):
         self.assertIn("open_1", [k for k, _l in kz.output_list(d.cfg)])
         c.near[1] = now
         c.flash = me = {"hits": [], "test": True}                                   # the test never opens
-        d.flash_event(c, me, {"type": "flash", "ts": now, "n": 2, "grey": False, "pos": [.5, .5], "rise": 99})
+        d.flash_event(c, me, {"type": "flash", "ts": now, "n": 2, "grey": False, "pos": [.5, .5], "rise": 99, "car": True})
         self.assertEqual(c.vals["open_1"], 0)
         c.near[1] = now
         self.assertTrue(self.flash(d, c, now)[0]["sent"])
@@ -3024,7 +3061,7 @@ class Coming(unittest.TestCase):
         self.asked, me = [], self
 
         class Watcher:
-            def __init__(self, cam, seconds, out, on_event, flash=True, folder=""): self.on = True; me.asked.append(("new", seconds))
+            def __init__(self, cam, seconds, out, on_event, flash=True, folder="", places=()): self.on = True; me.asked.append(("new", seconds))
             def alive(self): return self.on
             def longer(self, s, flash=False): me.asked.append(("longer", s) + (("flash",) if flash else ()))
             def stop(self): self.on = False
@@ -3039,7 +3076,7 @@ class Coming(unittest.TestCase):
 
     def light(self, t):
         self.now = self.T + t
-        self.d.flash_event(self.c, self.c.flash, {"type": "flash", "ts": self.now, "n": 2, "grey": False, "pos": [.5, .5], "rise": 99})
+        self.d.flash_event(self.c, self.c.flash, {"type": "flash", "ts": self.now, "n": 2, "grey": False, "pos": [.5, .5], "rise": 99, "car": True})
         return [(e["plate"], e["sent"]) for e in kz.read_json(kz.JOURNAL_FILE, []) or [] if e["event"] == "flash"]
 
     def test_fob(self):
