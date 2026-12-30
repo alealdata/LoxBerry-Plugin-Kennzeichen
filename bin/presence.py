@@ -126,13 +126,14 @@ def direction(track, zone, ground):
     return ""
 
 
-def decide(state, track, zone, view_ok, ground=None, gate=False, now=0, contact=False, opens=(), drove=True):
+def decide(state, track, zone, view_ok, ground=None, gate=False, now=0, contact=False, opens=(), drove=True, street=False):
     """state: {"present": None|0|1, "pos": [x, y], "missing": n, "hidden": in the garage} -> ("arrived"|"left"|"", new state)
     ground: the own property as polygon. A car that stands outside, on the road, is not at home.
     gate: the contact of the garage door has changed during this scan or shortly before.
     contact: there is such a contact at all, so "not moved" means something.
     opens: carports and parking places: a car there is seen all the time, no door can hide it.
     drove: something as big as a car has moved at its place lately. Otherwise an unreadable plate proves nothing for a while.
+    street: parked on the road it is here, too.
     A car that has gone into the garage stays present without being seen until it is seen leaving"""
     new = {k: v for k, v in state.items() if k not in ("went", "gate", "lost")}
     present, zone = state.get("present"), zone or None
@@ -154,7 +155,7 @@ def decide(state, track, zone, view_ok, ground=None, gate=False, now=0, contact=
         new.update(pos=list(track.last), width=track.width, missing=0)
         started, ended = inside(track.first, zone), inside(track.last, zone)
         reached = any(inside(track.last, o) and not inside(track.first, o) for o in opens)
-        if track.visible and (not ground or inside(track.last, ground)) or ended or reached:
+        if track.visible and (not ground or street or inside(track.last, ground)) or ended or reached:
             new["present"] = 1
             new.pop("hidden", None)
             if state.get("hidden") and not ended:
@@ -200,4 +201,6 @@ def decide(state, track, zone, view_ok, ground=None, gate=False, now=0, contact=
             return gone()
         if by_gate:
             new["gate"] = True
+    elif present == 1 and not track and state.get("gate") and new.get("missing"):
+        new["gate"] = True                                     # it has become dark meanwhile: decided when the camera sees the same as before
     return "", new

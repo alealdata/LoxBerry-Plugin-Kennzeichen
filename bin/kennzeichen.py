@@ -45,7 +45,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.27"
+VERSION = "0.9.28"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -2190,10 +2190,13 @@ class Daemon:
                 self.take_back(c, v, old)
                 old = c.presence[v["id"]]
                 changed = True
-            street = bool(v.get("street"))                     # neither the border nor the own garage matters for it
-            event, new = presence.decide(old, t, None if street else presence.garage_for(garages(cam), t, old), presence.same_view(old.get("view"), view), None if street else cam.get("ground"), not street and c.gate > (t0 or time.time()) - GATE_S, time.time(),
+            cars = [p for p in v["access"]["proofs"] if p.get("car")]
+            guest = bool(v.get("street")) and not old.get("garaged") and not cars      # a visitor on the road: the own garage does not matter for it
+            # not to be seen, but its fob is here: it stands in the garage
+            fob = not t and old.get("present") == 1 and any(self.proofs.near(p, time.time())[0] is True for p in cars)
+            event, new = presence.decide(old, t, None if guest else presence.garage_for(garages(cam), t, old), presence.same_view(old.get("view"), view), None if guest else cam.get("ground"), fob or not guest and c.gate > (t0 or time.time()) - GATE_S, time.time(),
                                          has_contact(cam), [a for a in cam.get("areas") or [] if a["kind"] == "open"],
-                                         c.stirs is None or v["id"] in c.stirs)
+                                         c.stirs is None or v["id"] in c.stirs, bool(v.get("street")))
             if t and view:
                 new["view"] = list(view)
             if (fixes or {}).get(v["id"]) and new.get("present"):   # only while the camera certainly looks the right way
@@ -2211,7 +2214,7 @@ class Daemon:
             elif t and presence.moved(old.get("pos"), t.last, t.width):
                 changed = True
             # it moved, or it vanished once: look again soon
-            again = again or bool(event == "arrived" or t and t.moved and new.get("present") or new.get("missing"))
+            again = again or bool(event == "arrived" or t and t.moved and new.get("present") or new.get("missing", 0) > old.get("missing", 0))
             c.presence[v["id"]] = new
             c.vals["present_%d" % v["id"]] = 1 if new.get("present") else 0
             if event:

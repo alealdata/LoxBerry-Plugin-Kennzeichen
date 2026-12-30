@@ -2715,6 +2715,40 @@ class Watch(unittest.TestCase):
             if street:
                 self.assertEqual((scan(1500, stays=True), scan(1500, 900, 300), events()), (1, 0, ["left", "arrived"]))
 
+    def test_street_own(self):
+        """an own car with garage may be allowed on the road, too: the garage still counts, and its fob tells that it stands inside"""
+        ground, zone = [[0, .6], [1, .6], [1, 1], [0, 1]], {"x": .7, "y": .7, "w": .3, "h": .3}
+        go = lambda st, t, **k: presence.decide(st, t, zone, True, ground, now=1e6, contact=True, **k)  # noqa: E731
+        on_road, inside = track((.1, .3), (.6, .3)), track((.1, .7), (.6, .8), (.8, .85), visible=False)
+        self.assertEqual([go({"present": 0, "since": 1}, on_road, street=s)[0] for s in (True, False)], ["arrived", ""])
+        e, new = go({"present": 0, "since": 1}, inside, street=True, gate=True)
+        self.assertEqual((e, presence.inside(new["pos"], zone)), ("arrived", True))
+        st = {"present": 1, "pos": [.45, .23], "width": .03, "missing": 0, "since": 1}
+        e, st = go(st, None, gate=True, street=True)
+        self.assertEqual((e, st["missing"], st["gate"]), ("", 1, True))
+        e, st = presence.decide(st, None, zone, False, ground, now=1e6, street=True)        # it has become dark
+        self.assertEqual((e, st["missing"], st["gate"]), ("", 1, True))
+        e, st = go(st, None, street=True)
+        self.assertEqual((e, st["present"], st["hidden"]), ("", 1, True))
+        for here in (True, False):
+            d, c = self.make()
+            v = d.cfg["vehicles"][0]
+            v["street"] = True
+            v["access"] = dict(v["access"], proofs=[{"name": "Auto", "topic": "x", "car": True}])
+            d.proofs = mock.Mock()
+            d.proofs.near.return_value = (here, 1)
+            cam, same = dict(d.cfg["cameras"][0], ground=ground, zone=zone), list(range(576))
+            c.presence[1] = {"present": 1, "pos": [.45, .23], "width": .03, "missing": 0, "since": 1, "garaged": True, "view": same}
+            c.recheck, counts = [], []
+            for _ in range(2):
+                d.update_presence(c, cam, {}, same, "ONVIF (Bewegung)", time.time(), only=1)
+                counts.append(len(c.recheck))
+            self.assertEqual((c.presence[1]["present"], bool(c.presence[1].get("hidden"))), (1, True) if here else (0, False))
+            c.presence[1] = {"present": 1, "pos": [.45, .23], "width": .03, "missing": 1, "since": 1, "view": same}
+            c.recheck = []
+            d.update_presence(c, cam, {}, same[::-1], "ONVIF (Bewegung)", time.time(), only=1)
+            self.assertEqual((counts[0], c.recheck), (4, []))                                # nothing new: no endless looking again
+
     def test_edge_wrong(self):
         """the user marks such a departure as wrong: the car is looked for where it stands"""
         row = {"ts": 1000, "camera": "einfahrt", "k": "a", "id": 1, "vehicle": "x", "event": "left"}
