@@ -172,8 +172,9 @@ case 'save_vehicle':
     if ($name === '') fail('Name fehlt');
     $max = 0; $found = false;
     foreach ($cfg['vehicles'] as $o) $max = max($max, (int)$o['id']);
-    $n = array('id' => $id ?: $max + 1, 'name' => $name, 'plate' => $plate, 'enabled' => !empty($v['enabled']));
+    $n = array('id' => $id ?: $max + 1, 'name' => $name, 'plate' => $plate, 'enabled' => !empty($v['enabled']), 'street' => !empty($v['street']));
     foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $n['id']) {
+        if (!isset($v['street'])) $n['street'] = !empty($o['street']);
         if (isset($o['access'])) $n['access'] = $o['access'];
         if (!empty($o['skip'])) $n['skip'] = $o['skip'];
         $n['words'] = isset($v['words']) ? kz_words(str_in($v, 'words', 700)) : (isset($o['words']) ? $o['words'] : array());

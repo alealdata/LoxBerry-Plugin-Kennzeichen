@@ -45,7 +45,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.26"
+VERSION = "0.9.27"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -170,6 +170,7 @@ def load_config():
     cfg["vehicles"] = [v for v in cfg["vehicles"] if isinstance(v, dict) and v.get("id") and plates.normalize(v.get("plate"))]
     for v in cfg["vehicles"]:
         v["access"] = proofs.clean(v)
+        v["street"] = v.get("street") is True                  # a visitor who parks on the road: there it counts as arrived, too
         for k, most in (("words", 10), ("skip", 30)):          # its lettering, and suggestions the user does not want
             v[k] = [w for w in v[k] if isinstance(w, str) and w.strip()][:most] if isinstance(v.get(k), list) else []
     r = cfg["recognition"]
@@ -364,6 +365,8 @@ def place(cam, p):
     if hidden or in_garage(cam, p.get("pos")):
         z = presence.garage_for(garages(cam), None, p)
         return z.get("name") or "Garage" if z else "Garage"
+    if p.get("pos") and cam.get("ground") and not presence.inside(p["pos"], cam["ground"]):
+        return "Straße"
     return "Grundstück" if p.get("pos") else "da"
 
 
@@ -593,6 +596,7 @@ class Camera:
         self.error, self.last_scan, self.turned = "", {}, None
         self.hazy, self.hazy_ts, self.weather = 0, 0, 0        # scans without a view in a row, since when, shown as error since
         self.presence, self.recheck = {}, []
+        self.stirs = None                                      # own cars at whose place something big has moved {id: time}, None = not known
         self.sent, self.full = {}, 0
         self.watcher, self.flash = None, {}                    # headlight flash: process and what the page shows
         self.opened, self.film_due = {}, []                    # when a gate was opened; plates read afterwards that may still have to be entered
@@ -658,6 +662,7 @@ class Daemon:
             for c in self.cams.values():
                 c.sent, c.full = {}, 0
                 saved = (read_json(PRESENCE_FILE, {}) or {}).get(c.id) or {}
+                rows = [e for e in read_json(JOURNAL_FILE, []) or [] if e.get("camera") == c.id and e.get("event") in ("arrived", "left")]
                 known = {"%s_%d" % (p, v["id"]) for v in self.cfg["vehicles"] for p in ("vehicle", "arrived", "left", "present")}
                 known |= {"open_%d" % v["id"] for v in self.cfg["vehicles"] if v["access"]["flash"] and v["access"]["output"]}
                 if any(k.startswith("open_") for k in known):
@@ -669,6 +674,11 @@ class Daemon:
                     p = c.presence.setdefault(v["id"], saved.get(str(v["id"])) or {"present": None})
                     if p.get("hidden"):
                         p["garaged"] = True
+                    e = next((e for e in rows if e.get("id") == v["id"]), {})
+                    if p.get("present") == 0 and p.get("pos") and e.get("how") == "gone" and abs(e["ts"] - p.get("since", 0)) <= 5:
+                        p.setdefault("unseen", p["since"])     # saved by an older version
+                    if p.get("present") and "pos" in p and not p["pos"] and not p.get("hidden") and p.get("fix") and e.get("how") == "gone" and e.get("k") in self.wrong:
+                        p["pos"] = list(p["fix"][:2])          # the same, marked as wrong by the user
                     c.vals["present_%d" % v["id"]] = 1 if c.presence[v["id"]].get("present") else 0
                 for k in [k for k in c.vals if re.match(r"((vehicle|arrived|left|present|courier_day|seen|open)_\d+|open)$", k) and k not in known]:
                     del c.vals[k]
@@ -1391,6 +1401,7 @@ class Daemon:
         # behind the garage door nothing can be seen: do not search there
         expected = [{"id": i, "pos": p["pos"], "width": p.get("width"), "look": p.get("look"), "fix": p.get("fix")} for i, p in c.presence.items()
                     if p.get("present") and p.get("pos") and not p.get("hidden") and not in_garage(cam, p["pos"])]
+        lost = [{"id": i, "pos": p["pos"], "width": p.get("width")} for i, p in c.presence.items() if p.get("present") == 0 and p.get("unseen") and p.get("pos")]      # vanished without being seen driving
         stood = set()                                          # own vehicles read at their parking place
         hints, sure = {}, set()                                # own vehicles that were read too badly to count, and those that count
         soft = {}                                              # own vehicles that were read, but not clearly: headlights dazzle the camera
@@ -1432,7 +1443,7 @@ class Daemon:
                 t.add(pos, width)
                 t.visible = t.visible or bool(f.get("final"))
                 s = c.presence.get(v["id"]) or {}              # read once where it is parked: enough to know that it has not left
-                if s.get("present") and s.get("pos") and not s.get("hidden") and not t.moved and not presence.moved(s["pos"], pos, width):
+                if s.get("present") and s.get("pos") and not s.get("hidden") and not t.moved and not presence.moved(s["pos"], pos, width) or presence.back(s, t):
                     stood.add(v["id"])
             looks.update({int(i): x for i, x in (f.get("looks") or {}).items()})
             for i, x in (f.get("stands") or {}).items():       # its place looks the same: plate unreadable, but the car is there
@@ -1448,7 +1459,7 @@ class Daemon:
                 if vid in reported:
                     continue
                 was, t = c.presence.get(vid, {}), tracks.get(vid)
-                if source == "Nachkontrolle" or t and was.get("present") and not t.moved and not presence.moved(was.get("pos"), t.last, t.width):
+                if source == "Nachkontrolle" or presence.back(was, t) or t and was.get("present") and not t.moved and not presence.moved(was.get("pos"), t.last, t.width):
                     continue                              # simply stands where it stood: not worth a message
                 reported.add(vid)
                 c.sure[vid] = (int(round(100 * h["conf"])), time.time())
@@ -1463,7 +1474,7 @@ class Daemon:
                                     "threads": r["threads"], "out": picture_file(cid), "vehicles": self.cfg["vehicles"],
                                     "tolerant": r["tolerant"], "whole": r["whole"], "show_unknown": self.cfg["keep_unknown"],
                                     "film": FILM_DIR if self.film_on(cam) else "", "min_conf": r["min_conf"],
-                                    "expect": expected,
+                                    "expect": expected, "lost": lost,
                                     # after a trigger the car may still be on its way, otherwise do not wait
                                     # behind the garage door a driver may still be getting in: no early end, unless an own car has driven
                                     "wait": seconds if by_hand else 0, "stay": seconds if door and t0 - c.gate < GATE_S else 0}, seconds + 150, on_frame)
@@ -1505,6 +1516,10 @@ class Daemon:
                 for i, t in known.items():
                     if t.moved or not (c.presence.get(i) or {}).get("present"):
                         c.how[i] = ("soft" if i in likely else "plate", time.time())
+                if res.get("stirred") is not None:             # who has something big moving at its place may be driving away
+                    now = time.time()
+                    c.stirs = {i: t for i, t in (c.stirs or {}).items() if now - t < presence.STILL_S}
+                    c.stirs.update({i: now for i in res["stirred"]})
                 self.update_presence(c, cam, known, view, source, t0, looks, fixes)
                 for i in [i for i in ok if i in tracks and i not in held]:
                     t, was = tracks[i], stay.get(i) or {}
@@ -1760,7 +1775,7 @@ class Daemon:
                 v, p = next((x for x in self.cfg["vehicles"] if x["id"] == vid), None), c.presence.get(vid) or {}
                 if v and p.get("since", 0) < ts - DRIVE_S:
                     self.drove(c, vid, c.sure.get(vid, (0, 0))[0] / 100.0, ts)
-                if not v or not garages(cam) or not has_contact(cam) or p.get("since", 0) >= ts - DRIVE_S:
+                if not v or v.get("street") or not garages(cam) or not has_contact(cam) or p.get("since", 0) >= ts - DRIVE_S:
                     continue
                 way = self.heading(c, cam, ts)[0]
                 if p.get("present") == 0 and way != "away" and any(ts - 30 <= g <= ts + 120 for g in c.gates):
@@ -2171,8 +2186,14 @@ class Daemon:
             if not v.get("enabled", True) or only and v["id"] != only:
                 continue
             old, t = c.presence.get(v["id"]) or {"present": None}, tracks.get(v["id"])
-            event, new = presence.decide(old, t, presence.garage_for(garages(cam), t, old), presence.same_view(old.get("view"), view), cam.get("ground"), c.gate > (t0 or time.time()) - GATE_S, time.time(),
-                                         has_contact(cam), [a for a in cam.get("areas") or [] if a["kind"] == "open"])
+            if presence.back(old, t):
+                self.take_back(c, v, old)
+                old = c.presence[v["id"]]
+                changed = True
+            street = bool(v.get("street"))                     # neither the border nor the own garage matters for it
+            event, new = presence.decide(old, t, None if street else presence.garage_for(garages(cam), t, old), presence.same_view(old.get("view"), view), None if street else cam.get("ground"), not street and c.gate > (t0 or time.time()) - GATE_S, time.time(),
+                                         has_contact(cam), [a for a in cam.get("areas") or [] if a["kind"] == "open"],
+                                         c.stirs is None or v["id"] in c.stirs)
             if t and view:
                 new["view"] = list(view)
             if (fixes or {}).get(v["id"]) and new.get("present"):   # only while the camera certainly looks the right way
@@ -2201,8 +2222,27 @@ class Daemon:
                 c.hold_until = time.time() + self.cfg["hold_seconds"]
         if again and source != "Nachkontrolle":
             c.recheck = [time.time() + s for s in RECHECK_S]
+        # nothing has moved at its place: look again when it may count as gone
+        c.recheck = sorted(set(c.recheck) | {p["lost"] + presence.STILL_S + 5 for p in c.presence.values() if p.get("lost") and p["lost"] + presence.STILL_S > time.time()})
         if changed:                                       # the disk is written only when something happened
             self.save_presence()
+
+    def take_back(self, c, v, old):
+        """it had only not been readable: no arrival, and the departure is removed from the journal"""
+        with self.lock:
+            rows = read_json(JOURNAL_FILE, []) or []
+            e = next((e for e in rows if e.get("id") == v["id"] and e.get("camera") == c.id and e.get("event") in ("arrived", "left")), None)
+            wrong = bool(e and e["event"] == "left" and e.get("how") == "gone" and abs(e["ts"] - old.get("since", 0)) <= 5)
+            if wrong:
+                try:
+                    write_json(JOURNAL_FILE, [x for x in rows if x is not e], 0o600)
+                except OSError as x:
+                    log("ERROR", "Protokoll nicht speicherbar: %s" % x)
+        new = {k: x for k, x in old.items() if k not in ("unseen", "went")}
+        new.update(present=1, missing=0, since=e["ts"] - e["seconds"] if wrong and e.get("seconds") else old.get("since", int(time.time())))
+        c.presence[v["id"]] = new
+        c.vals["present_%d" % v["id"]] = 1
+        log("INFO", "%s: %s steht an derselben Stelle wie vorher und war nicht weg%s" % (c.id, v["name"], ", Abfahrt aus dem Verlauf entfernt" if wrong else ""))
 
     def tag_check(self):
         """A tag in the car (key fob) falls silent or comes back together with a movement of the garage door: the car has left or arrived, even if the
@@ -2413,8 +2453,10 @@ class Daemon:
             c = self.cams.get(who[0])
             if e.get("k") in changed and c and e["id"] in c.presence:
                 here = int((e["event"] == "arrived") != (e["k"] in self.wrong))
-                # without a place: only a new sighting can say that it left
-                c.presence[e["id"]] = dict(c.presence[e["id"]], present=here, pos=None, missing=0, hidden=False, since=e["ts"])
+                p = {k: x for k, x in c.presence[e["id"]].items() if k not in ("unseen", "lost", "went")}
+                # it was only not readable and still stands there: look for it at its place. Otherwise without a place: only a new sighting can say that it left
+                stays = here and e["event"] == "left" and e.get("how") == "gone"
+                c.presence[e["id"]] = dict(p, present=here, pos=p.get("pos") if stays else None, missing=0, hidden=False, since=e["ts"])
                 c.vals["present_%d" % e["id"]] = here
                 self.save_presence()
         for c in list(self.cams.values()):

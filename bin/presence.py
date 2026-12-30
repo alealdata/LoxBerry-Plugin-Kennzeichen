@@ -6,6 +6,7 @@ a car last seen inside it stays present. No evidence (camera turned, too dark) n
 Positions are fractions of the picture (centre of the plate), so they do not depend on the resolution.
 """
 TURN_S, OUT_S = 180, 300 # one drive in or out; standing in front of the garage after coming out
+STILL_S = 600            # a parked car that cannot be read any more, although nothing has moved at its place, counts as gone only after this
 PLACE_SAME = 0.85        # the same for a parking place; measured: the same car 0.95 and more, other places up to 0.4
 VIEW_SAME = 0.6          # correlation of two small pictures above which the camera looks at the same place
 
@@ -28,6 +29,14 @@ def inside(pos, zone):
 def moved(a, b, width):
     """more than half a plate width"""
     return bool(a and b) and ((a[0] - b[0]) ** 2 + ((a[1] - b[1]) * 0.5625) ** 2) ** 0.5 > max(0.01, 0.5 * width)
+
+
+def back(state, track):
+    """the car stands exactly where it had vanished without being seen driving: it was never away"""
+    if not track or track.moved or state.get("present") != 0 or not state.get("unseen") or not state.get("pos"):
+        return False
+    a, b = state["pos"], track.last
+    return ((a[0] - b[0]) ** 2 + ((a[1] - b[1]) * 0.5625) ** 2) ** 0.5 <= 0.25 * track.width
 
 
 def same_place(a, b):
@@ -117,14 +126,15 @@ def direction(track, zone, ground):
     return ""
 
 
-def decide(state, track, zone, view_ok, ground=None, gate=False, now=0, contact=False, opens=()):
+def decide(state, track, zone, view_ok, ground=None, gate=False, now=0, contact=False, opens=(), drove=True):
     """state: {"present": None|0|1, "pos": [x, y], "missing": n, "hidden": in the garage} -> ("arrived"|"left"|"", new state)
     ground: the own property as polygon. A car that stands outside, on the road, is not at home.
     gate: the contact of the garage door has changed during this scan or shortly before.
     contact: there is such a contact at all, so "not moved" means something.
     opens: carports and parking places: a car there is seen all the time, no door can hide it.
+    drove: something as big as a car has moved at its place lately. Otherwise an unreadable plate proves nothing for a while.
     A car that has gone into the garage stays present without being seen until it is seen leaving"""
-    new = {k: v for k, v in state.items() if k not in ("went", "gate")}
+    new = {k: v for k, v in state.items() if k not in ("went", "gate", "lost")}
     present, zone = state.get("present"), zone or None
     hidden = bool(present and (state.get("hidden") or inside(state.get("pos"), zone)))
     fresh = now - state.get("since", 0) < TURN_S              # has only just arrived or left: still the same drive
@@ -140,6 +150,7 @@ def decide(state, track, zone, view_ok, ground=None, gate=False, now=0, contact=
         return event, new
 
     if track:
+        new.pop("unseen", None)
         new.update(pos=list(track.last), width=track.width, missing=0)
         started, ended = inside(track.first, zone), inside(track.last, zone)
         reached = any(inside(track.last, o) and not inside(track.first, o) for o in opens)
@@ -180,8 +191,13 @@ def decide(state, track, zone, view_ok, ground=None, gate=False, now=0, contact=
     if present == 1 and view_ok and new.get("pos") and not inside(new["pos"], zone) and not new.get("hidden"):
         new["missing"] = state.get("missing", 0) + 1
         by_gate = (gate or state.get("gate")) and now - state.get("out", 0) >= OUT_S
-        if new["missing"] >= 2:                           # two scans in a row: not only hidden behind somebody
-            return garage() if by_gate else gone()
+        new["lost"] = state.get("lost") or now
+        if new["missing"] >= 2 and (drove or now - new["lost"] >= STILL_S):      # two scans in a row: not only hidden behind somebody
+            new.pop("lost")
+            if by_gate:
+                return garage()
+            new["unseen"] = now
+            return gone()
         if by_gate:
             new["gate"] = True
     return "", new

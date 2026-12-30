@@ -657,10 +657,11 @@ async function suggestBox(el) {
 function vehiclesTab() {
   const row = v => `<tr data-id="${v.id}"><td>${v.id || "neu"}</td><td><input data-f="name" value="${esc(v.name)}" placeholder="Enyaq" maxlength="40"></td><td><input data-f="plate" value="${esc(v.plate)}" placeholder="RI-123AB" maxlength="15"></td>
     <td><input data-f="words" value="${esc((v.words || []).join(", "))}" placeholder="z. B. Firmenname, Werbespruch" maxlength="700"></td>
-    <td><input type="checkbox" data-f="enabled" ${v.enabled ? "checked" : ""}></td><td><button class="kz-btn small" data-a="save">Speichern</button> ${v.id ? `<button class="kz-btn small danger" data-a="del">Löschen</button>` : ""}</td></tr>`;
+    <td><input type="checkbox" data-f="street" aria-label="Auch auf der Straße" ${v.street ? "checked" : ""}></td><td><input type="checkbox" data-f="enabled" aria-label="Aktiv" ${v.enabled ? "checked" : ""}></td><td><button class="kz-btn small" data-a="save">Speichern</button> ${v.id ? `<button class="kz-btn small danger" data-a="del">Löschen</button>` : ""}</td></tr>`;
   view.innerHTML = `<div class="kz-card"><h3>Bekannte Fahrzeuge</h3>
-    <table class="kz-table kz-form-table"><tr><th>Nr.</th><th>Name</th><th>Kennzeichen</th><th>Aufschrift (freiwillig)</th><th>Aktiv</th><th></th></tr>${D.config.vehicles.map(row).join("")}${row({ id: 0, name: "", plate: "", enabled: true })}</table>
+    <table class="kz-table kz-form-table"><tr><th>Nr.</th><th>Name</th><th>Kennzeichen</th><th>Aufschrift (freiwillig)</th><th>Auch auf der Straße</th><th>Aktiv</th><th></th></tr>${D.config.vehicles.map(row).join("")}${row({ id: 0, name: "", plate: "", enabled: true })}</table>
     <p>Bindestrich, Leerzeichen und Wappen spielen keine Rolle. Die Nummer bleibt gleich, solange das Fahrzeug eingetragen ist; Loxone bekommt sie als <code>vehicle_id</code>.</p>
+    <p><b>Auch auf der Straße:</b> Für Besuch, der vor dem Grundstück parkt. Das Auto gilt dann auch dort als eingetroffen und weggefahren. Vorbeifahren allein zählt nicht. Ist die Straße geschwärzt, sieht das Plugin dort nichts.</p>
     <p><b>Aufschrift:</b> Texte auf dem Auto, mit Beistrich getrennt. Ab zwei Texten müssen mindestens zwei davon passen. Das Auto steht dann nicht mehr als fremdes Fahrzeug im Protokoll. Ist das Kennzeichen nur unsicher lesbar, hilft die Aufschrift bei Ankunft und Abfahrt. Allein genügt sie dafür nicht, denn Firmenautos sehen oft gleich aus. Für ein Tor zählt sie nie.</p>
     ${D.config.vehicles.filter(v => (v.words || []).some(generic)).map(v => `<p><small><b>${esc(v.name)}:</b> ${v.words.filter(generic).map(w => `„${esc(w)}“`).join(", ")} ${v.words.filter(generic).length === 1 ? "steht" : "stehen"} auf vielen Firmenautos und ${v.words.filter(generic).length === 1 ? "zählt" : "zählen"} nur zusammen mit einem eindeutigen Text.</small></p>`).join("")}
     <div id="v-suggest"></div>
@@ -673,7 +674,7 @@ function vehiclesTab() {
     const id = Number(tr.dataset.id);
     tr.querySelector("[data-a=save]").onclick = async () => {
       const f = k => tr.querySelector(`[data-f=${k}]`);
-      const r = await api("save_vehicle", { vehicle: { id, name: f("name").value, plate: f("plate").value, words: f("words").value, enabled: f("enabled").checked } });
+      const r = await api("save_vehicle", { vehicle: { id, name: f("name").value, plate: f("plate").value, words: f("words").value, street: f("street").checked, enabled: f("enabled").checked } });
       if (r.ok) { D.config = r.config; toast("Gespeichert"); redraw(vehiclesTab, wVehicles); }
     };
     const del = tr.querySelector("[data-a=del]");

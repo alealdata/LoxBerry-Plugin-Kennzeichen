@@ -830,7 +830,7 @@ class Pictures(unittest.TestCase):
         old, new = rows[1], rows[0]
         kz.write_json(kz.WRONG_FILE, {new["k"]: {"ts": 1, "note": ""}})            # it did not leave
         d.read_wrong()
-        self.assertEqual((c.vals["present_1"], c.presence[1]["pos"]), (1, None))
+        self.assertEqual((c.vals["present_1"], c.presence[1]["pos"]), (1, [.1, .1]))             # it is looked for where it vanished
         os.remove(kz.WRONG_FILE)
         d.read_wrong()
         self.assertEqual(c.vals["present_1"], 0)
@@ -1844,7 +1844,7 @@ class Movement(unittest.TestCase):
             self.assertLess(cv2.imread(out)[300:380, 300:600].min(), 45)                     # the car is on it
             for other in (dict(ask, near=[t - 90, t - 60]), dict(ask, camera=dict(cam, id="x")), dict(ask, camera=dict(cam, hide=[[[0, 0], [1, 0], [1, 1]]]))):
                 self.assertRaises(worker.CameraError, worker.shot, other, None)
-        worker.remember(cam, t + worker.RECENT_S + 1, .2, base)
+        worker.remember(cam, t + worker.RECENT_S + 60, .2, base)
         self.assertEqual(len(worker.RECENT), 1)                                              # the old one is gone
 
     def test_film(self):
@@ -1958,6 +1958,42 @@ class Movement(unittest.TestCase):
         self.assertGreater(run(True, [], lambda *a, **k: [])[1], 0)              # really a foreign one
         self.assertEqual(own[-2:], [1, 0])                                        # the lettering of the first one belongs to the own car
         self.assertGreater(run(True, home, near)[1], 0)                           # passes while the own car stands still
+
+    def test_closer(self):
+        """a plate that touches the edge of the picture is read with a margin around it; the misread one there does not count"""
+        import queue
+        import numpy as np
+        img, seen = np.full((1440, 2560, 3), 90, np.uint8), []
+
+        def read(i, roi, parts=None, tile=840):
+            seen.append(i.shape)
+            if i.shape[:2] != (360, 360):
+                return [{"text": "W99999Z", "conf": .99, "weakest": .9, "box": [2460, 450, 2556, 490], "region": ""}]
+            self.assertEqual((int(i[180, 10, 0]), int(i[180, 350, 0])), (90, 114))
+            return [{"text": "W12345X", "conf": .95, "weakest": .9, "box": [140, 160, 241, 200], "region": ""}]
+        fake = mock.Mock()
+        fake.analyze = read
+        car = {"id": 1, "name": "x", "plate": "W-12345X", "enabled": True}
+        x, y = int(.979 * 2560) - 180, int(.327 * 1440) - 180
+        self.assertEqual([p["box"] for p in worker.closer(fake, img, (.979, .327), car, True)], [[140 + x, 160 + y, 2560, 200 + y]])
+        self.assertEqual(worker.closer(fake, img, (.979, .327), dict(car, plate="W-777X"), True), [])
+        self.assertEqual(worker.closer(fake, img, (2, 2), car, True), [])
+        e = [{"id": 1, "pos": [.979, .327], "width": .04}]
+        self.assertEqual(worker.stirred(e, (.9, .1, .1, .4)), [1])
+        self.assertEqual((worker.stirred(e, (.95, .1, .05, .4)), worker.stirred(e, (.3, .1, .3, .4))), ([], []))      # a person; elsewhere
+
+        class Src:
+            view = None
+
+            def grab(self): return img.copy()
+
+            def close(self): pass
+        for key in ("expect", "lost"):
+            frames = []
+            worker.ENDS.clear()
+            with mock.patch.object(worker, "analyzer", lambda *a: fake), mock.patch.object(worker, "answer", lambda **k: frames.append(k)), mock.patch.object(worker, "open_camera", lambda c: Src()), mock.patch.object(worker, "QUIET_S", 0.3):
+                res = worker.scan({"camera": {"id": "rand2", "url": "x"}, "vehicles": [car], "seconds": 1, "wait": 0, key: e}, queue.Queue())
+            self.assertEqual(([p["text"] for p in [f for f in frames if f.get("final")][-1]["plates"]], res["stirred"]), (["W12345X"], []))
 
     def test_stay(self):
         """after the garage door has moved it does not stop looking when nothing moves for a while; an own car that has driven ends it"""
@@ -2587,8 +2623,115 @@ class Watch(unittest.TestCase):
         for _ in range(3):                                                                   # read once in every scan: it has not left
             self.assertEqual(scan({}, [plate], once=True)[:2], (1, 0))
         self.assertEqual([scan({})[0], scan({})[0]], [1, 0])                                # really gone
-        self.assertEqual(scan({}, [plate], once=True)[0], 0)                                            # read once: not enough for arriving
+        self.assertEqual(scan({}, [dict(plate, box=[830, 705, 930, 735])], once=True)[0], 0)            # read once somewhere else: not enough for arriving
         self.assertEqual(scan({"1": [7, 8, 9]})[0], 0)                                       # a place alone brings nobody back
+
+    def test_edge(self):
+        """parked at the edge of the picture, unreadable for a while: no departure as long as nothing has moved there. If it was
+        counted as gone and stands exactly where it stood, the entry disappears again"""
+        d, c = self.make()
+        told, clock = [], [1800000000.0]
+        d.report = lambda c, vid, *a: told.append(vid)
+        plate = lambda x: [{"text": "RI123AB", "conf": .99, "weakest": .9, "box": [x - 50, 705, x + 50, 735]}]  # noqa: E731
+
+        def scan(plates, stirred, source="ONVIF (Bewegung)"):
+            def call(req, timeout, on_frame=lambda f: None):
+                if req["cmd"] != "scan":
+                    return {"ok": True}
+                self.asked = req
+                for final in (False, True):
+                    on_frame({"plates": list(plates), "size": [2560, 1440], "ms": 1, "final": final, "view": list(range(576))})
+                return {"ok": True, "stirred": stirred}
+            d.worker.call = call
+            with mock.patch.object(kz.time, "time", lambda: clock[0]):
+                d.scan("einfahrt", source)
+            clock[0] += 60
+            return c.presence[1]["present"]
+        rows = lambda: [(e["event"], e["how"]) for e in kz.read_json(kz.JOURNAL_FILE, []) or [] if e["id"] == 1]  # noqa: E731
+
+        def start():
+            kz.write_json(kz.JOURNAL_FILE, [])
+            c.presence[1] = {"present": 1, "since": int(clock[0]) - 5000, "pos": [2500 / 2560.0, .5], "width": 100 / 2560.0, "view": list(range(576)), "missing": 0}
+            c.stirs, c.recheck = None, []
+        start()
+        self.assertEqual([scan([], []) for _ in range(8)], [1] * 8)                         # nothing has moved there
+        self.assertTrue(any(t > clock[0] for t in c.recheck))
+        self.assertEqual((scan(plate(2500), []), "lost" in c.presence[1], rows()), (1, False, []))
+        self.assertEqual([scan([], [1]), scan([], [])], [1, 0])                              # something big has moved there
+        self.assertEqual((rows(), c.vals["left_1"]), ([("left", "gone")], 1))
+        since = c.presence[1]["since"]
+        self.assertEqual((scan([], []), [x["id"] for x in self.asked["lost"]]), (0, [1]))
+        self.assertEqual((scan(plate(2510), []), rows(), told), (1, [], []))                 # it was never away
+        self.assertLess(c.presence[1]["since"], since - 4000)
+        self.assertEqual((scan([], []), "unseen" in c.presence[1]), (1, False))
+        start()
+        self.assertEqual([scan([], []) for _ in range(12)][-1], 0)                           # gone all the same, only later
+        self.assertEqual((scan(plate(2300), []), rows()[0][0]), (1, "arrived"))              # another place: it was away
+        start()
+        scan([], [1]), scan([], [])
+        self.assertEqual((scan(plate(2100) + plate(2500), []), rows()[0][0]), (1, "arrived"))   # seen driving
+
+    def test_edge_old(self):
+        """a departure of this kind saved by an older version can be taken back, too"""
+        for how, there in (("gone", True), ("plate", False)):
+            d, c = self.make()
+            c.presence[1] = {"present": 0, "pos": [.9, .5], "width": .04, "since": 1000}
+            d.save_presence()
+            kz.write_json(kz.JOURNAL_FILE, [{"ts": 1000, "camera": "einfahrt", "k": "a", "id": 1, "vehicle": "x", "event": "left", "how": how}])
+            c.presence.clear()
+            d.apply_config()
+            self.assertEqual("unseen" in c.presence[1], there)
+
+    def test_street(self):
+        """a visitor parks on the road: arrived and left there, too, if the user wants that; passing by never counts, nor does the own garage door"""
+        for street in (True, False):
+            d, c = self.make()
+            cam = d.cfg["cameras"][0]
+            cam.update(ground=[[0, .6], [1, .6], [1, 1], [0, 1]], zone={"x": .7, "y": .7, "w": .3, "h": .3})
+            d.cfg["vehicles"][0]["street"] = street
+            d.report = lambda *a: None
+            kz.write_json(kz.JOURNAL_FILE, [])
+            c.presence[1] = {"present": 0, "since": 1}
+
+            def scan(*way, stays=False, source="ONVIF (Bewegung)"):
+                def call(req, timeout, on_frame=lambda f: None):
+                    if req["cmd"] != "scan":
+                        return {"ok": True}
+                    box = lambda x: [{"text": "RI123AB", "conf": .97, "weakest": .9, "box": [x - 50, 305, x + 50, 335]}]  # noqa: E731
+                    for x in way:
+                        on_frame({"plates": box(x), "size": [2560, 1440], "ms": 1, "final": False, "view": list(range(576))})
+                    for _ in range(2):
+                        on_frame({"plates": box(way[-1]) if stays else [], "size": [2560, 1440], "ms": 1, "final": True, "view": list(range(576))})
+                    return {"ok": True, "stirred": []}
+                d.worker.call = call
+                d.scan("einfahrt", source)
+                return c.presence[1]["present"]
+            events = lambda: [e["event"] for e in kz.read_json(kz.JOURNAL_FILE, []) or []]  # noqa: E731
+            c.gate = time.time() if street else 0
+            self.assertEqual((scan(300, 900, 1500), events(), bool(c.presence[1].get("hidden"))), (0, [], False))      # passes, while the garage door moves
+            c.gate = 0
+            self.assertEqual((scan(300, 900, 1500, stays=True), events()), (1, ["arrived"]) if street else (0, []))
+            self.assertEqual(kz.place(cam, c.presence[1]), "Straße" if street else "weg")
+            if street:
+                self.assertEqual((scan(1500, stays=True), scan(1500, 900, 300), events()), (1, 0, ["left", "arrived"]))
+
+    def test_edge_wrong(self):
+        """the user marks such a departure as wrong: the car is looked for where it stands"""
+        row = {"ts": 1000, "camera": "einfahrt", "k": "a", "id": 1, "vehicle": "x", "event": "left"}
+        for how, pos in (("gone", [.9, .5]), ("plate", None)):
+            d, c = self.make()
+            c.presence[1] = {"present": 0, "pos": [.9, .5], "width": .04, "since": 1000, "unseen": 1000, "fix": [.91, .5, .04]}
+            kz.write_json(kz.JOURNAL_FILE, [dict(row, how=how)])
+            kz.write_json(kz.WRONG_FILE, {"a": {"ts": 1}})
+            d.wrong, d.wrong_mtime = {}, -1
+            d.read_wrong()
+            self.assertEqual((c.presence[1]["present"], c.presence[1]["pos"], "unseen" in c.presence[1]), (1, pos, False))
+            c.presence[1]["pos"] = None                                                      # marked with an older version
+            d.save_presence()
+            c.presence.clear()
+            d.apply_config()
+            self.assertEqual(c.presence[1]["pos"], [.91, .5] if pos else None)
+        os.remove(kz.WRONG_FILE)
 
     def test_dazzled(self):
         """headlights: the plate of an own car is read, but never clearly"""

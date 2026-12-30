@@ -465,6 +465,30 @@ def stands(p, expect, vehicles, w, h):
     return False
 
 
+def closer(a, img, pos, vehicle, tolerant, size=360):
+    """looks for the plate of one car exactly where it was parked. With a margin around it, a plate at the edge of the picture is found, too,
+    which is otherwise missed or taken for a cut one"""
+    import cv2
+    h, w = img.shape[:2]
+    x, y = int(pos[0] * w) - size // 2, int(pos[1] * h) - size // 2
+    x1, y1, x2, y2 = max(0, x), max(0, y), min(w, x + size), min(h, y + size)
+    if x2 - x1 < 32 or y2 - y1 < 32:
+        return []
+    part = cv2.copyMakeBorder(img[y1:y2, x1:x2], y1 - y, y + size - y2, x1 - x, x + size - x2, cv2.BORDER_CONSTANT, value=(114, 114, 114))
+    out = []
+    for p in a.analyze(part, None, [(0, 0, size, size)]):
+        if plate_rules.find_vehicle(p["text"], [vehicle], tolerant):
+            b = p["box"]
+            out.append(dict(p, box=[max(0, b[0] + x), max(0, b[1] + y), min(w, b[2] + x), min(h, b[3] + y)]))
+    return out
+
+
+def stirred(expect, thing):
+    """-> parked own cars at whose place something as big as a car has moved"""
+    x, y, w, h = thing
+    return [e["id"] for e in expect or [] if w >= 2 * (e.get("width") or 0.03) and x - 0.02 <= e["pos"][0] <= x + w + 0.02 and y - 0.02 <= e["pos"][1] <= y + h + 0.02]
+
+
 def save_picture(img, found, out, vehicles=None, tolerant=True, show_unknown=True, expect=None, cam=None):
     """JPEG with a frame around every plate (green = own vehicle, orange = other); foreign plates are made unreadable on request"""
     import cv2
@@ -606,6 +630,7 @@ def scan(req, requests):
     mine = []                                                # the largest views of own cars that drive, for their lettering
     drives, home = [], {e["id"]: e["pos"] for e in req.get("expect") or []}      # when an own car was seen driving
     big, before = None, None                                 # biggest moving object of this scan; a lamp that is switched moves only once
+    stirs = set()                                            # parked own cars at whose place something big has moved
     stay, drove = float(req.get("stay") or 0), False         # the garage door has moved: a driver may still be getting in
 
     def grab():
@@ -634,6 +659,12 @@ def scan(req, requests):
                 have = {v["id"] for v in map(own, res) if v}
                 miss = [spot(e["pos"], img.shape[1], img.shape[0]) for e in req.get("expect") or [] if e["id"] not in have]
                 res = merge_boxes(res + [p for p in a.analyze(img, None, miss) if own(p)]) if miss else res
+        if final:                                              # before anybody counts as gone: once more exactly at its place
+            have = {v["id"] for v in map(own, res) if v}
+            for e in (req.get("expect") or []) + (req.get("lost") or []):
+                v = next((v for v in vehicles if v["id"] == e["id"]), None)
+                for p in closer(a, img, e["pos"], v, tolerant) if v and e["id"] not in have else []:
+                    res = [r for r in res if iou(r["box"], p["box"]) < 0.4] + [p]      # the same plate, misread before
         st["n"] += 1
         ids, little = {}, None
         for p in res:
@@ -681,6 +712,9 @@ def scan(req, requests):
         was, hits = ENDS.get(cam.get("id")), {}
         around = lambda boxes, size=560: [spot(((b[0] + b[2]) / 2.0 / img.shape[1], (b[1] + b[3]) / 2.0 / img.shape[0]), img.shape[1], img.shape[0], size) for b in boxes]  # noqa: E731
         new = moving_parts(was[0], old, img.shape[1], img.shape[0], 3) if was and was[0].shape == old.shape and time.time() - was[1] < ENDS_S else None
+        if new and movement(was[0], old).mean() < 0.25:        # it may have left before the first picture; a lamp changes more than that
+            thing = moving_object(was[0], old)
+            stirs.update(stirred(req.get("expect"), thing) if thing else [])
         if new:                                               # a car that already stands there when the first picture arrives: 1 to 2 s earlier
             for vid, b in look(img, new, False).items():
                 seen.add(vid)
@@ -694,6 +728,7 @@ def scan(req, requests):
             now = small(img)
             parts = moving_parts(old, now, img.shape[1], img.shape[0])
             thing = moving_object(old, now) if parts else None
+            stirs.update(stirred(req.get("expect"), thing) if thing else [])
             if thing and 0.05 <= thing[2] * thing[3] <= 0.55:
                 size = thing[2] * thing[3] * (1 if before else 0.3)
                 if not big or size > big[1]:
@@ -792,7 +827,7 @@ def scan(req, requests):
         except (OSError, CameraError):
             pass                                              # the result counts, not the picture
     end = LAST["final"] if LAST["final"] is not None else LAST["first"]
-    return {"clear": clearness(end, cam) if end is not None else None, "frames": st["n"], "foreign": len(LAST["views"]), "own": LAST["own"][0] if LAST["own"] else 0, "turned": st["turned"], "light": st["light"]}
+    return {"clear": clearness(end, cam) if end is not None else None, "frames": st["n"], "stirred": sorted(stirs), "foreign": len(LAST["views"]), "own": LAST["own"][0] if LAST["own"] else 0, "turned": st["turned"], "light": st["light"]}
 
 
 def place(img, pos, width):

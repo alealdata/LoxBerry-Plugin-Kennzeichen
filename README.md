@@ -25,7 +25,7 @@ Die Erkennung (`bin/worker.py`) läuft als eigener Prozess mit niedriger Priorit
 
 ## Kommen und Gehen
 Zu jedem eigenen Fahrzeug meldet das Plugin `arrived_N` und `left_N` (Impuls) sowie `present_N` (bleibt stehen) und führt ein Protokoll (Reiter „Kommen & Gehen“, CSV).
-Bei einer Auslösung liest der Dienst zuerst die Stellen, an denen sich etwas bewegt (fahrende Autos), folgt dem Fahrzeug und sieht zum Schluss das ganze Bild an. Die Entscheidung fällt in `bin/presence.py`: aufgetaucht und geblieben = eingetroffen, bewegt und verschwunden = weggefahren. Im markierten Garagenbereich gilt Verschwinden nicht als Wegfahren (Tor). Nach Bewegung folgen Nachkontrollen nach 30, 90 und 240 s.
+Bei einer Auslösung liest der Dienst zuerst die Stellen, an denen sich etwas bewegt (fahrende Autos), folgt dem Fahrzeug und sieht zum Schluss das ganze Bild an. Die Entscheidung fällt in `bin/presence.py`: aufgetaucht und geblieben = eingetroffen, bewegt und verschwunden = weggefahren. Im markierten Garagenbereich gilt Verschwinden nicht als Wegfahren (Tor). Nach Bewegung folgen Nachkontrollen nach 30, 90 und 240 s. Ist das Kennzeichen eines geparkten Autos nicht mehr lesbar, zählt das erst als Abfahrt, wenn sich an seinem Platz etwas Großes bewegt hat, sonst frühestens nach 10 Minuten. Steht es danach unverändert dort, verschwindet der Eintrag wieder.
 **Andere Länder:** Das Lesemodell kennt Kennzeichen aus über 60 Ländern. Mit gezeichneten Schildern aus 23 europäischen Ländern geprüft, nicht mit echten Fahrzeugen.
 
 **Geschwindigkeit:** Mit 3 Prozessorkernen (Einstellungen, ab 4 vorhandenen) werden zwei Bildteile gleichzeitig gelesen, das nächste Kamerabild wird schon währenddessen geholt.
