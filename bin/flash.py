@@ -3,13 +3,16 @@
 """Watches the video of a camera for a headlight flash (two or three short flashes, then rest). Own process in the plugin's environment.
 
 One JSON request on stdin (camera, seconds, out), JSON lines on stdout:
-  {"type": "ready", "size": [w, h]}   {"type": "flash", "n": 2, "ts": ..., "pos": [x, y], "grey": false, "weak": false, "car": true}   {"type": "end", "fps": 14.2}
+  {"type": "ready", "size": [w, h]}   {"type": "flash", "n": 2, "ts": ..., "pos": [x, y], "grey": false, "weak": false, "car": true, "road": false}   {"type": "end", "fps": 14.2}
   {"type": "film"}: pictures of something that drives are waiting on the RAM disk, only if the request names a folder in "film"
 weak: too little light for a headlight flash (lamps that flicker). car: something as big as a car drove there shortly before.
+road: the light is on the public road, only told if the request asks for it ("road"): a car that has just left may close the door behind it.
 It decides nothing: a flash can be imitated by everybody.
 
 Told apart from
   lamps that flicker: too weak, or at a place the service has told ("lamps")     cars on the road: light outside the own ground
+  a car that drives past: its two headlights light up a place one after the other, but the light is never gone
+  the camera changing between its grey night picture and colour: nothing counts across that change
   indicator / hazard lights: orange, or they go on blinking     garage light, sun, camera exposure: one step, not two short pulses
 In grey night pictures there is no colour: two blinks of the hazard lights (unlocking) look the same there -> "grey".
 """
@@ -26,27 +29,31 @@ W, H = 96, 54                  # the picture is reduced to these cells
 WINDOW_S, QUIET_S = 4.5, 0.9   # what is looked at, and how long it has to be quiet afterwards
 ON_S, GAP_S = (0.05, 1.1), (0.08, 1.2)
 RISE = 28                      # brighter by this much (0-255) counts as "on"
-STRONG = 50                    # so much for a headlight flash. A lamp in the carport flickered by 28 to 43 (2026-12-30)
+STRONG = 45                    # so much for a headlight flash. A lamp in the carport flickered by 28 to 43 (2026-12-30), a real flash in the dark had 53 (2026-12-31)
 MIN_CELLS = 5
+DARK = 0.7                     # so much of the light may be left between two flashes: up to 0.3 when a car flashes, about 1 when it only drives past with its lights on
+GREY = (1, 4)                  # difference between red and blue: below it is a grey night picture, above it surely one in colour
 LAMP = (0.06, 0.09)            # so far around a lamp nothing counts (part of the width and height)
 CAR_S, CAR_EDGE = 120, 0.05    # something big has driven there within this time, with a margin around it
+CAR_SIZE = 0.05                # part of the picture. The light of a car that is still round the corner moved 0.03 on a parked van (2026-12-31)
 STALL_S, OPEN_MAX = 3.0, 3        # no picture for so long: open the video anew; so many failures in a row end it
 
 
 class Flash:
     """feed(time, small BGR picture W x H) -> None or a dict"""
 
-    def __init__(self, visible=None, own=None, lamps=()):
-        """visible: cells that are not blackened (public area); own: cells of the own ground; None = all"""
+    def __init__(self, visible=None, own=None, lamps=(), road=False):
+        """visible: cells that are not blackened (public area); own: cells of the own ground; None = all; road: also tell flashes outside of it"""
         self.seen = np.ones((H, W), bool) if visible is None else visible
         self.own = self.seen if own is None else own & self.seen
+        self.road = self.seen & ~self.own if road else np.zeros((H, W), bool)
         self.t, self.f, self.checked, self.block, self.told = [], [], 0, 0, 0
         self.without(lamps)
 
     def without(self, lamps):
         """places [x, y] that keep flickering"""
         y, x = np.mgrid[0:H, 0:W]
-        self.lamps, self.good = list(lamps), self.own.copy()
+        self.lamps, self.good = list(lamps), self.own | self.road
         for lx, ly in lamps:
             self.good &= (((x + .5) / W - lx) / LAMP[0]) ** 2 + (((y + .5) / H - ly) / LAMP[1]) ** 2 > 1
 
@@ -59,14 +66,19 @@ class Flash:
             for dx in (-1, 0, 1):
                 g = np.maximum(g, np.roll(np.roll(grey, dy, 0), dx, 1))
         self.t.append(t)
-        self.f.append((f, grey, g))                            # worked out once for each picture, not again for each look
+        colour = float(np.abs(f[self.seen][:, 2].astype(np.int16) - f[self.seen][:, 0]).mean())
+        self.f.append((f, grey, g, colour))                     # worked out once for each picture, not again for each look
         while self.t[0] < t - WINDOW_S:
             self.t.pop(0)
             self.f.pop(0)
         if t - self.checked < 0.15 or t < self.block or len(self.t) < 10 or t - self.t[0] < 1.6:
             return None
         self.checked = t
+        if min(x[3] for x in self.f) < GREY[0] and max(x[3] for x in self.f) > GREY[1]:                    # the camera has changed between night and day picture: everything became brighter or darker
+            return None
         hit = self.look(STRONG)
+        if not hit and self.road.any():
+            hit = self.look(STRONG, True)
         if not hit and t >= self.told:
             hit = self.look(RISE)
             if hit:                                             # goes on looking: a real flash may follow at once
@@ -78,10 +90,11 @@ class Flash:
             self.t, self.f = [], []
         return hit
 
-    def look(self, rise):
+    def look(self, rise, road=False):
+        good, home = self.good & (self.road if road else self.own), self.road if road else self.own
         g = np.stack([x[2] for x in self.f])
         top = g.max(axis=0)
-        some = (top - g.min(axis=0) > rise) & self.good        # nearly everywhere nothing has become brighter: no need to look closer there
+        some = (top - g.min(axis=0) > rise) & good        # nearly everywhere nothing has become brighter: no need to look closer there
         if some.sum() < MIN_CELLS:
             return None
         low = top.astype(float)
@@ -89,7 +102,7 @@ class Flash:
         on = g > low + np.maximum(rise, 0.45 * (top - low))
         step = np.diff(on.astype(np.int8), axis=0)
         ups = (step == 1).sum(axis=0)
-        cells = (ups >= 2) & (ups <= 8) & ~on[0] & ~on[-1] & self.good
+        cells = (ups >= 2) & (ups <= 8) & ~on[0] & ~on[-1] & good
         if cells.sum() < MIN_CELLS:
             return None
         t, f, grey = np.array(self.t), np.stack([x[0] for x in self.f]).astype(np.int16), np.stack([x[1] for x in self.f])
@@ -121,17 +134,25 @@ class Flash:
         full = f[s][:, same].max(axis=2).mean(axis=0) > 245
         part = add[~full] if (~full).sum() >= 3 else add
         blue, green, red = [float(v) for v in part.mean(axis=0)]
-        colourless = float(np.abs(f[:, self.seen, 2] - f[:, self.seen, 0]).mean()) < 1.5
+        colourless = float(np.mean([x[3] for x in self.f])) < 1.5
         if not colourless and (blue < 0.45 * red or green < 0.75 * red and blue < 0.6 * red):
             return None                                        # orange: indicator
         more = np.where(self.seen, grey[s].mean(axis=0) - grey[~s].mean(axis=0), -999)
         y0, x0 = max(0, ys.min() - 8), max(0, xs.min() - 12)   # where the light comes from: a car on the road also lights up the drive
         part = more[y0:ys.max() + 9, x0:xs.max() + 13]
         cy, cx = np.nonzero(part >= 0.8 * part.max())
-        if not self.own[y0 + int(round(cy.mean())), x0 + int(round(cx.mean()))]:
+        if not home[y0 + int(round(cy.mean())), x0 + int(round(cx.mean()))]:
             return None
-        return {"n": int(len(up)), "ago": float(t[-1] - t[up[0]]), "at": int(up[0]), "pos": [round(float(xs.mean()) / W, 3), round(float(ys.mean()) / H, 3)],
-                "cells": int(same.sum()), "grey": bool(colourless), "rise": int(np.median((g.max(axis=0) - low)[same]))}
+        # two headlights that pass a place one after the other look like two flashes there. But then the light is just beside it in between
+        wide = np.zeros((H, W), bool)
+        wide[max(0, ys.min() - 14):ys.max() + 15, max(0, xs.min() - 30):xs.max() + 31] = True
+        light = np.clip(plain[:, wide & self.seen] - 12, 0, None).sum(axis=1)
+        dark = max(float(np.median(light[a:b])) / max(1.0, min(float(np.median(light[up[i]:a])), float(np.median(light[b:down[i + 1]]))))
+                   for i, (a, b) in enumerate(zip(down[:-1], up[1:])))
+        if dark > DARK:
+            return None
+        return {"n": int(len(up)), "dark": round(dark, 2), "ago": float(t[-1] - t[up[0]]), "at": int(up[0]), "pos": [round(float(xs.mean()) / W, 3), round(float(ys.mean()) / H, 3)],
+                "cells": int(same.sum()), "grey": bool(colourless), "road": road, "rise": int(np.median((g.max(axis=0) - low)[same]))}
 
 
 LIGHTS, FILM = 15, 10                     # pictures a second: for the flash (eight are enough), only for the pictures of a drive
@@ -140,7 +161,7 @@ LIGHTS, FILM = 15, 10                     # pictures a second: for the flash (ei
 def at_car(things, start, pos):
     """things: [(time, box)] that moved. Before the flash: the light itself is a change of the picture, too"""
     n = sum(1 for t, (x, y, w, h) in things if start - CAR_S <= t <= start - 0.3
-            and x - CAR_EDGE <= pos[0] <= x + w + CAR_EDGE and y - CAR_EDGE <= pos[1] <= y + h + CAR_EDGE)
+            and w * h >= CAR_SIZE and x - CAR_EDGE <= pos[0] <= x + w + CAR_EDGE and y - CAR_EDGE <= pos[1] <= y + h + CAR_EDGE)
     return n >= 2
 
 
@@ -231,7 +252,7 @@ def main():
     if hasattr(os, "nice"):
         os.nice(5)                                             # before the recognition: a missed picture cannot be read again
     cv2.setNumThreads(1)
-    state = {"flash": req.get("flash", True), "lamps": req.get("lamps") or []}
+    state = {"flash": req.get("flash", True), "lamps": req.get("lamps") or [], "road": bool(req.get("road"))}
     try:
         src = Video(lambda: worker.RtspCamera(req["camera"], every=True, rate=lambda: LIGHTS if state["flash"] else FILM))
     except worker.CameraError as e:
@@ -250,14 +271,14 @@ def main():
                 error = "Videostrom abgebrochen"
                 break
             if got is None:
-                look, keep = Flash(look.seen, look.own, look.lamps), []              # nothing may be compared across the gap
+                look, keep = Flash(look.seen, look.own, look.lamps, state["road"]), []      # nothing may be compared across the gap
                 continue
             t, img = got
             n += 1
             if n == 1:
                 state["until"], begin = state["until"] + time.time() - begin, time.time()
                 say(type="ready", size=[img.shape[1], img.shape[0]])
-                look = Flash(*cells(req["camera"], img.shape, worker), state["lamps"])
+                look = Flash(*cells(req["camera"], img.shape, worker), state["lamps"], state["road"])
                 if worker.turned(req["camera"], src.src.view):
                     req["out"] = ""                             # no picture: the public area would be on it
                 drive = film.Collector("" if worker.turned(req["camera"], src.src.view) else req.get("film") or "", req["camera"]["id"])

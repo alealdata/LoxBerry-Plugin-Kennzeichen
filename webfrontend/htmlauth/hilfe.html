@@ -141,6 +141,13 @@
 <li>Unter „Nachweis hinzufügen“ den Taster oder eine andere Anwesenheit wählen. Die Liste zeigt, was der LoxBerry über MQTT kennt. „Jetzt“ zeigt, ob der Nachweis gerade da ist.</li>
 <li>Speichern und den <b>Lichthupen-Test</b> machen.</li>
 <li>Erst wenn der Test bei Tag und bei Nacht klappt: „Auslöser fürs Tor an Loxone senden“ einschalten.</li></ol>
+<h4>Beim Wegfahren schließen</h4>
+<p>Mit <b>„Beim Wegfahren das Tor mit der Lichthupe schließen“</b> sendet das Plugin <code>close</code> statt <code>open</code>, wenn du nach dem Hinausfahren aufblendest.</p>
+<ul><li>Das Kennzeichen muss dabei gelesen werden, ein Nachweis allein genügt nicht. Die gewählte Freigabe gilt auch hier.</li>
+<li>Als Wegfahren zählt: Das Auto war vorher länger als 5 Minuten da oder ist seit höchstens 2 Minuten weg. Ist der Kontakt am Garagentor als Auslöser eingetragen, muss sich das Tor außerdem in den letzten 5 Minuten bewegt haben.</li>
+<li>Nicht geschlossen wird, solange die Scheinwerfer noch im eingezeichneten Bereich der Garage sind und bis 10 Sekunden nach einer Torbewegung.</li>
+<li>Dafür zählt auch Licht auf der Straße, wenn dort gerade dein Kennzeichen gelesen wurde. Öffnen lässt sich das Tor von dort nicht.</li>
+<li><b>Nur mit Lichtschranke oder Hinderniserkennung am Tor verwenden.</b> Die Kamera sieht nicht, ob jemand im Tor steht. In Loxone <code>close</code> nur mit „Zu“ verbinden, nie mit einem Taster zum Umschalten.</li></ul>
 <h4>Freigabe</h4>
 <table class="kz-table"><tr><th>Freigabe durch</th><th>Bedeutung</th><th>Sicherheit</th></tr>
 <tr><td>Kennzeichen und alle Nachweise</td><td>Kennzeichen gelesen, dazu ist jeder gewählte Nachweis da</td><td><span class="kz-badge ok">am sichersten</span></td></tr>
@@ -159,8 +166,9 @@
 <li><b>Wann schaut das Plugin hin?</b> Wenn ein Nachweis neu dazukommt (3 Minuten lang), wenn das Kennzeichen gelesen wird und wenn die Kamera Bewegung meldet, während das Auto weg ist.</li>
 <li>Steht das Auto quer zur Kamera, ist kein Kennzeichen zu sehen. Dann hilft nur ein Nachweis mit „auch ohne Kennzeichen“. Hat sich das Tor nach dem Eintreffen des Nachweises schon bewegt, öffnet es ohne Kennzeichen nicht noch einmal.</li>
 <li>Die Kamera muss das Licht deutlich sehen, direkt oder als hellen Fleck auf Tor oder Wand. In heller Sonne kann das zu schwach sein.</li>
-<li>Das Licht zählt nur <b>auf deinem Grundstück</b> und <b>an einem Fahrzeug</b>: Dort muss kurz vorher ein Auto gefahren sein oder das Kennzeichen gelesen worden sein. Licht auf der Straße zählt nicht. Dafür muss die öffentliche Grenze eingezeichnet sein.</li>
+<li>Das Licht zählt nur <b>auf deinem Grundstück</b> und <b>an einem Fahrzeug</b>: Dort muss kurz vorher ein Auto gefahren sein oder das Kennzeichen gelesen worden sein. Es muss selbst schon im Bild sein, sein Lichtschein allein genügt nicht. Licht auf der Straße öffnet nie. Dafür muss die öffentliche Grenze eingezeichnet sein.</li>
 <li>Stellen, an denen ein Licht immer wieder flackert, zum Beispiel eine Lampe im Carport, merkt sich das Plugin 7 Tage lang. Dort zählt keine Lichthupe.</li>
+<li>Fährt ein Auto nur mit Licht vorbei, zählt das nicht: Zwischen den Lichtblitzen muss es wieder dunkler werden.</li>
 <li>Der Blinker zählt nicht. Auf grauen Nachtbildern sieht zweimaliges Warnblinken beim Aufsperren aber wie eine Lichthupe aus.</li></ul>
 <h4>Lichthupen-Test mit E-Mail</h4>
 <ol><li>Stell das Auto in die Einfahrt und öffne diese Seite am Handy.</li>
@@ -236,8 +244,9 @@
 <tr><td><code>courier_day_N</code></td><td>0, 1 oder 2 (siehe Post)</td><td>Anzeige in der App</td></tr>
 <tr><td><code>waste_tomorrow</code></td><td>Morgen ist Müllabfuhr</td><td>Erinnerung am Abend</td></tr>
 <tr><td><code>open</code></td><td>Lichthupe mit Freigabe, 3 s</td><td>Garagentor „Auf“</td></tr>
+<tr><td><code>close</code></td><td>Lichthupe beim Wegfahren, 3 s</td><td>Garagentor „Zu“</td></tr>
 <tr><td><code>camera_ok</code></td><td>Kamera liefert Bilder</td><td>Störmeldung</td></tr></table>
-<p>Impulse und Erkennungen stehen standardmäßig 10 Sekunden auf 1 (<code>open</code> 3 Sekunden) und gehen dann auf 0.</p>
+<p>Impulse und Erkennungen stehen standardmäßig 10 Sekunden auf 1 (<code>open</code> und <code>close</code> 3 Sekunden) und gehen dann auf 0.</p>
 </section>
 
 <section id="h-speech"><h3>Sprachmitteilungen</h3>

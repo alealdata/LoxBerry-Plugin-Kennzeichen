@@ -156,7 +156,7 @@ function kz_restore($b, $now) {
             $a = $v['access'];
             $proofs = kz_topics(isset($a['proofs']) ? $a['proofs'] : array(), array('event', 'state'));
             $mode = in_array(kz_text($a, 'mode', 10), array('all', 'any', 'one', 'plate'), true) ? $a['mode'] : 'all';
-            $n['access'] = array('flash' => !empty($a['flash']), 'output' => !empty($a['output']) && ($proofs || $mode === 'plate'), 'mode' => $mode, 'proofs' => $proofs);
+            $n['access'] = array('flash' => !empty($a['flash']), 'output' => !empty($a['output']) && ($proofs || $mode === 'plate'), 'close' => !empty($a['close']) && ($proofs || $mode === 'plate'), 'mode' => $mode, 'proofs' => $proofs);
         }
         $cfg['vehicles'][] = $n;
     }

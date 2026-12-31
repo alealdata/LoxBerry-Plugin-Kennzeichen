@@ -992,6 +992,45 @@ class Access(unittest.TestCase):
         d.flash_event(c, me, dict(far, pos=[.38, .85]))                             # at its plate
         self.assertEqual([e["sent"] for e in kz.read_json(kz.JOURNAL_FILE)], [True])
 
+    def test_close(self):
+        """2026-12-31: whoever leaves flashes to close the door; it must never close on a car that comes or is still in the doorway"""
+        now = time.time()
+        zone = {"x": .7, "y": .6, "w": .3, "h": .4}
+
+        def run(p, gates, close=True, plate=True, road=False, pos=(.4, .3), car=True, test=False, contact=True, at=0):
+            d, c = self.make("plate", [])
+            d.cfg["vehicles"][0]["access"]["close"] = close
+            d.cfg["cameras"][0].update(zone=zone, watch=[{"kind": "state", "topic": "shelly/tor/contact", "name": "tor"}] if contact else [])
+            c.vals.update(close=0, close_1=0)
+            c.presence[1], c.gates = dict(p), [now - g for g in gates]
+            if plate:
+                c.near[1] = now
+            c.flash = me = {"hits": [], "test": test}
+            d.flash_event(c, me, {"type": "flash", "ts": now - at, "n": 2, "grey": False, "pos": list(pos), "rise": 60, "car": car, "road": road})
+            return [k for k in ("open", "open_1", "close", "close_1") if c.vals.get(k)], d, c
+        home, gone, away, came = [{"present": n, "since": now - s} for n, s in ((1, 9000), (0, 30), (0, 9000), (1, 20))]
+        self.assertTrue(kz.has_contact({"watch": [{"kind": "state", "topic": "shelly/tor/contact"}]}))
+        shut, up = ["close", "close_1"], ["open", "open_1"]
+        for name, want, kw in (("steht davor", shut, {"p": home, "gates": [40]}), ("schon weg", shut, {"p": gone, "gates": [60]}), ("auf der Straße", shut, {"p": home, "gates": [40], "road": True}),
+                               ("ohne Kontakt", shut, {"p": home, "gates": [], "contact": False}),
+                               ("kommt", up, {"p": away, "gates": []}), ("kommt, Tor schon offen", up, {"p": away, "gates": [40]}), ("eben eingetroffen", up, {"p": came, "gates": [40]}),
+                               ("Tor nicht bewegt", up, {"p": home, "gates": [4000]}), ("nicht eingeschaltet", up, {"p": home, "gates": [40], "close": False}),
+                               ("noch in der Garage", [], {"p": home, "gates": [40], "pos": (.8, .8)}), ("Tor bewegt sich", [], {"p": home, "gates": [4]}), ("Tor danach bewegt", [], {"p": home, "gates": [40, 2], "at": 8}),
+                               ("kein Kennzeichen", [], {"p": home, "gates": [40], "plate": False}), ("kein Auto", [], {"p": home, "gates": [40], "car": False}), ("Test", [], {"p": home, "gates": [40], "test": True}),
+                               ("Ankunft auf der Straße", [], {"p": away, "gates": [40], "road": True}), ("Straße, aus", [], {"p": home, "gates": [40], "road": True, "close": False})):
+            with self.subTest(name):
+                self.assertEqual(run(**kw)[0], want)
+        _on, d, c = run(home, [40])
+        self.assertEqual([(e["sent"], e.get("close")) for e in kz.read_json(kz.JOURNAL_FILE)], [(True, True)])
+        c.closed[1] -= 4
+        d.release(c)
+        self.assertEqual((c.vals["close"], c.vals["close_1"]), (0, 0))
+        self.assertEqual([k for k, _l in kz.output_list(d.cfg) if k.startswith("close")], ["close", "close_1"])
+        fob = dict(self.FOB)
+        d.cfg["vehicles"][0]["access"]["proofs"] = [fob]
+        d.proofs.fresh = lambda p, now=None: True                                   # the fob has just come: an arrival, whatever the state says
+        self.assertFalse(d.leaving(c, d.cfg["vehicles"][0], now))
+
     def test_match(self):
         now = time.time()
         d, c = self.make()
@@ -1176,7 +1215,7 @@ class Access(unittest.TestCase):
         self.assertFalse(say(home, "not_home"))
         self.assertFalse(say(dict(home, value="garage"), "home"))
         self.assertEqual(kz.proofs.clean({"access": {"proofs": [None, {"name": "x"}, self.FOB], "mode": "quatsch"}})["proofs"], [self.FOB])
-        self.assertEqual(kz.proofs.clean({"access": "kaputt"}), {"flash": False, "output": False, "mode": "all", "proofs": []})
+        self.assertEqual(kz.proofs.clean({"access": "kaputt"}), {"flash": False, "output": False, "close": False, "mode": "all", "proofs": []})
 
     def test_suggest(self):
         fob = '{"alias": "Enyaq", "is_online": 1}'
@@ -3061,7 +3100,7 @@ class Coming(unittest.TestCase):
         self.asked, me = [], self
 
         class Watcher:
-            def __init__(self, cam, seconds, out, on_event, flash=True, folder="", places=()): self.on = True; me.asked.append(("new", seconds))
+            def __init__(self, cam, seconds, out, on_event, flash=True, folder="", places=(), road=False): self.on = True; me.asked.append(("new", seconds))
             def alive(self): return self.on
             def longer(self, s, flash=False): me.asked.append(("longer", s) + (("flash",) if flash else ()))
             def stop(self): self.on = False

@@ -239,9 +239,9 @@ case 'save_access':                                        // headlight flash an
     if (count($list) > 6) fail('Höchstens 6 Nachweise je Fahrzeug');
     $mode = str_in($in, 'mode');
     if (!in_array($mode, array('all', 'any', 'one', 'plate'), true)) $mode = 'all';
-    if ($mode !== 'plate' && !$list && !empty($in['output'])) fail('Für diese Freigabe mindestens einen Nachweis wählen');
+    if ($mode !== 'plate' && !$list && (!empty($in['output']) || !empty($in['close']))) fail('Für diese Freigabe mindestens einen Nachweis wählen');
     $found = false;
-    foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $id) { $o['access'] = array('flash' => !empty($in['flash']), 'output' => !empty($in['output']), 'mode' => $mode, 'proofs' => $list); $found = true; }
+    foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $id) { $o['access'] = array('flash' => !empty($in['flash']), 'output' => !empty($in['output']), 'close' => !empty($in['close']), 'mode' => $mode, 'proofs' => $list); $found = true; }
     unset($o);
     if (!$found) fail('Fahrzeug nicht gefunden');
     save($cfg);

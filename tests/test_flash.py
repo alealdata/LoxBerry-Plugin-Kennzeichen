@@ -99,8 +99,39 @@ class FlashTest(unittest.TestCase):
             return [h for h in (f.feed(t, i) for t, i in video(two, size=4)) if h]
         self.assertEqual(hits(own), [])
         self.assertEqual([h["weak"] for h in hits(~own)], [False])
+        f = flash.Flash(None, own, road=True)                                       # who leaves may close the door from the road
+        self.assertEqual([(h["road"], h["weak"]) for h in (f.feed(t, i) for t, i in video(two, size=4)) if h], [(True, False)])
+        f = flash.Flash(None, ~own, road=True)
+        self.assertEqual([h["road"] for h in (f.feed(t, i) for t, i in video(two, size=4)) if h], [False])
+
+    def test_passing(self):
+        """headlights that drive past are no flash, however fast (seen on the road with the real camera, 2026-12-31)"""
+        yy, xx = np.mgrid[0:flash.H, 0:flash.W]
+        for speed in (10, 20, 30, 40, 60):
+            for base in (25, 70):
+                f, r, back = flash.Flash(), np.random.default_rng(speed), base + 25 * np.sin(xx / 9.0) + 15 * np.cos(yy / 7.0)
+                out = []
+                for k in range(90):
+                    x = -20 + speed * (k / 11.4 - 2.5)
+                    lamps = sum(np.exp(-((xx - x - d) ** 2 + (yy - 20) ** 2) / 6.5) for d in (-5, 5))
+                    img = back[:, :, None] + (0, 4, 10) + lamps[:, :, None] * 300 + r.normal(0, 3, (flash.H, flash.W, 3))
+                    out.append(f.feed(1000 + k / 11.4, np.clip(img, 0, 255).astype(np.uint8)))
+                self.assertEqual([h for h in out if h], [], (speed, base))
+        for low in (0.25, 0.4):                                                     # with the low beam on it still counts
+            two = pulses([3, 3.6])
+            self.assertEqual(len(self.hits(lambda t: low + (1 - low) * two(t), roll=2)), 1)
+
+    def test_switch(self):
+        """the camera changes from the grey night picture to colour at the first flash: nothing; long before it: counts"""
+        two = pulses([3, 3.6])
+        for at, n in ((3.2, 0), (0, 1)):
+            f = flash.Flash()
+            out = [f.feed(t, np.repeat(i.mean(axis=2).astype(np.uint8)[:, :, None], 3, 2) if t < 1000 + at else i) for t, i in video(two)]
+            self.assertEqual(len([h for h in out if h]), n)
 
     def test_at_car(self):
+        lit = [(9, (.86, .08, .134, .233)), (9.4, (.87, .09, .125, .25))]             # 2026-12-31: headlights round the corner light up the parked van
+        self.assertFalse(flash.at_car(lit, 10, (.96, .23)))
         things = [(10, (.5, .4, .3, .3)), (10.4, (.5, .4, .3, .3)), (20.1, (.0, .0, .2, .2)), (20.2, (.0, .0, .2, .2))]
         self.assertTrue(flash.at_car(things, 20, (.6, .5)))
         self.assertFalse(flash.at_car(things, 20, (.1, .1)))                        # only the flash itself moved the picture there

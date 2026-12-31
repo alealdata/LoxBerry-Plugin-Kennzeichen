@@ -16,7 +16,7 @@ VIEW = [7] * 576
 CFG = {"trigger_key": "ab" * 12, "consent": {"ask": False, "info": {"ts": 5, "info_text": 1}, "plates": 0, "unknown": 9, "tts": 0}, "keep_unknown": True, "hold_seconds": 11,
        "cameras": [{"id": "hof", "name": "Hof", "url": "http://192.0.2.5/snap.cgi?user=x&pwd=geheim3", "user": "u", "password": "geheim1", "hide": [[[0, 0], [1, 0], [0, 1]]], "hide_show": 1700000000, "hide_views": [VIEW], "hide_ask": False,
                     "ground": [[0, 0], [1, 0], [1, 1]], "zone": {"x": .1, "y": .1, "w": .2, "h": .2, "poly": [[.1, .1], [.3, .2], [.2, .3]]}, "areas": [{"id": 1, "name": "Carport", "kind": "open", "x": .6, "y": .1, "w": .3, "h": .3}], "focus": {"watch": True, "auto": False, "how": "instar", "url": "", "user": "a", "password": "geheim2"}}],
-       "vehicles": [{"id": 3, "name": "Auto", "plate": "W-12345X", "enabled": True, "words": ["Muster Energie", "Unterwegs"], "skip": ["Gute Fahrt"], "access": {"flash": True, "output": True, "mode": "all", "proofs": [{"name": "Taster", "topic": "a/b", "field": "", "value": "1", "kind": "event"}, {"name": "Auto", "topic": "a/c", "field": "is_online", "value": "1", "kind": "state", "car": False}]}}]}
+       "vehicles": [{"id": 3, "name": "Auto", "plate": "W-12345X", "enabled": True, "words": ["Muster Energie", "Unterwegs"], "skip": ["Gute Fahrt"], "access": {"flash": True, "output": True, "close": True, "mode": "all", "proofs": [{"name": "Taster", "topic": "a/b", "field": "", "value": "1", "kind": "event"}, {"name": "Auto", "topic": "a/c", "field": "is_online", "value": "1", "kind": "state", "car": False}]}}]}
 EVENT = {"ts": 100, "camera": "hof", "k": "0011aabb", "id": 3, "vehicle": "Auto", "event": "left", "seconds": 60}
 
 
