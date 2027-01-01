@@ -174,7 +174,7 @@
 <p>Die Zahl steht 10 Sekunden lang an, den Text dazu liefert <code>flash_text</code> über MQTT. Im Reiter <a href="index.php?tab=speech">Sprache</a> kannst du den Grund auch ansagen lassen (10 bis 13 und 15).</p>
 <p>Unter <b>„Verworfene Lichter“</b> auf der Karte „Garagentor mit der Lichthupe“ siehst du 3 Tage lang mit Foto, was wie eine Lichthupe aussah und nicht gezählt hat.</p>
 <h4>Mit dem Handy testen</h4>
-<p>Reiter <a href="index.php?tab=vehicles">Fahrzeuge</a>, Karte „Garagentor mit der Lichthupe“: <b>„Testseite öffnen“</b>. Öffne die angezeigte Adresse am Handy, solange es im WLAN ist, und melde dich wie am LoxBerry an.</p>
+<p>Reiter <a href="index.php?tab=vehicles">Fahrzeuge</a>, Karte „Garagentor mit der Lichthupe“: <b>„Testseite öffnen“</b>. Öffne die angezeigte Adresse am Handy, solange es im WLAN ist, und melde dich wie am LoxBerry an. Ohne Anmeldung geht es mit einem <a href="#h-phone">QR-Code für das Handy</a>.</p>
 <ol><li>Fahrzeug wählen und „Ankommen“ oder „Wegfahren“.</li>
 <li>Beim passenden Licht auf <b>„Testen“</b> tippen. Mach den Test einmal bei <b>Dunkelheit</b>, einmal mit eingeschalteten <b>Scheinwerfern am Haus</b> und einmal bei <b>Tageslicht</b>.</li>
 <li>Das Auto hinstellen und zweimal kurz aufblenden. Die Seite zeigt das Kamerabild und sagt bei jedem Versuch, was gepasst hat und was nicht. Du hast drei Minuten Zeit für mehrere Versuche. Ein hoher Ton heißt „Passt“, ein tiefer „Noch nicht“. Hörst du nichts, prüfe Lautstärke und Stummschalter.</li>
@@ -321,6 +321,23 @@
 <p><b>Benachrichtigungen</b> erscheinen im LoxBerry und, wenn dort eingestellt, auch per E-Mail. <b>Protokoll</b> ganz unten zeigt, was Dienst und Installation gemeldet haben.</p>
 </section>
 
+<section id="h-phone"><h3>Handys: die Seite „Meine Autos“</h3>
+<p>Zeigt am Handy, wer da ist, die letzten Fahrten und die Zusteller. Auf Wunsch auch Fotos und den Lichthupen-Test. Das Tor lässt sich damit nicht bewegen.</p>
+<ol><li>Reiter <a href="index.php?tab=settings#s-phones">Einstellungen</a>, Karte „Handys“: Namen eingeben, ankreuzen, was das Handy darf, und <b>„Anlegen und QR-Code zeigen“</b> wählen.</li>
+<li>Beim ersten Mal den Hinweis lesen und bestätigen.</li>
+<li>Mit der Kamera-App des Handys scannen. Es muss im selben Netz sein wie der LoxBerry.</li></ol>
+<h4>Symbol am Home-Bildschirm</h4>
+<ul><li><b>iPhone:</b> In Safari auf „Teilen“ tippen, dann „Zum Home-Bildschirm“. Die Seite öffnet sich danach wie eine App.</li>
+<li><b>Android:</b> Im Menü des Browsers „Zum Startbildschirm hinzufügen“. Je nach Browser öffnet sie sich mit Adresszeile, weil der LoxBerry kein https mit gültigem Zertifikat hat.</li></ul>
+<h4>Handy verloren oder verkauft</h4>
+<p>„Löschen“ sperrt es sofort. „Neuer Link“ macht nur den alten ungültig, danach den QR-Code neu scannen. Der Haken „Zugang für die Handys eingeschaltet“ sperrt alle auf einmal.</p>
+<table class="kz-table"><tr><th>Wenn …</th><th>dann …</th></tr>
+<tr><td>die Seite nicht aufgeht</td><td>Ist das Handy im WLAN? Gäste-WLANs sind meist getrennt. Unterwegs brauchst du ein VPN nach Hause.</td></tr>
+<tr><td>sie nach einiger Zeit nicht mehr aufgeht</td><td>Der LoxBerry hat vielleicht eine neue IP-Adresse. Gib ihm im Router eine feste und scanne den QR-Code neu.</td></tr>
+<tr><td>„Dieser Link gilt nicht“ steht</td><td>Das Handy wurde gelöscht, hat einen neuen Link, oder der Zugang ist ausgeschaltet.</td></tr>
+<tr><td>das letzte Bild fehlt</td><td>Es wird ausgeblendet, solange „Fremde Kennzeichen speichern“ eingeschaltet ist</td></tr></table>
+</section>
+
 <section id="h-backup"><h3>Sicherung</h3>
 <p>Einstellungen → „Sicherung herunterladen“ speichert alle Einstellungen in eine Datei auf deinem Gerät, auf Wunsch mit dem Protokoll. Mit „Sicherung einspielen“ holst du sie zurück, auch auf einem anderen LoxBerry.</p>
 <ul><li><b>Passwörter</b> sind nur enthalten, wenn du es ankreuzt, und stehen dann lesbar in der Datei. Ohne sie behält das Plugin beim Einspielen das vorhandene Passwort, wenn die Kamera dieselbe Adresse hat. Sonst sagt es dir, bei welcher Kamera du es neu einträgst.</li>
@@ -355,5 +372,6 @@
 <li><b>Fremde Kennzeichen</b> sind personenbezogene Daten (DSGVO). Das Plugin speichert sie nur, wenn du es einschaltest und den Hinweis bestätigst: in der Liste 7 Tage, im Verlauf bei den letzten 100 Erkennungen. Beim Ausschalten löscht es sie dort. Für die Speicherung bist du verantwortlich: nur mit gutem Grund, nur so lange wie nötig, nicht weitergeben, mit einem Schild auf die Kamera hinweisen. Auf Bildern macht es gefundene fremde Kennzeichen unkenntlich, Personen nicht.</li>
 <li><b>Eingetragene Kennzeichen</b> von Familie, Besuch oder Handwerkern bleiben, bis du den Eintrag löschst. Hole vorher das Einverständnis ein. Dieser Hinweis ersetzt keine Rechtsberatung.</li>
 <li><b>Bilder</b> liegen nur auf dem LoxBerry. Es gibt keine laufende Aufzeichnung, nur ein kleines Bild je Eintrag. Das Haus verlassen sie nur mit der E-Mail zum Lichthupen-Test, wenn du sie anhakst.</li>
+<li><b>Handy-Seite:</b> Der geheime Link ersetzt die Anmeldung. Wer ihn hat und im selben Netz ist, sieht, wer wann kommt und geht. Er ist nicht verschlüsselt und steht auch im Zugriffsprotokoll des LoxBerry. Mach den LoxBerry dafür nicht im Internet erreichbar. Eine Sicherung enthält die Links nur mit Passwörtern.</li>
 <li><b>Das Kamerapasswort</b> steht in der Konfigurationsdatei des Plugins, die nur der LoxBerry-Benutzer lesen darf.</li></ul>
 </section>

@@ -30,14 +30,14 @@ function kz_config() {
         'hold_seconds' => 10, 'repeat_minutes' => 2, 'keep_unknown' => false,
         'courier' => array('enabled' => true, 'lettering' => true, 'off' => array(), 'own' => array(), 'more' => array()),
         'notify' => array('enabled' => true, 'camera' => true, 'worker' => true, 'waste' => true),
-        'pictures' => array('days' => 7), 'journal' => array('days' => 0), 'consent' => array('ask' => false, 'info' => array('ts' => 0), 'plates' => 0, 'unknown' => 0, 'tts' => 0), 'waste' => array('enabled' => true, 'place' => '', 'hour' => 18),
+        'pictures' => array('days' => 7), 'journal' => array('days' => 0), 'consent' => array('ask' => false, 'info' => array('ts' => 0), 'plates' => 0, 'unknown' => 0, 'tts' => 0, 'phones' => 0), 'phones' => array('enabled' => false, 'list' => array()), 'waste' => array('enabled' => true, 'place' => '', 'hour' => 18),
         'tts' => array('enabled' => false, 'ms' => '1', 'zones' => array(), 'events' => array(), 'skip' => array(), 'quiet' => array('enabled' => true, 'times' => array(array('days' => array(0, 1, 2, 3, 4, 5, 6), 'from' => '21:00', 'to' => '07:00')))),
         'woist' => array('enabled' => false, 'prefix' => 'woist', 'book' => true, 'drivers' => array()), 'shelly' => array('enabled' => false, 'start' => array()),
         'cameras' => array(), 'vehicles' => array(),
     );
     foreach ($d as $k => $v) {
         if (!isset($cfg[$k])) $cfg[$k] = $v;
-        elseif (in_array($k, array('mqtt', 'udp', 'recognition', 'notify', 'courier', 'pictures', 'journal', 'consent', 'waste', 'tts', 'woist', 'shelly'), true)) $cfg[$k] = is_array($cfg[$k]) ? array_merge($v, $cfg[$k]) : $v;
+        elseif (in_array($k, array('mqtt', 'udp', 'recognition', 'notify', 'courier', 'pictures', 'journal', 'consent', 'waste', 'tts', 'woist', 'shelly', 'phones'), true)) $cfg[$k] = is_array($cfg[$k]) ? array_merge($v, $cfg[$k]) : $v;
         elseif (is_array($v) && !is_array($cfg[$k])) $cfg[$k] = $v;
     }
     if ($cfg['trigger_key'] === '') {
@@ -204,6 +204,67 @@ function kz_areas($list) {
 function kz_spots_clear($camera = '*', $vehicle = '*') {
     foreach (glob(LBPDATADIR . "/spots/{$camera}_{$vehicle}_{open,close}_{dark,light,day}.jpg", GLOB_BRACE) ?: array() as $f) @unlink($f);
     if ($vehicle === '*') foreach (glob(LBPDATADIR . '/seen/*.jpg') ?: array() as $f) @unlink($f);      // lights that did not count
+}
+
+/* Phones that may open the page "Meine Autos" without the login of the LoxBerry. Each has a key of its own and can be locked alone.
+   pics: photos and the last picture, test: test of the headlight flash with its live picture */
+function kz_phones($p) {
+    $list = $keys = array();
+    foreach (isset($p['list']) && is_array($p['list']) ? $p['list'] : array() as $x) {
+        if (!is_array($x) || !isset($x['id'], $x['key'], $x['name']) || !is_int($x['id']) || $x['id'] < 1 || isset($list[$x['id']]) || !is_string($x['key']) || !preg_match('/^[0-9a-f]{32}$/D', $x['key']) || isset($keys[$x['key']])) continue;
+        $name = kz_phone_name($x['name']);
+        if ($name === '') continue;
+        $keys[$x['key']] = true;
+        $list[$x['id']] = array('id' => $x['id'], 'name' => $name, 'key' => $x['key'], 'pics' => !empty($x['pics']), 'test' => !empty($x['test']));
+    }
+    return array('enabled' => !empty($p['enabled']), 'list' => array_slice(array_values($list), 0, 10));
+}
+function kz_phone_name($s) { return is_string($s) ? mb_substr(trim(preg_replace('/[\x00-\x1f<>"]+/u', '', $s)), 0, 40) : ''; }
+
+// the phone this key belongs to, null = not allowed
+function kz_phone($cfg, $key) {
+    $me = null;
+    if (!is_string($key) || !preg_match('/^[0-9a-f]{32}$/D', $key) || empty($cfg['phones']['enabled']) || empty($cfg['consent']['phones'])) return null;
+    foreach ($cfg['phones']['list'] as $p) if (hash_equals($p['key'], $key)) $me = $p;
+    return $me;
+}
+function kz_phone_file($id) { return LBPDATADIR . '/phones/' . (int)$id; }
+// when it was used last, at most one write in ten minutes
+function kz_phone_used($id) {
+    $f = kz_phone_file($id);
+    if (file_exists($f) && time() - filemtime($f) < 600) return;
+    if (!is_dir(dirname($f))) @mkdir(dirname($f), 0700);
+    @touch($f);
+}
+function kz_phone_link($phone) {
+    $port = function_exists('lbwebserverport') ? (int)lbwebserverport() : 80;
+    return 'http://' . LBSystem::get_localip() . ($port && $port !== 80 ? ':' . $port : '') . '/plugins/' . basename(LBPHTMLDIR) . '/handy.php?k=' . $phone['key'];
+}
+// QR code as SVG, '' if the program is missing. The text goes in by stdin, so the key is not in the list of processes
+function kz_qr($text) {
+    $p = @proc_open('timeout 10 qrencode -t SVG -m 3 -o -', array(array('pipe', 'r'), array('pipe', 'w'), array('file', '/dev/null', 'w')), $io);
+    if (!is_resource($p)) return '';
+    fwrite($io[0], $text);
+    fclose($io[0]);
+    $svg = stream_get_contents($io[1]);
+    fclose($io[1]);
+    return proc_close($p) === 0 ? (string)$svg : '';
+}
+/* what a phone sees of the journal: drives of the own cars, parcel services and own entries. Foreign vehicles and letterings never */
+function kz_phone_rows($journal, $wrong, $pics, $most = 40) {
+    $rows = $seen = array();
+    foreach ($journal as $e) {
+        if (count($rows) >= $most) break;
+        if (!isset($e['ts'], $e['event'], $e['vehicle']) || isset($e['k'], $wrong[$e['k']])) continue;
+        $own = !empty($e['id']);
+        if (!in_array($e['event'], $own ? array('arrived', 'left') : array('stopped', 'delivered', 'passed', 'here', 'gone'), true) || !$own && empty($e['service'])) continue;
+        if (in_array($e['event'], array('stopped', 'here'), true) && isset($seen[$e['service']])) continue;      // he has left since, that entry says more
+        if (!$own) $seen[$e['service']] = true;
+        $r = array('ts' => $e['ts'], 'vehicle' => $e['vehicle'], 'event' => $e['event'], 'category' => !$own && isset($e['category']) && $e['category'] !== $e['vehicle'] ? $e['category'] : '');
+        if ($pics && isset($e['pic'])) $r['pic'] = $e['pic'];
+        $rows[] = $r;
+    }
+    return $rows;
 }
 
 function h($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }

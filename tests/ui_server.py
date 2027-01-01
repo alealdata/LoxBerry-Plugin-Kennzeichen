@@ -24,6 +24,9 @@ CFG = {"enabled": True, "mqtt": {"enabled": True, "prefix": "kennzeichen"}, "udp
 
 CFG.update(woist={"enabled": False, "prefix": "woist", "book": True, "drivers": []}, shelly={"enabled": False, "start": []})
 SCAN = {"ts": 0}
+CFG["phones"] = {"enabled": False, "list": []}
+CFG["consent"]["phones"] = 0
+HTML = os.path.join(sys.argv[1], "webfrontend", "html")
 if EMPTY:
     CFG.update(cameras=[], vehicles=[])
 CAMS = [{"ip": "192.168.1.20", "onvif": True, "rtsp": True, "vendor": "INSTAR", "model": "IN-9420-2K", "urls": [
@@ -58,7 +61,20 @@ class H(BaseHTTPRequestHandler):
         if p.path == "/lichthupe.php":
             page = open(os.path.join(WEB, "lichthupe.php"), encoding="utf-8").read().split("?>", 1)[1]
             return self.send(re.sub(r"<\?=.*?\?>", "1", page, flags=re.S), "text/html; charset=utf-8")
-        if p.path == "/ajax.php" and PIC and "ffffffff" not in p.query:
+        if p.path == "/handy.php":
+            page, test = open(os.path.join(HTML, "handy.php"), encoding="utf-8").read(), "p=test" in p.query
+            page = page.split("?>", 1)[1]
+            page = page[:page.index("<?php if (!$phone)")] + page[page.index("<?php else: ?>") + 14:]
+            css = "".join("<style>%s</style>" % open(os.path.join(WEB, f), encoding="utf-8").read() for f in ("ui.css", "lichthupe.css"))
+            page = page.replace("<?= $css('ui.css') . $css('lichthupe.css') ?>", css).replace("<?= json_encode($phone['key'], $js) ?>", '"abc"')
+            page = re.sub(r"<\?= \$test \? '(.*?)' : 'Meine Autos' \?>", lambda m: m.group(1).replace("' . h($phone['key']) . '", "abc") if test else "Meine Autos", page)
+            a, b = page.index("<?php if ($test): ?>"), page.index("<?php endif; endif; ?>")
+            page = page[:a] + ("<script>%s</script>" % open(os.path.join(WEB, "lichthupe.js"), encoding="utf-8").read() if test else "<script src=handy.js></script>") + page[b + 22:]
+            return self.send(re.sub(r"<\?.*?\?>", "", page, flags=re.S), "text/html; charset=utf-8")
+        if p.path.startswith("/handy"):
+            f = os.path.join(HTML, os.path.basename(p.path))
+            return self.send(open(f, "rb").read(), "text/css" if f.endswith(".css") else "image/png" if f.endswith(".png") else "application/javascript; charset=utf-8")
+        if p.path in ("/ajax.php", "/api.php") and PIC and "ffffffff" not in p.query:
             return self.send(open(PIC, "rb").read(), "image/jpeg")
         f = os.path.join(WEB, os.path.basename(p.path))
         if os.path.isfile(f):
@@ -94,6 +110,23 @@ class H(BaseHTTPRequestHandler):
                 r["events"] = []
                 s = r["state"]["cameras"]["einfahrt"]
                 s["last_scan"] = dict(s["last_scan"], ts=SCAN["ts"]) if 0 < SCAN["ts"] <= now else {}
+        elif a == "overview":
+            row = lambda ago, v, e, **k: dict({"ts": now - ago, "vehicle": v, "event": e, "category": ""}, **k)  # noqa: E731
+            r = {"ok": True, "now": now, "pics": True, "hidden": False, "test": True, "running": True, "cars": [{"id": 1, "name": "Enyaq", "present": 1, "since": now - 700, "place": "Garage"}, {"id": 2, "name": "<b>Combo</b>", "present": 0, "since": now - 90000, "place": ""}, {"id": 3, "name": "Golf", "present": None, "since": 0, "place": ""}],
+                 "cameras": [{"id": "einfahrt", "name": "Einfahrt", "ts": now // 60 * 60 - 60, "busy": False}],
+                 "rows": [row(700, "Enyaq", "arrived", pic="1_0000000a.jpg"), row(4000, "DPD", "delivered", pic="2_ffffffff.jpg"), row(5000, "Huber", "gone", category="<i>Rauchfangkehrer</i>"), row(90000, "<b>Combo</b>", "left")] + [row(180000 + i * 3000, "Enyaq", "left" if i % 2 else "arrived") for i in range(9)]}
+        elif a in ("phones_on", "save_phone", "delete_phone", "phone_link"):
+            print(json.dumps(q, ensure_ascii=False), flush=True)
+            l = CFG["phones"]["list"]
+            if a == "phones_on":
+                CFG["phones"]["enabled"] = q["on"]
+            elif a == "delete_phone":
+                l[:] = [x for x in l if x["id"] != q["id"]]
+            elif a == "save_phone":
+                x = {"id": q["id"] or len(l) + 1, "name": q["name"], "pics": q["pics"], "test": q["test"], "used": 0}
+                l[:] = [x if y["id"] == q["id"] else y for y in l] if q["id"] else l + [x]
+                CFG["phones"]["enabled"] = True
+            r = {"ok": True, "config": CFG, "url": "http://192.168.1.10/plugins/kennzeichen/handy.php?k=" + "0123456789abcdef" * 2, "svg": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMCAxMCI+PHBhdGggZD0iTTEgMWgzdjNoLTN6TTYgMWgzdjNoLTN6TTEgNmgzdjNoLTN6Ii8+PC9zdmc+"}
         elif a == "add_words":
             print(json.dumps(q, ensure_ascii=False), flush=True)
             v = next(x for x in CFG["vehicles"] if x["id"] == q["id"])

@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -140,6 +141,122 @@ class Backup(unittest.TestCase):
         self.assertTrue(self.post("restore", backup=x)["ok"])
         now = self.read("kennzeichen.json")
         self.assertEqual((now["hold_seconds"], now["recognition"]["seconds"], now["keep_unknown"], now["tts"]["enabled"]), (11, 12, False, False))
+
+
+class Phones(Backup):
+    """the page for a phone without login: only with the key of an allowed phone, and nothing that is not meant for it"""
+    test_all = test_auto = test_updating = test_bad = None
+    HTML = os.path.join(os.path.dirname(WEB), "html")
+
+    def setUp(self):
+        super().setUp()
+        self.q = subprocess.Popen(["php", "-d", "include_path=.:" + os.path.join(HERE, "php"), "-S", "127.0.0.1:%d" % (PORT + 1), "-t", self.HTML], env=dict(os.environ, KZ_TEST=self.dir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(50):
+            try:
+                urllib.request.urlopen("http://127.0.0.1:%d/handy.css" % (PORT + 1), timeout=5).read()
+                break
+            except OSError:
+                time.sleep(0.1)
+        row = lambda ts, event, i=3, **kw: dict({"ts": ts, "camera": "hof", "id": i, "vehicle": "Auto", "event": event, "k": "%08x" % ts}, **kw)  # noqa: E731
+        self.write("journal.json", [row(90, "stopped", 0, vehicle="DPD", service=3), row(80, "arrived", pic="80_0000000a.jpg"), row(70, "gone", 0, vehicle="Huber", service=24, category="Handwerker"), row(60, "here", 0, vehicle="Huber", service=24),
+                                    row(50, "lettering", 0, vehicle="Fremde Firma", pic="50_0000000b.jpg"), row(40, "left"), row(30, "flash")])
+        self.write("wrong.json", {"%08x" % 40: {"ts": 1, "note": ""}})
+        os.mkdir(os.path.join(self.dir, "pictures"))
+        for n in ("80_0000000a.jpg", "50_0000000b.jpg"):
+            with open(os.path.join(self.dir, "pictures", n), "w") as f:
+                f.write("bild")
+
+    def tearDown(self):
+        self.q.terminate()
+        self.q.wait()
+        super().tearDown()
+
+    def web(self, path, data=None):
+        r = urllib.request.Request("http://127.0.0.1:%d/%s" % (PORT + 1, path), None if data is None else json.dumps(data).encode(), {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(r, timeout=20) as x:
+                return x.status, x.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def call(self, key, action, **kw):
+        code, text = self.web("api.php", dict(kw, k=key, action=action))
+        return code, json.loads(text)
+
+    def add(self, name="Handy 1", **kw):
+        r = self.post("save_phone", id=0, name=name, **kw)
+        self.assertTrue(r["ok"], r)
+        self.assertNotIn("key", json.dumps(r["config"]["phones"]))
+        return self.read("kennzeichen.json")["phones"]["list"][-1]["key"]
+
+    def test_access(self):
+        self.assertFalse(self.post("save_phone", id=0, name="x")["ok"])                     # the warning comes first
+        self.assertFalse(self.post("phones_on", on=True)["ok"])
+        self.post("save_consent", what="phones")
+        key = self.add()
+        self.assertEqual(len(key), 32)
+        self.assertFalse(self.post("save_phone", id=0, name="handy 1")["ok"])
+        for bad in ("", "0" * 32, key[:-1], key + "0", CFG["trigger_key"], None, [key], True):
+            self.assertEqual(self.call(bad, "overview")[0], 403, bad)
+        self.assertEqual((self.web("handy.php?k=" + "0" * 32)[0], self.web("handy.php")[0], self.web("handy.php?p=app&k=1")[0], self.web("handy.php?k[]=1")[0]), (403,) * 4)
+        code, page = self.web("handy.php?k=" + key)
+        self.assertEqual((code, key in page, "geheim" in page), (200, True, False))
+        self.assertEqual(json.loads(self.web("handy.php?p=app&k=" + key)[1])["start_url"], "handy.php?k=" + key)
+        self.assertEqual(self.call(key, "overview")[0], 200)
+        self.assertGreater(self.post("get")["config"]["phones"]["list"][0]["used"], 0)
+        # a new link, locked, switched off, warning taken back
+        link = self.post("phone_link", id=1)
+        self.assertEqual(link["url"], "http://127.0.0.1/plugins/kennzeichen/handy.php?k=" + key)
+        self.assertTrue(link["svg"])
+        new = self.post("phone_link", id=1, renew=True)["url"][-32:]
+        self.assertEqual((self.call(key, "overview")[0], self.call(new, "overview")[0]), (403, 200))
+        self.post("phones_on", on=False)
+        self.assertEqual(self.call(new, "overview")[0], 403)
+        self.post("phones_on", on=True)
+        second = self.add("Handy 2")
+        self.post("delete_phone", id=1)
+        self.assertEqual((self.call(new, "overview")[0], self.call(second, "overview")[0]), (403, 200))
+        self.post("save_consent", what="phones", off=True)
+        self.assertEqual(self.call(second, "overview")[0], 403)
+
+    def test_content(self):
+        self.post("save_consent", what="phones")
+        plain, full = self.add(), self.add("Handy 2", pics=True, test=True)
+        r = self.call(plain, "overview")[1]
+        self.assertEqual([(x["vehicle"], x["event"]) for x in r["rows"]], [("DPD", "stopped"), ("Auto", "arrived"), ("Huber", "gone")])
+        self.assertEqual(([c["name"] for c in r["cars"]], "pic" in json.dumps(r["rows"])), (["Auto"], False))
+        everything = json.dumps([self.call(full, a)[1] for a in ("overview", "get")])
+        for secret in ("geheim", CFG["vehicles"][0]["plate"], "192.0.2.5", CFG["trigger_key"], "Fremde Firma", "a/b"):
+            self.assertNotIn(secret, everything)
+        pic = "api.php?k=%s&action=event_image&name=%s"
+        self.assertEqual([self.web(pic % x)[0] for x in ((full, "80_0000000a.jpg"), (plain, "80_0000000a.jpg"), (full, "50_0000000b.jpg"), (full, "../kennzeichen.json"), ("0" * 32, "80_0000000a.jpg"))], [200, 404, 404, 404, 403])
+        for a in ("get", "flash_site", "flash_stop", "trigger"):
+            self.assertEqual(self.call(plain, a, id="hof", vehicle=3)[0], 403, a)
+        for a in ("save_settings", "flash_own", "flash_forget", "backup", "delete_camera", ""):           # nothing can be set up from a phone
+            self.assertFalse(self.call(full, a, id="hof", vehicle=3)[1]["ok"], a)
+        self.assertFalse(json.loads(self.web("api.php?action=overview&k=" + full)[1])["ok"])
+        self.assertTrue(self.call(full, "overview")[1]["hidden"])                            # foreign plates are kept (CFG), so no last picture
+        self.assertIn("lichthupe", self.web("handy.php?p=test&k=" + full)[1].lower())
+        self.assertNotIn("flash_site", self.web("handy.php?p=test&k=" + plain)[1])
+
+    def test_backup(self):
+        self.post("save_consent", what="phones")
+        key = self.add()
+        plain, full = self.post("backup")["backup"], self.post("backup", secrets=True)["backup"]
+        self.assertNotIn(key, json.dumps(plain))
+        self.assertIn(key, json.dumps(full))
+        self.assertTrue(self.post("restore", backup=plain)["ok"])
+        self.assertEqual(self.call(key, "overview")[0], 200)                                 # the same LoxBerry: nothing changes
+        new = self.post("phone_link", id=1, renew=True)["url"][-32:]
+        self.assertTrue(self.post("restore", backup=full)["ok"])
+        self.assertEqual((self.call(key, "overview")[0], self.call(new, "overview")[0]), (403, 200))   # a void link does not come back
+        self.write("kennzeichen.json", CFG)
+        self.assertTrue(self.post("restore", backup=full)["ok"])                             # another LoxBerry
+        self.assertEqual(self.call(key, "overview")[0], 200)
+        full["config"]["phones"] = {"enabled": True, "list": [{"id": 1, "name": "x", "key": "kurz"}, "y"]}
+        self.write("kennzeichen.json", CFG)
+        self.assertTrue(self.post("restore", backup=full)["ok"])
+        self.assertEqual(self.read("kennzeichen.json")["phones"]["list"], [])
 
 
 class HistoryRows(Backup):

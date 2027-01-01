@@ -16,6 +16,7 @@ header('Cache-Control: no-store');
 <body>
 <main id="kz-app"><h1>Lichthupe testen</h1><div id="l-root">Lade …</div></main>
 <div id="kz-toast" role="status"></div>
+<script>const PHONE = "";</script>
 <script src="lichthupe.js?v=<?= h(@filemtime(__DIR__ . '/lichthupe.js')) ?>"></script>
 </body>
 </html>

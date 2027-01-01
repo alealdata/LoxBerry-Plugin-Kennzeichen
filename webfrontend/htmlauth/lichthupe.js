@@ -5,13 +5,15 @@ const root = document.getElementById("l-root"), $ = id => document.getElementByI
 const LIGHTS = [["dark", "Dunkelheit", "abends, Scheinwerfer am Haus aus"], ["light", "Scheinwerfer", "abends, Scheinwerfer am Haus an"], ["day", "Tageslicht", "am Tag"]];
 const nameOf = m => LIGHTS.find(x => x[0] === m)[1];
 const ask = new URLSearchParams(location.search);
+// PHONE: key of a phone that has no login (webfrontend/html/handy.php); it may test, but not change or delete anything
+const pic = q => (PHONE ? `api.php?k=${PHONE}&` : "ajax.php?") + q;
 let D = null, cam = "", car = 0, kind = "open", shown = "", run = null;      // run: the test that is open, {light, since, pressed}
 
 function esc(s) { return String(s === undefined || s === null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function toast(msg, bad) { const t = $("kz-toast"); t.textContent = msg; t.className = "show" + (bad ? " bad" : ""); clearTimeout(t._h); t._h = setTimeout(() => { t.className = ""; }, 5000); }
 async function api(action, data) {
   try {
-    const r = await fetch("ajax.php", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ action }, data || {})) });
+    const r = await fetch(PHONE ? "api.php" : "ajax.php", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ action, k: PHONE }, data || {})) });
     const j = await r.json();
     if (!j.ok && j.error && action !== "get") toast(j.error, true);
     return j;
@@ -40,7 +42,7 @@ const site = () => state().flash_site || { lights: {}, spots: {} };
 const cars = () => D.config.vehicles.filter(v => v.enabled !== false);
 const access = () => (cars().find(v => v.id === car) || {}).access || {};
 const values = v => `mindestens ${v.need} Stufen heller, dazwischen höchstens ${v.gap} % Restlicht`;
-const photo = (m, text) => { const s = spots()[m]; return s && s.pic ? `<figure class="l-photo"><img data-photo alt="So soll das Auto stehen (${nameOf(m)})" src="ajax.php?action=spot_image&id=${encodeURIComponent(cam)}&vehicle=${car}&kind=${kind}&light=${m}&t=${s.pic}"><figcaption><small>${text}</small></figcaption></figure>` : ""; };
+const photo = (m, text) => { const s = spots()[m]; return s && s.pic ? `<figure class="l-photo"><img data-photo alt="So soll das Auto stehen (${nameOf(m)})" src="${pic(`action=spot_image&id=${encodeURIComponent(cam)}&vehicle=${car}&kind=${kind}&light=${m}&t=${s.pic}`)}"><figcaption><small>${text}</small></figcaption></figure>` : ""; };
 const hideBroken = el => el.querySelectorAll("[data-photo]").forEach(i => { i.onerror = () => i.closest("figure").remove(); });      // deleted meanwhile
 const spots = () => site().spots[`${car} ${kind}`] || {};
 
@@ -54,7 +56,7 @@ function start() {
       ${photo(m, "So soll das Auto stehen")}
       <p><small>Zählt ab: ${values(x.now)}${x.own ? " (selbst eingestellt)" : ""}</small> ${same ? `<span class="kz-badge ok">empfohlen</span>` : ""}</p>
       ${x.best && !same ? `<p><small><b>Empfohlen nach deinen Tests:</b> ${values(x.best)}</small></p>` : ""}
-      <div class="l-row"><button class="kz-btn" data-test="${m}">Testen</button><button class="kz-btn ghost" data-set="${m}" aria-expanded="${shown === m}">Einstellen</button></div>
+      <div class="l-row"><button class="kz-btn" data-test="${m}">Testen</button>${PHONE ? "" : `<button class="kz-btn ghost" data-set="${m}" aria-expanded="${shown === m}">Einstellen</button>`}</div>
       <div ${shown === m ? "" : "hidden"}><p></p><label>Helligkeit (30–150)<input type="number" inputmode="numeric" min="30" max="150" data-need value="${x.now.need}"><small>Um so viel muss es heller werden. Höher: weniger Fehlauslöser.</small></label>
         <label>Restlicht in % (20–90)<input type="number" inputmode="numeric" min="20" max="90" data-gap value="${x.now.gap}"><small>So viel Licht darf zwischen zwei Lichtblitzen bleiben. Niedriger: weniger Fehlauslöser.</small></label>
         ${x.best ? `<div class="l-row"><button class="kz-btn ghost" data-best="${m}">Empfehlung eintragen</button></div>` : ""}
@@ -67,8 +69,8 @@ function start() {
       <p><small>${kind === "open" ? "Lichthupe öffnet das Tor." : "Lichthupe schließt das Tor."} Beim Test wird nie ein Signal ans Tor gesendet.</small></p>
       ${!a.flash ? `<div class="kz-alert">Bei diesem Fahrzeug ist die Lichthupe ausgeschaltet. Schalte sie zuerst im Plugin ein (Reiter Fahrzeuge).</div>` : a[kind === "open" ? "output" : "close"] ? "" : `<p><small>Im Alltag ist das Signal für „${kind === "open" ? "Tor auf" : "Tor zu"}“ bei diesem Fahrzeug noch ausgeschaltet.</small></p>`}</div>
     ${LIGHTS.map(row).join("")}
-    ${Object.keys(spots()).length ? `<div class="l-row"><button class="kz-btn ghost" id="l-forget">Gemerkten Platz löschen</button></div>` : ""}
-    <p><small><a href="index.php?tab=help#h-flash">Hilfe zur Lichthupe</a></small></p>`;
+    ${Object.keys(spots()).length && !PHONE ? `<div class="l-row"><button class="kz-btn ghost" id="l-forget">Gemerkten Platz löschen</button></div>` : ""}
+    ${PHONE ? "<p><small>Werte ändern und den gemerkten Platz löschen kannst du nur im Plugin.</small></p>" : `<p><small><a href="index.php?tab=help#h-flash">Hilfe zur Lichthupe</a></small></p>`}`;
   hideBroken(root);
   const card = b => b.closest(".l-card"), again = async () => { await sleep(2500); await load(); if (!run) start(); };
   if ($("l-cam")) $("l-cam").onchange = e => { cam = e.target.value; start(); };
@@ -159,7 +161,7 @@ async function test(light) {
     if ($("l-photo").dataset.key !== key) { $("l-photo").dataset.key = key; $("l-photo").innerHTML = photo(m, won && won.ok ? "Foto gespeichert: So soll das Auto stehen" : "So ist das Auto beim letzten bestandenen Test gestanden"); hideBroken($("l-photo")); }
     $("l-svg").innerHTML = marks(f, light);
     $("l-left").textContent = f.running ? `noch ${Math.max(0, f.until - D.now)} s` : "beendet";
-    if (f.running) img.src = `ajax.php?action=image&kind=live&id=${encodeURIComponent(cam)}&t=${Date.now()}`;
+    if (f.running) img.src = pic(`action=image&kind=live&id=${encodeURIComponent(cam)}&t=${Date.now()}`);
     else { $("l-again").hidden = false; $("l-done").hidden = true; break; }
   }
   if (lock) lock.release().catch(() => {});

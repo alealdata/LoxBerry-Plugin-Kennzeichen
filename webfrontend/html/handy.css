@@ -1,0 +1,19 @@
+/* page "Meine Autos", on top of ui.css and lichthupe.css */
+.m-list { list-style: none; margin: 0; padding: 0; }
+.m-list li { display: flex; align-items: center; gap: 10px; min-height: 48px; border-top: 1px solid var(--line); }
+.m-list li:first-child, .m-list .m-day + li { border-top: 0; }
+.m-list .m-day { min-height: 0; padding: 12px 0 2px; color: var(--soft); font-size: 14px; font-weight: 600; }
+.m-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.m-name small { display: block; }
+.m-dot { flex: none; width: 12px; height: 12px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--soft); }
+.m-dot.on { background: var(--ok); border-color: var(--ok); }
+.m-on { color: var(--ok); }
+.m-list time { flex: none; width: 46px; font-variant-numeric: tabular-nums; color: var(--soft); }
+.m-thumb, .m-pic { padding: 0; border: 0; background: none; cursor: pointer; }
+.m-thumb { flex: none; width: 72px; min-height: 44px; }
+.m-thumb img { display: block; width: 72px; height: 41px; object-fit: cover; border-radius: 4px; }
+.m-pic { display: block; width: 100%; margin-top: 6px; }
+.m-pic img { display: block; width: 100%; border-radius: 8px; }
+a.m-wide { display: block; box-sizing: border-box; min-height: 50px; padding: 14px; margin-bottom: 10px; font-size: 17px; font-weight: 600; text-align: center; color: #fff; }
+.m-back { display: inline-block; min-width: 24px; padding: 4px 4px 4px 0; font-size: 28px; line-height: 1; vertical-align: -2px; color: inherit; text-decoration: none; }
+.kz-big .kz-btn { min-height: 44px; }

@@ -7,7 +7,7 @@ class KzBackupError extends Exception {}
 
 function kz_backup($cfg, $version, $secrets, $journal, $wrong) {
     if (!$secrets) {
-        unset($cfg['trigger_key']);
+        unset($cfg['trigger_key'], $cfg['phones'], $cfg['consent']['phones']);
         foreach ($cfg['cameras'] as &$c) {
             foreach (array('url', 'video') as $k) if (isset($c[$k])) $c[$k] = preg_replace(KZ_SECRET_ARG, '$1' . KZ_HIDDEN, $c[$k]);
             if (!empty($c['password'])) $c['password'] = KZ_HIDDEN;
@@ -95,6 +95,9 @@ function kz_restore($b, $now) {
     if (isset($new['trigger_key']) && is_string($new['trigger_key']) && preg_match('/^[0-9a-f]{24}$/', $new['trigger_key'])) $cfg['trigger_key'] = $new['trigger_key'];
     // warnings that were confirmed; the privacy statement itself has to be confirmed on this LoxBerry
     foreach (array('plates', 'unknown', 'tts') as $k) $cfg['consent'][$k] = isset($new['consent'][$k]) && is_numeric($new['consent'][$k]) ? (int)$new['consent'][$k] : 0;
+    // phones: those that are set up now stay as they are, so a locked one does not come back
+    if (isset($new['phones']) && empty($now['phones']['list'])) { $cfg['phones'] = kz_phones($new['phones']); $cfg['consent']['phones'] = isset($new['consent']['phones']) && is_numeric($new['consent']['phones']) ? (int)$new['consent']['phones'] : 0; }
+    if (empty($cfg['consent']['phones'])) $cfg['phones']['enabled'] = false;
     if (!$cfg['consent']['unknown']) $cfg['keep_unknown'] = false;
     if (!$cfg['consent']['tts']) $cfg['tts']['enabled'] = false;
 

@@ -71,6 +71,8 @@ Dass etwas abgegeben wurde, sieht das Plugin nicht; es schließt aus dem Anhalte
 
 **Schlechtwetter**: Ist bei Nebel, starkem Regen oder Schnee kein Kennzeichen lesbar, erscheint eine Fehlermeldung, und geparkte Autos bleiben solange „da“. Das Plugin schließt aus dem Bild auf das Wetter.
 
+**Handy-Seite** (Einstellungen, ab Werk aus): „Meine Autos“ zeigt am Handy, wer da ist, die letzten Fahrten und Zusteller, auf Wunsch Fotos und den Lichthupen-Test. Jedes Handy bekommt per QR-Code einen eigenen geheimen Link ohne LoxBerry-Anmeldung, einzeln sperrbar. Die Seite lässt sich als Symbol auf den Home-Bildschirm legen. Das Tor bewegt sie nie. Nur im Heimnetz oder über VPN verwenden, den LoxBerry nicht ins Internet stellen.
+
 **Sicherung**: Einstellungen und auf Wunsch das Protokoll als Datei herunterladen und wieder einspielen, Passwörter nur auf Wunsch. Vor jedem Update legt das Plugin selbst ein Backup der Einstellungen am LoxBerry an (die letzten fünf, mit Passwörtern) und bietet es an, wenn eine Kamera fehlt.
 
 **Garage**: Ein Auto, das von der Straße hereinfährt und verschwindet, gilt als da, bis es beim Wegfahren gesehen wird. Entschieden wird nach der Fahrtrichtung (Grundstück und Garage einzeichnen) und nach dem Kontakt am Garagentor.

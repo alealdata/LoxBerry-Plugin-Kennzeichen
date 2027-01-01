@@ -740,6 +740,7 @@ async function accessCard(el, open) {
     <h4>Mit dem Handy testen</h4>
     <p>Zeigt im Auto das Kamerabild, erklärt jeden Versuch und merkt sich, wo du stehen sollst. Getrennt für Dunkelheit, Scheinwerfer und Tageslicht.</p>
     <div class="kz-row"><a class="kz-btn" href="lichthupe.php${car ? "?car=" + car.id : ""}" target="_blank" rel="noopener">Testseite öffnen</a> <span><code>${esc(new URL("lichthupe.php", location.href).href)}</code>${cbtn(new URL("lichthupe.php", location.href).href)}</span></div>
+    <p><small>Ohne Anmeldung am Handy: <a href="index.php?tab=settings#s-phones">QR-Code anlegen</a> und dabei den Lichthupen-Test erlauben.</small></p>
     <h4>Schnelltest</h4>
     <div class="kz-form">${cams.length > 1 ? `<label>Kamera<select id="a-cam">${cams.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label>` : ""}
       <label>Videostrom<input id="a-video" placeholder="leer = selbst wählen (INSTAR, Shelly)"><small>rtsp://…, am besten der kleine Strom. Benutzer und Passwort kommen von der Kamera.</small></label></div>
@@ -1135,7 +1136,7 @@ function unlockPlates() {
 function consentTable() {
   const c = D.config, k = c.consent, when = t => t > 1 ? new Date(t * 1000).toLocaleString("de-AT") : "ja";
   const rows = [["Datenschutzerklärung", k.info.ts, `${k.info.user ? `Benutzer ${esc(k.info.user)}` : ""}${k.info.version ? `${k.info.user ? ", " : ""}Version ${esc(k.info.version)}` : ""}${k.info.mail ? ", per E-Mail gesendet" : ""}`, "info"],
-    ["Fremde Kennzeichen speichern", k.unknown, "", "unknown"], ["Kennzeichen bei Paketdiensten und eigenen Einträgen", k.plates, "", "plates"], ["Sprachausgabe über das Internet", k.tts, "", "tts"]]
+    ["Fremde Kennzeichen speichern", k.unknown, "", "unknown"], ["Kennzeichen bei Paketdiensten und eigenen Einträgen", k.plates, "", "plates"], ["Sprachausgabe über das Internet", k.tts, "", "tts"], ["Handy-Seite ohne Anmeldung", k.phones, "", "phones"]]
     .concat(c.cameras.filter(x => x.hide_skip).map(x => [`Ohne öffentliche Grenze: ${esc(x.name)}`, Number(x.hide_skip), "", "hide", x.id]))
     .concat(c.cameras.filter(x => x.hide_show && (x.hide || []).length).map(x => [`Öffentlicher Bereich sichtbar: ${esc(x.name)}`, Number(x.hide_show), "", "show", x.id]));
   return `<p>Gespeichert auf diesem LoxBerry, bleibt bei Updates erhalten.</p><table class="kz-table"><tr><th>Hinweis</th><th>Bestätigt</th><th></th><th></th></tr>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1] ? when(r[1]) : "nein"}</td><td>${r[2]}</td><td>${r[1] ? `<button class="kz-btn small ghost" type="button" data-undo="${r[3]}" data-cam="${esc(r[4] || "")}">Zurücknehmen</button>` : ""}</td></tr>`).join("")}</table>`;
@@ -1144,6 +1145,7 @@ const UNDO = { info: "Datenschutzerklärung zurücknehmen? Das Plugin holt dann 
   unknown: "Zurücknehmen? Das Speichern fremder Kennzeichen wird ausgeschaltet, gespeicherte werden aus Liste und Verlauf gelöscht.",
   plates: "Zurücknehmen? Neue Kennzeichen lassen sich dann nicht mehr eintragen. Schon eingetragene bleiben, bis du sie löschst.",
   tts: "Zurücknehmen? Die Sprachmitteilungen werden ausgeschaltet. Audiozonen und Texte bleiben eingetragen.",
+  phones: "Zurücknehmen? Alle Handys sind dann gesperrt. Sie bleiben eingetragen und gehen wieder, sobald du den Zugang einschaltest.",
   show: "Zurücknehmen? Der öffentliche Bereich wird wieder geschwärzt. Ältere Bilder im Protokoll zeigen ihn noch.",
   hide: "Zurücknehmen? Die Übersicht erinnert dich dann wieder an die fehlende öffentliche Grenze." };
 document.addEventListener("click", async e => {
@@ -1205,7 +1207,7 @@ async function autoBackups(el) {
 function backupBox(el, note) {
   el.innerHTML = `<h3>Sicherung <a class="kz-helplink" href="index.php?tab=help#h-backup">Hilfe</a></h3>${note || ""}
     <p>Sichert alle Einstellungen in eine Datei auf deinem Gerät: Kameras, Fahrzeuge, Bereiche, Zusteller, Sprachausgabe.</p>
-    <div class="kz-form">${check("b-journal", true, "Protokoll „Kommen & Gehen“ mitsichern (ohne Bilder)")}${check("b-secrets", false, "Kamerapasswörter und Schlüssel für Loxone mitsichern")}</div>
+    <div class="kz-form">${check("b-journal", true, "Protokoll „Kommen & Gehen“ mitsichern (ohne Bilder)")}${check("b-secrets", false, "Kamerapasswörter, Schlüssel für Loxone und Links der Handys mitsichern")}</div>
     <p><small><b>Datenschutzhinweis:</b> Die Datei enthält Kennzeichen und auf Wunsch, wann welches Auto da war. Bewahre sie sicher auf und gib sie nicht weiter. Passwörter stehen darin unverschlüsselt, wenn du sie mitsicherst.</small></p>
     <div class="kz-row"><button class="kz-btn" type="button" data-b="save">Sicherung herunterladen</button><button class="kz-btn ghost" type="button" data-b="pick">Sicherung einspielen</button><input type="file" accept=".json,application/json" hidden></div>
     ${D.restore_ts ? `<p>Zuletzt eingespielt: ${esc(since(D.restore_ts))} <button class="kz-btn small ghost" type="button" data-b="undo">Einspielen rückgängig</button><br><small>Stellt die Einstellungen von vorher wieder her, 7 Tage lang möglich.</small></p>` : ""}
@@ -1315,6 +1317,58 @@ async function adaptersTab() {
     if (a.ok) { D.config = a.config; toast("Gespeichert"); adaptersTab(); }
   }); });
 }
+const askPhones = () => askDialog("Handy-Seite ohne Anmeldung einschalten?", `<p>Der QR-Code enthält einen geheimen Link. <b>Wer den Link kennt und in deinem Netz ist, sieht ohne Passwort, wer wann kommt und geht.</b></p>
+    <ul><li>Gib den Link nicht weiter und fotografiere den QR-Code nicht. Jedes Handy bekommt einen eigenen.</li>
+    <li>Geht ein Handy verloren, sperre es hier mit „Löschen“ oder „Neuer Link“.</li>
+    <li>Sag es den Personen im Haushalt, deren Autos zu sehen sind.</li>
+    <li>Der Link ist nicht verschlüsselt (http). Mach den LoxBerry dafür nicht im Internet erreichbar, verwende unterwegs ein VPN.</li></ul>
+    <p>Das Tor lässt sich von der Handy-Seite aus nicht bewegen. Fremde Kennzeichen stehen dort nie in der Liste.</p>`, "Ich habe das gelesen und möchte die Handy-Seite verwenden", "Einschalten");
+// phones with a secret link of their own
+function phonesBox(el) {
+  const p = D.config.phones, may = (x, k, text) => `<label class="kz-check" style="white-space:nowrap"><input type="checkbox" data-may="${k}" ${x[k] ? "checked" : ""}> ${text}</label>`;
+  el.innerHTML = `<h3>Handys <a class="kz-helplink" href="index.php?tab=help#h-phone">Hilfe</a></h3>
+    <p>Die Seite „Meine Autos“ zeigt am Handy, wer da ist, die letzten Fahrten und die Zusteller. QR-Code scannen, fertig, ohne LoxBerry-Anmeldung. Das Tor bewegt sie nie.</p>
+    ${p.list.length ? `<div class="kz-form">${check("f-on", p.enabled, "Zugang für die Handys eingeschaltet")}</div>${p.enabled ? "" : `<p><span class="kz-badge warn">Alle Handys sind gesperrt</span></p>`}
+    <div style="overflow-x:auto"><table class="kz-table"><tr><th>Name</th><th>Erlaubt</th><th>Zuletzt benutzt</th><th></th></tr>${p.list.map(x => `<tr data-phone="${x.id}"><td><input data-name maxlength="40" value="${esc(x.name)}" aria-label="Name des Handys"></td><td>${may(x, "pics", "Fotos")}<br>${may(x, "test", "Lichthupen-Test")}</td><td>${x.used ? esc(since(x.used)) : "noch nie"}</td>
+      <td><div class="kz-row"><button class="kz-btn small" type="button" data-qr>QR-Code</button><button class="kz-btn small ghost" type="button" data-renew>Neuer Link</button><button class="kz-btn small danger" type="button" data-del>Löschen</button></div></td></tr>`).join("")}</table></div>
+    <p><small>Änderungen gelten sofort. Ohne „Fotos“ zeigt das Handy nur Namen und Zeiten. Der Lichthupen-Test zeigt das Livebild der Kamera, darauf können auch Personen und fremde Kennzeichen zu sehen sein.</small></p>` : ""}
+    <h4>Handy hinzufügen</h4><div class="kz-form"><label>Name<input id="f-name" maxlength="40" placeholder="z. B. Handy 1"></label>${check("f-pics", false, "Fotos zeigen")}${check("f-test", false, "Lichthupen-Test erlauben (mit Livebild)")}</div>
+    <div class="kz-row"><button class="kz-btn" type="button" id="f-add">Anlegen und QR-Code zeigen</button></div>`;
+  el.oninput = e => e.stopPropagation();                        // saved at once, so it does not count as an unsaved change of the page
+  const done = r => { if (r.ok) { D.config = r.config; phonesBox(el); } return r.ok; };
+  const ready = async () => agreed("phones") || ((await askPhones()) && (await agree("phones")));
+  const show = async (id, renew) => {
+    const r = await api("phone_link", { id, renew });
+    if (!done(r)) return;
+    const d = document.createElement("dialog"), name = (D.config.phones.list.find(x => x.id === id) || {}).name;
+    d.className = "kz-ask";
+    d.innerHTML = `<h3>QR-Code für ${esc(name)}</h3>${r.svg ? `<img alt="QR-Code mit dem Link für ${esc(name)}" style="display:block;width:min(260px,70vw);margin:0 auto;background:#fff" src="data:image/svg+xml;base64,${esc(r.svg)}">` : `<div class="kz-alert">Der QR-Code ließ sich nicht erzeugen (Paket „qrencode“ fehlt). Öffne den Link am Handy.</div>`}
+      <ol><li>Handy mit dem WLAN verbinden.</li><li>Kamera-App öffnen, auf den Code halten und den Link antippen.</li><li>Auf der Seite steht, wie sie als Symbol auf den Home-Bildschirm kommt.</li></ol>
+      <p><small>Der Link ist wie ein Schlüssel, gib ihn nicht weiter: <code>${esc(r.url)}</code></small></p>${D.config.phones.enabled ? "" : `<div class="kz-alert">Der Zugang für die Handys ist ausgeschaltet. Der Link geht erst, wenn du ihn einschaltest.</div>`}
+      <div class="kz-row"><button class="kz-btn" type="button" data-close>Fertig</button></div>`;
+    $("kz-app").appendChild(d);
+    d.querySelector("[data-close]").onclick = () => d.close();
+    d.onclose = () => d.remove();
+    d.showModal();
+  };
+  if ($("f-on")) $("f-on").onchange = async e => { const on = e.target.checked; if (on && !(await ready())) { e.target.checked = false; return; } if (!done(await api("phones_on", { on }))) e.target.checked = !on; else toast(on ? "Eingeschaltet" : "Alle Handys gesperrt"); };
+  el.querySelectorAll("[data-phone]").forEach(t => {
+    const id = Number(t.dataset.phone), x = p.list.find(q => q.id === id), q = s => t.querySelector(s);
+    const save = async () => { if (!(await ready())) return phonesBox(el); if (done(await api("save_phone", { id, name: q("[data-name]").value, pics: q("[data-may=pics]").checked, test: q("[data-may=test]").checked }))) toast("Gespeichert"); else phonesBox(el); };
+    q("[data-name]").onchange = save;
+    t.querySelectorAll("[data-may]").forEach(b => { b.onchange = save; });
+    q("[data-qr]").onclick = () => show(id);
+    q("[data-renew]").onclick = () => { if (confirm(`Neuen Link für „${x.name}“ erzeugen? Der bisherige gilt dann sofort nicht mehr, das Handy muss den QR-Code neu scannen.`)) show(id, true); };
+    q("[data-del]").onclick = async () => { if (confirm(`„${x.name}“ löschen? Der Link gilt dann sofort nicht mehr.`) && done(await api("delete_phone", { id }))) toast("Gelöscht"); };
+  });
+  $("f-add").onclick = async () => {
+    const name = $("f-name").value.trim(), pics = $("f-pics").checked, test = $("f-test").checked;
+    if (!name) { toast("Gib dem Handy einen Namen", true); $("f-name").focus(); return; }
+    if (!(await ready())) return;
+    const r = await api("save_phone", { id: 0, name, pics, test });
+    if (done(r)) { await show(Math.max(...r.config.phones.list.map(x => x.id))); }
+  };
+}
 function settingsTab() {
   const c = D.config, r = c.recognition, n = c.notify;
   const numf = (id, label, v, min, max, step, small) => `<label>${label}<input id="${id}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(v)}">${small ? `<small>${small}</small>` : ""}</label>`;
@@ -1355,6 +1409,7 @@ function settingsTab() {
   <div class="kz-card"><h3>Andere Plugins</h3><p>Abfallkalender, „Wo ist?“ und Shelly schaltest du bei <a href="index.php?tab=adapters">Adapter</a> ein.</p></div>
   <div class="kz-card"><h3>Benachrichtigungen (LoxBerry)</h3><div class="kz-form">${check("s-n", n.enabled, "Benachrichtigungen senden")}${check("s-ncam", n.camera, "Kamera nicht erreichbar")}${check("s-nwork", n.worker, "Erkennung gestört")}</div>
     <div class="kz-row"><button class="kz-btn" data-ssave>Speichern</button><button class="kz-btn small ghost" id="s-ntest">Testmeldung senden</button></div></div>
+  <div class="kz-card" id="s-phones"></div>
   <div class="kz-card" id="s-backup"></div>
   <div class="kz-card"><h3>Erkennung installieren</h3><p>Lädt rund 350 MB aus dem Internet und dauert einige Minuten. Geschieht bei der Installation des Plugins von selbst; hier nur nötig, wenn oben „fehlt“ oder „Fehler“ steht.</p>
     <div class="kz-row"><button class="kz-btn small ghost" id="s-setup" ${D.setup_running ? "disabled" : ""}>Erkennung installieren</button></div></div>
@@ -1407,6 +1462,8 @@ function settingsTab() {
     if (a.ok) { D.config = a.config; toast("Gespeichert"); fill(a.config.courier); }
   }; });
   backupBox($("s-backup"));
+  phonesBox($("s-phones"));
+  if (location.hash === "#s-phones") $("s-phones").scrollIntoView();
   $("s-ntest").onclick = async () => { const a = await api("notify_test"); if (a.ok) toast(a.message); };
   const log = async name => { const a = await api("log", { name }); if (a.ok) { const p = $("s-logtxt"); p.textContent = a.log || "(leer)"; p.scrollTop = p.scrollHeight; } };
   $("s-setup").onclick = async () => { const a = await api("setup"); if (a.ok) { $("s-setup").disabled = true; toast("Installation gestartet"); setTimeout(() => log("setup"), 3000); } };

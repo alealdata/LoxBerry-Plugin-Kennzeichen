@@ -20,6 +20,9 @@ function masked($cfg) {
     foreach ($cfg['cameras'] as &$c) $c['password'] = !empty($c['password']) ? '********' : '';
     unset($c);
     foreach ($cfg['cameras'] as &$c) if (!empty($c['focus']['password'])) $c['focus']['password'] = '********';
+    unset($c);
+    foreach ($cfg['phones']['list'] as &$p) { unset($p['key']); $p['used'] = (int)@filemtime(kz_phone_file($p['id'])); }      // the link only on request
+    unset($p);
     return $cfg;
 }
 function save($cfg) {
@@ -502,7 +505,7 @@ case 'unknown_clear':
 
 case 'save_consent':                                       // a privacy warning was read and confirmed
     $what = str_in($in, 'what', 20);
-    if (!in_array($what, array('info', 'plates', 'unknown', 'tts'), true)) fail('Unbekannter Hinweis');
+    if (!in_array($what, array('info', 'plates', 'unknown', 'tts', 'phones'), true)) fail('Unbekannter Hinweis');
     $off = !empty($in['off']);                             // taken back
     if ($what === 'info') {
         $user = isset($_SERVER['PHP_AUTH_USER']) ? $_SERVER['PHP_AUTH_USER'] : (isset($_SERVER['REMOTE_USER']) ? $_SERVER['REMOTE_USER'] : '');
@@ -521,6 +524,52 @@ case 'save_consent':                                       // a privacy warning 
     } else $cfg['consent'][$what] = $off ? 0 : time();
     if ($what === 'unknown' && $off) $cfg['keep_unknown'] = false;
     if ($what === 'tts' && $off) $cfg['tts']['enabled'] = false;
+    if ($what === 'phones' && $off) $cfg['phones']['enabled'] = false;
+    save($cfg);
+
+case 'phones_on':                                          // page for the phones without login, for all of them
+    if (!empty($in['on']) && empty($cfg['consent']['phones'])) fail('Zuerst den Hinweis bestätigen');
+    $cfg['phones']['enabled'] = !empty($in['on']);
+    save($cfg);
+
+case 'save_phone':                                         // new (id 0) or changed
+    $id = (int)str_in($in, 'id', 6);
+    $name = kz_phone_name(str_in($in, 'name', 60));
+    if ($name === '') fail('Name des Handys fehlt');
+    if (empty($cfg['consent']['phones'])) fail('Zuerst den Hinweis bestätigen');
+    $n = null;
+    foreach ($cfg['phones']['list'] as $k => $p) {
+        if ($p['id'] === $id) $n = $k;
+        elseif (mb_strtolower($p['name']) === mb_strtolower($name)) fail('Diesen Namen gibt es schon');
+    }
+    if ($id && $n === null) fail('Handy nicht gefunden');
+    if (!$id) {
+        if (count($cfg['phones']['list']) >= 10) fail('Höchstens 10 Handys');
+        $id = $cfg['phones']['list'] ? max(array_column($cfg['phones']['list'], 'id')) + 1 : 1;
+        $n = count($cfg['phones']['list']);
+        $cfg['phones']['list'][] = array('id' => $id, 'name' => $name, 'key' => bin2hex(random_bytes(16)));
+        if ($n === 0) $cfg['phones']['enabled'] = true;
+    }
+    $cfg['phones']['list'][$n] = array('id' => $id, 'name' => $name, 'key' => $cfg['phones']['list'][$n]['key'], 'pics' => !empty($in['pics']), 'test' => !empty($in['test']));
+    save($cfg);
+
+case 'phone_link':                                         // the link with its QR code; renew: the old one is void at once
+    $id = (int)str_in($in, 'id', 6);
+    foreach ($cfg['phones']['list'] as &$p) if ($p['id'] === $id) {
+        if (!empty($in['renew'])) {
+            $p['key'] = bin2hex(random_bytes(16));
+            if (!kz_save_config($cfg)) fail('Einstellungen nicht speicherbar');
+            @unlink(kz_phone_file($id));
+        }
+        $url = kz_phone_link($p);
+        out(array('ok' => true, 'url' => $url, 'svg' => base64_encode(kz_qr($url)), 'config' => masked($cfg)));
+    }
+    fail('Handy nicht gefunden');
+
+case 'delete_phone':
+    $id = (int)str_in($in, 'id', 6);
+    $cfg['phones']['list'] = array_values(array_filter($cfg['phones']['list'], function ($p) use ($id) { return $p['id'] !== $id; }));
+    @unlink(kz_phone_file($id));
     save($cfg);
 
 case 'save_unknown':                                       // the page has asked before switching on
@@ -601,6 +650,7 @@ case 'auto_restore':
     $um = umask(0077);
     if (file_put_contents(KZ_BEFORE . '.tmp', json_encode($cfg, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), LOCK_EX) === false || !rename(KZ_BEFORE . '.tmp', KZ_BEFORE)) fail('Bisherige Einstellungen nicht sicherbar, es wurde nichts verändert');
     umask($um);
+    if ($cfg['phones']['list']) { $new['phones'] = $cfg['phones']; $new['consent']['phones'] = $cfg['consent']['phones']; }      // a locked phone must not come back
     if (!kz_save_config($new)) fail('Einstellungen nicht speicherbar');
     kz_spots_clear();
     foreach (glob(KZ_RAM . '/{{last,preview,raw,flash,live}_,film/}*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);         // the hidden areas may be others now
@@ -615,6 +665,7 @@ case 'restore_undo':
     if (!isset($old['cameras'], $old['vehicles'])) fail('Frühere Einstellungen nicht gefunden');
     if (!kz_save_config($old)) fail('Einstellungen nicht speicherbar');
     @unlink(KZ_BEFORE);
+    $old = kz_config();
     kz_spots_clear();
     foreach (glob(KZ_RAM . '/{{last,preview,raw,flash,live}_,film/}*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);
     out(array('ok' => true, 'config' => masked($old)));

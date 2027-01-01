@@ -41,7 +41,7 @@ mkdir -p "$KEEP"
 if [ -f "$CFG" ]; then
     cp -p "$CFG" "$KEEP/kennzeichen.json" && echo "<OK> Einstellungen gesichert"
 fi
-for x in venv models events.json journal.json presence.json tune.json focus.json views.json lamps.json flash.json clear.json before_restore.json unknown.json suggest.json wrong.json waste.json pictures spots seen; do
+for x in venv models events.json journal.json presence.json tune.json focus.json views.json lamps.json flash.json clear.json before_restore.json unknown.json suggest.json wrong.json waste.json pictures spots seen phones; do
     [ -e "$DATA/$x" ] && { rm -rf "${KEEP:?}/$x"; mv "$DATA/$x" "$KEEP/$x"; }
 done
 exit 0
