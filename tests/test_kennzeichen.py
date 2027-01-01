@@ -1,4 +1,4 @@
-import json, os, sys, tempfile, threading, time, unittest
+import json, os, shutil, sys, tempfile, threading, time, types, unittest
 from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1008,13 +1008,14 @@ class Access(unittest.TestCase):
             c.flash = me = {"hits": [], "test": test}
             d.flash_event(c, me, {"type": "flash", "ts": now - at, "n": 2, "grey": False, "pos": list(pos), "rise": 60, "car": car, "road": road})
             return [k for k in ("open", "open_1", "close", "close_1") if c.vals.get(k)], d, c
+        # leaving without "close": the door is never opened (wish of the user)
         home, gone, away, came = [{"present": n, "since": now - s} for n, s in ((1, 9000), (0, 30), (0, 9000), (1, 20))]
         self.assertTrue(kz.has_contact({"watch": [{"kind": "state", "topic": "shelly/tor/contact"}]}))
         shut, up = ["close", "close_1"], ["open", "open_1"]
         for name, want, kw in (("steht davor", shut, {"p": home, "gates": [40]}), ("schon weg", shut, {"p": gone, "gates": [60]}), ("auf der Straße", shut, {"p": home, "gates": [40], "road": True}),
                                ("ohne Kontakt", shut, {"p": home, "gates": [], "contact": False}),
                                ("kommt", up, {"p": away, "gates": []}), ("kommt, Tor schon offen", up, {"p": away, "gates": [40]}), ("eben eingetroffen", up, {"p": came, "gates": [40]}),
-                               ("Tor nicht bewegt", up, {"p": home, "gates": [4000]}), ("nicht eingeschaltet", up, {"p": home, "gates": [40], "close": False}),
+                               ("Tor nicht bewegt", up, {"p": home, "gates": [4000]}), ("nicht eingeschaltet", [], {"p": home, "gates": [40], "close": False}),
                                ("noch in der Garage", [], {"p": home, "gates": [40], "pos": (.8, .8)}), ("Tor bewegt sich", [], {"p": home, "gates": [4]}), ("Tor danach bewegt", [], {"p": home, "gates": [40, 2], "at": 8}),
                                ("kein Kennzeichen", [], {"p": home, "gates": [40], "plate": False}), ("kein Auto", [], {"p": home, "gates": [40], "car": False}), ("Test", [], {"p": home, "gates": [40], "test": True}),
                                ("Ankunft auf der Straße", [], {"p": away, "gates": [40], "road": True}), ("Straße, aus", [], {"p": home, "gates": [40], "road": True, "close": False})):
@@ -1215,7 +1216,7 @@ class Access(unittest.TestCase):
         self.assertFalse(say(home, "not_home"))
         self.assertFalse(say(dict(home, value="garage"), "home"))
         self.assertEqual(kz.proofs.clean({"access": {"proofs": [None, {"name": "x"}, self.FOB], "mode": "quatsch"}})["proofs"], [self.FOB])
-        self.assertEqual(kz.proofs.clean({"access": "kaputt"}), {"flash": False, "output": False, "close": False, "mode": "all", "proofs": []})
+        self.assertEqual(kz.proofs.clean({"access": "kaputt"}), {"flash": False, "output": False, "close": False, "spot": False, "mode": "all", "proofs": []})
 
     def test_suggest(self):
         fob = '{"alias": "Enyaq", "is_online": 1}'
@@ -3085,6 +3086,208 @@ class History(unittest.TestCase):
         self.assertEqual([e["id"] for e in kz.read_json(kz.EVENTS_FILE)], [2, 1, 2])
 
 
+class Site(unittest.TestCase):
+    """test of the headlight flash with the page on the phone: each try is explained, the place is remembered for each kind of light"""
+    FOB = {"name": "Enyaq", "topic": "presence/aggregated/discovery/AA", "field": "is_online", "value": "1", "kind": "state"}
+
+    def setUp(self):
+        if os.path.exists(kz.FLASH_FILE):
+            os.remove(kz.FLASH_FILE)
+        self.addCleanup(lambda: os.path.exists(kz.FLASH_FILE) and os.remove(kz.FLASH_FILE))
+        self.d, self.c = Access.make(self, "any", [self.FOB])
+        self.made, self.photos, me = [], [], self
+        self.d.cfg["pictures"] = {"days": 7}
+        live = os.path.join(kz.RAMDIR, "live_einfahrt.jpg")
+
+        def shot(req, *a):
+            self.photos.append(req["out"])
+            shutil.copyfile(req["file"], req["out"])
+            return {"ok": True}
+
+        class Now:                                             # no second thread in the test
+            def __init__(self, target, args=(), daemon=None): self.go = lambda: target(*args)
+            def start(self): self.go()
+
+        class Watcher:
+            def __init__(self, cam, seconds, out, on_event, flash=True, folder="", places=(), road=False, more=None):
+                with open(live, "wb") as f:
+                    f.write(b"x")
+                self.on = True; me.made.append(dict(more, road=road, seconds=seconds))
+            def alive(self): return self.on
+            def longer(self, s, flash=False): pass
+            def tell(self, **kw): pass
+            def stop(self): self.on = False
+        for x in (mock.patch.object(kz, "Watcher", Watcher), mock.patch.object(self.d.worker, "installed", lambda: True), mock.patch.object(kz.tune, "colour", lambda ts: "day"),
+                  mock.patch.object(self.d.worker, "call", shot), mock.patch.object(kz.threading, "Thread", Now)):
+            x.start()
+            self.addCleanup(x.stop)
+
+    def light(self, **kw):
+        self.d.flash_event(self.c, self.c.flash, dict({"type": "flash", "ts": time.time(), "n": 2, "grey": False, "pos": [.5, .5], "rise": 90, "dark": .2, "car": False, "road": False}, **kw))
+        return self.c.flash["tries"][-1]
+
+    def plate(self, x=.5):
+        self.d.plate_seen(self.c, 1, types.SimpleNamespace(last=(x, .5), width=.05))
+
+    def test_tries(self):
+        self.d.flash_site("einfahrt", "1 open")
+        self.assertEqual((self.made[-1]["seconds"], self.made[-1]["road"], self.made[-1]["dark"]), (kz.FLASH_SITE_S, True, .9))
+        self.assertIn("live_", self.made[-1]["live"])
+        self.d.on_value(self.FOB["topic"], '{"is_online": 1}', False)
+        t = self.light()
+        self.assertEqual((t["bright"], t["place"], t["plate"], t["ok"]), (True, False, False, False))          # nobody knows whose light it is
+        self.plate()                                                                        # read a moment after the flash
+        self.assertEqual((t["place"], t["allowed"], t["ok"]), (True, True, True))
+        s = self.d.flash_state("einfahrt")
+        self.assertEqual((s["spots"]["1 open"]["day"]["pos"], s["spots"]["1 open"]["day"]["plate"]), ([.5, .5], [.5, .5, .05]))
+        self.assertEqual((s["lights"]["day"]["best"], s["lights"]["dark"]["best"]), ({"need": 67, "gap": 45}, None))
+        t = self.light(rise=33, weak=True, need=45, grey=True)
+        self.assertEqual((t["light"], t["bright"], t["ok"]), ("dark", False, False))
+        self.assertFalse(self.light(road=True)["place"])
+        self.assertEqual([self.c.vals.get(k, 0) for k in ("open", "close")], [0, 0])        # a test never moves the door
+        self.assertEqual([e for e in kz.read_json(kz.JOURNAL_FILE, []) or [] if e["event"] == "flash"], [])
+        name = os.path.join(kz.SPOT_DIR, "einfahrt_1_open_day.jpg")                         # a picture of how the car stood
+        self.assertEqual(self.photos, [name])
+        self.assertTrue(s["spots"]["1 open"]["day"]["pic"])
+        self.d.flash_all = None                                                             # after a restart
+        self.assertIn("1 open", self.d.flash_state("einfahrt")["spots"])
+        self.d.flash_set("einfahrt", False, "1 open")
+        self.assertEqual(self.d.flash_state("einfahrt")["spots"], {})
+        self.assertFalse(os.path.exists(name))
+
+    def test_stop(self):
+        self.d.flash_site("einfahrt", "1 close")
+        me = self.c.flash
+        self.d.flash_stop("einfahrt")
+        self.d.flash_event(self.c, me, {"type": "end", "error": "Videoauswertung abgebrochen", "fps": 0})
+        self.assertEqual((self.c.flash["running"], self.c.flash["error"], self.c.watcher.alive()), (False, "", False))
+        for bad in ("1", "9 open", "x open", "1 open; rm"):
+            n = len(self.made)
+            self.d.flash_site("einfahrt", bad)
+            self.assertEqual(len(self.made), n)
+
+    def test_values(self):
+        """own values for one kind of light count in everyday life, too"""
+        self.d.flash_set("einfahrt", True, "day need=95,gap=10")
+        self.assertEqual(self.d.flash_state("einfahrt")["lights"]["day"]["now"], {"need": 95, "gap": 20})
+        self.assertEqual(self.d.flash_loosest("einfahrt"), {"strong": 45, "dark": .7})
+        me = self.c.flash = {"hits": []}
+        flash = {"type": "flash", "ts": time.time(), "n": 2, "grey": False, "pos": [.5, .5], "rise": 90, "dark": .1, "car": True}
+        self.d.flash_event(self.c, me, flash)
+        self.assertEqual(me["hits"], [])
+        self.d.flash_event(self.c, me, dict(flash, grey=True))                              # in the dark the usual values count
+        self.assertEqual(len(me["hits"]), 1)
+        self.d.flash_event(self.c, me, dict(flash, rise=99, dark=.3))
+        self.assertEqual(len(me["hits"]), 1)
+        self.d.flash_set("einfahrt", True, "day")
+        self.assertFalse(self.d.flash_state("einfahrt")["lights"]["day"]["own"])
+
+
+class Why(unittest.TestCase):
+    """why the door does not move: many lights at different places, wrong place, leaving; and what is kept of lights that did not count"""
+    FOB = Site.FOB
+    # 2027-01-01 from 01:41:25, something small in front of the lens in the grey night picture: seconds, place
+    NIGHT = ((0, .657, .471), (8, .892, .277), (42, .508, .877), (51, .358, .777), (99, .299, .693), (108, .434, .564), (120, .257, .914), (131, .881, .335))
+
+    def setUp(self):
+        Site.setUp(self)
+        self.now, self.told, self.said = time.time(), [], []
+        for x in (mock.patch.object(kz.time, "time", lambda: self.now), mock.patch.object(kz, "notify", lambda t, *a: self.told.append(t))):
+            x.start()
+            self.addCleanup(x.stop)
+        for folder in (kz.SEEN_DIR, kz.HIT_DIR):
+            shutil.rmtree(folder, ignore_errors=True)
+        with open(os.path.join(kz.RAMDIR, "flash_einfahrt.jpg"), "wb") as f:
+            f.write(b"x")
+        self.d.speak = lambda *a: a[0] == "blocked" and self.said.append(a[:3])
+        self.c.flash = {"hits": []}
+        self.a = self.d.cfg["vehicles"][0]["access"]
+
+    def flash(self, pos=(.5, .5), plate=True, **kw):
+        if plate:
+            self.c.near[1] = self.now
+        self.d.flash_event(self.c, self.c.flash, dict({"type": "flash", "ts": self.now, "n": 2, "grey": True, "pos": list(pos), "rise": 99, "dark": .1, "car": True}, **kw))
+        return self.c.vals["flash_why"], self.c.vals.get("open", 0)
+
+    def fob(self):
+        for near in (0, 1):
+            self.d.on_value(self.FOB["topic"], '{"is_online": %d}' % near, False)
+            self.d.proof_state(self.d.cfg["vehicles"][0])                                   # the service looks every two seconds
+            self.now += 300 * (1 - near)
+
+    def test_flurry(self):
+        self.fob()
+        start = self.now
+        for s, x, y in self.NIGHT:
+            self.now = start + s
+            self.flash((x, y), plate=False)
+        self.assertEqual((len(self.told), self.c.locked > self.now), (1, True))
+        self.assertEqual(self.flash(), (15, 0))                                             # even with plate and fob
+        self.assertIn("Gesperrt", self.c.texts["flash_text"])
+        self.assertEqual(self.said[-1], ("blocked", "Enyaq", kz.WHY["flurry"][1]))
+        self.now += kz.FLURRY_LOCK_S + 1
+        self.c.presence[1] = {"present": 1, "since": self.now - 5}
+        self.fob()
+        self.assertEqual(self.flash(), (1, 1))
+        self.now += 11
+        self.d.release(self.c)
+        self.assertEqual(self.c.vals["flash_why"], 0)
+
+    def test_same_place(self):
+        """somebody who tries again and again in the same place is not locked out"""
+        self.fob()
+        for i in range(8):
+            self.now += 5
+            self.flash((.5 + i * .01, .5))
+        self.assertEqual((self.c.locked, self.told), (0, []))
+
+    def test_place(self):
+        self.fob()
+        self.a["spot"] = True
+        self.assertEqual(self.flash(), (13, 0))
+        self.d.flash_data("einfahrt")["spots"] = {"1 open": {"day": {"ts": 1, "pos": [.5, .5], "plate": None, "rise": 90, "dark": .1}}}
+        self.assertEqual(self.flash((.8, .3)), (12, 0))
+        self.assertEqual(self.flash((.55, .52)), (1, 1))
+        row = kz.read_json(kz.JOURNAL_FILE)
+        self.assertEqual([(e["sent"], e.get("why")) for e in row], [(True, None), (False, kz.WHY["place"][1]), (False, kz.WHY["unknown_place"][1])])
+
+    def test_reasons(self):
+        self.assertEqual(self.flash(), (11, 0))                                             # no proof
+        self.c.presence[1] = {"present": 1, "since": self.now - 9000}
+        self.d.proofs.check = lambda p, now=None: (True, "")
+        self.assertEqual(self.flash(), (14, 0))                                             # drives away
+        self.c.presence[1] = {"present": 0, "since": self.now - 9000}
+        self.a["output"] = False
+        self.said.clear()
+        self.assertEqual((self.flash(), self.said), ((16, 0), []))
+        self.a["output"] = True
+        self.assertEqual(self.flash(), (1, 1))
+        self.assertEqual(self.flash()[0], 17)
+
+    def test_seen(self):
+        """a light without an own car is kept with its picture for three days; only with a fob that has just come it is told"""
+        self.flash(plate=False)
+        self.flash((.52, .5), plate=False, car=False)
+        self.now += kz.FLASH_S + 1
+        self.d.match_flash(self.c)
+        self.assertEqual((self.c.vals["flash_why"], self.said), (0, []))
+        self.fob()
+        self.flash(plate=False)
+        self.now += kz.FLASH_S + 1
+        self.d.match_flash(self.c)
+        self.assertEqual((self.c.vals["flash_why"], self.said), (10, [("blocked", "Enyaq", "Kennzeichen fehlt")]))
+        while not self.d.photo_q.empty():
+            self.d.seen_photo(*self.d.photo_q.get())
+        rows = self.d.flash_state("einfahrt")["seen"]
+        self.assertEqual([(r["why"], r["pic"]) for r in rows], [("Enyaq: Kennzeichen fehlt", 1), ("Kein Auto an dieser Stelle", 1), ("Kein eigenes Auto", 1)])
+        self.assertEqual((len(os.listdir(kz.SEEN_DIR)), os.listdir(kz.HIT_DIR)), (3, []))
+        self.now += kz.SEEN_S
+        self.d.seen_tidy()
+        self.assertEqual((os.listdir(kz.SEEN_DIR), self.d.flash_state("einfahrt")["seen"]), ([], []))
+        self.d.cfg["pictures"]["days"] = 0                                                  # the user wants no pictures
+        self.assertEqual(self.d.hit_file(self.c), "")
+
+
 class Coming(unittest.TestCase):
     """headlight flash without the camera having read the plate, pictures for entries made by the fob, light instead of a turned camera"""
     FOB = {"name": "Enyaq", "topic": "presence/aggregated/discovery/AA", "field": "is_online", "value": "1", "kind": "state"}
@@ -3100,7 +3303,7 @@ class Coming(unittest.TestCase):
         self.asked, me = [], self
 
         class Watcher:
-            def __init__(self, cam, seconds, out, on_event, flash=True, folder="", places=(), road=False): self.on = True; me.asked.append(("new", seconds))
+            def __init__(self, cam, seconds, out, on_event, flash=True, folder="", places=(), road=False, more=None): self.on = True; me.asked.append(("new", seconds))
             def alive(self): return self.on
             def longer(self, s, flash=False): me.asked.append(("longer", s) + (("flash",) if flash else ()))
             def stop(self): self.on = False

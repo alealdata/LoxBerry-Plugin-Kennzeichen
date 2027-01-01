@@ -1,12 +1,15 @@
 """Serves the web UI with a fake ajax.php for a browser check: python tests/ui_server.py <plugin dir> [port] [picture] [--empty]
 --empty starts without cameras and vehicles (first setup); saving works in memory."""
-import json, os, sys, time
+import json, os, re, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 WRONG = {}
 FL = {"ts": 0}
 TU = {}
+ST = {"ts": 0}                 # test with the phone
+SITE = {"sky": "day", "locked": 1798800000, "seen": [{"k": "1798767000_aaaaaaaa", "ts": 1798767000, "light": "dark", "pos": [.3, .7], "rise": 125, "dark": .08, "why": "Kein eigenes Auto", "pic": 1}, {"k": "1798767100_bbbbbbbb", "ts": 1798767100, "light": "day", "pos": [.3, .7], "rise": 66, "dark": .68, "why": "<b>Enyaq</b>: Kennzeichen fehlt", "pic": 0}], "lights": {"dark": {"now": {"need": 45, "gap": 70}, "own": False, "best": {"need": 72, "gap": 40}, "ts": 1798769960}, "light": {"now": {"need": 45, "gap": 70}, "own": False, "best": None, "ts": 0}, "day": {"now": {"need": 60, "gap": 50}, "own": True, "best": {"need": 60, "gap": 50}, "ts": 1798769960}},
+        "spots": {"1 open": {"dark": {"ts": 1798769960, "pos": [.6, .5], "plate": [.55, .6, .06], "rise": 96, "dark": .1, "pic": 5}}}}
 EMPTY = "--empty" in sys.argv
 if EMPTY:
     sys.argv.remove("--empty")
@@ -52,6 +55,9 @@ class H(BaseHTTPRequestHandler):
             return self.send("<!doctype html><meta charset=utf-8><meta name=viewport content=width=device-width><body><link rel=stylesheet href=ui.css><div id=kz-app><div id=kz-status></div><div id=kz-root></div></div><div id=kz-toast></div>"
                              "<script>window.onerror=function(m,s,l){document.title='JSERR '+m+' @'+l};const TAB=%s;const TRIGGER_BASE='http://lb/plugins/kennzeichen/trigger.php';"
                              "const MINISERVERS={'1':{name:'MS Haus',ip:'192.168.1.5'}};const PLUGIN_VERSION='0.4.0';</script><script src=ui.js></script>" % json.dumps(tab), "text/html; charset=utf-8")
+        if p.path == "/lichthupe.php":
+            page = open(os.path.join(WEB, "lichthupe.php"), encoding="utf-8").read().split("?>", 1)[1]
+            return self.send(re.sub(r"<\?=.*?\?>", "1", page, flags=re.S), "text/html; charset=utf-8")
         if p.path == "/ajax.php" and PIC and "ffffffff" not in p.query:
             return self.send(open(PIC, "rb").read(), "image/jpeg")
         f = os.path.join(WEB, os.path.basename(p.path))
@@ -77,6 +83,13 @@ class H(BaseHTTPRequestHandler):
             if FL["ts"]:
                 age = now - FL["ts"]
                 r["state"]["cameras"]["einfahrt"]["flash"] = {"running": age < 5, "ready": age > 1, "test": True, "ts": FL["ts"], "hits": [{"ts": now, "n": 2, "grey": False}] if age > 2 else [], "fps": 14.8, "error": "", **({"mail": "wait" if age < 7 else "sent"} if FL.get("mail") else {})}
+            r["state"]["cameras"]["einfahrt"]["flash_site"] = SITE
+            if ST["ts"]:                                       # first try fails, the second one passes
+                age, on = now - ST["ts"], not ST.get("off")
+                t = {"ts": now - 2, "n": 2, "light": "dark", "rise": 38, "dark": .12, "pos": [.62, .5], "car": True, "road": False, "bright": False, "short": True, "place": True, "garage": False, "plate": False, "allowed": False, "limit": {"need": 45, "gap": 70}, "ok": False, "proofs": [{"name": "<b>Taster</b>", "ok": False, "why": "nicht gedrückt"}]}
+                good = dict(t, rise=96, bright=True, plate=True, allowed=True, ok=True, proofs=[])
+                r["state"]["cameras"]["einfahrt"]["flash"] = {"running": on and age < 40, "ready": age > 2, "test": True, "ts": ST["ts"], "until": ST["ts"] + 40, "fps": 11.4, "error": "", "hits": [], "site": {"vehicle": ST["vehicle"], "kind": ST["kind"]},
+                                                              "tries": [good] if age > 14 else [t] if age > 7 else [], **({"plate": {"ts": now, "at": [.55, .6, .06]}} if age > 10 else {})}
             if EMPTY:
                 r["events"] = []
                 s = r["state"]["cameras"]["einfahrt"]
@@ -132,8 +145,21 @@ class H(BaseHTTPRequestHandler):
                                       {"group": "Person anwesend", "name": "<b>Alex</b>", "topic": "p/alex", "field": "anwesend", "value": "1", "kind": "state", "now": False}]}
         elif a == "save_access":
             print(json.dumps(q, ensure_ascii=False), flush=True)
-            next(v for v in CFG["vehicles"] if v["id"] == q["id"])["access"] = {k: q[k] for k in ("flash", "output", "close", "mode", "proofs")}
+            next(v for v in CFG["vehicles"] if v["id"] == q["id"])["access"] = {k: q[k] for k in ("flash", "output", "close", "spot", "mode", "proofs")}
             r = {"ok": True, "config": CFG}
+        elif a in ("flash_site", "flash_stop", "flash_own", "flash_forget", "flash_clear"):
+            print(json.dumps(q), flush=True)
+            if a == "flash_site":
+                ST.clear()
+                ST.update(ts=now, vehicle=q["vehicle"], kind=q["kind"])
+            elif a == "flash_stop":
+                ST["off"] = True
+            elif a == "flash_clear":
+                SITE["seen"] = []
+            elif a == "flash_forget":
+                SITE["spots"].pop("%s %s" % (q["vehicle"], q["kind"]), None)
+            else:
+                SITE["lights"][q["mode"]].update(now={"need": int(q.get("need", 45)), "gap": int(q.get("gap", 70))}, own="need" in q)
         elif a == "flash_test":
             print(json.dumps(q), flush=True)
             FL.update(ts=now, mail=q.get("mail"))

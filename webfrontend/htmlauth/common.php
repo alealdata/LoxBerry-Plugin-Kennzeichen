@@ -200,4 +200,10 @@ function kz_areas($list) {
     return array_slice(array_values($out), 0, 6);
 }
 
+// pictures of the places for the headlight flash: all, of one camera or of one vehicle
+function kz_spots_clear($camera = '*', $vehicle = '*') {
+    foreach (glob(LBPDATADIR . "/spots/{$camera}_{$vehicle}_{open,close}_{dark,light,day}.jpg", GLOB_BRACE) ?: array() as $f) @unlink($f);
+    if ($vehicle === '*') foreach (glob(LBPDATADIR . '/seen/*.jpg') ?: array() as $f) @unlink($f);      // lights that did not count
+}
+
 function h($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }

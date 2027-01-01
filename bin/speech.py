@@ -23,6 +23,7 @@ EVENTS = {
     "stopped": "{name} ist da", "delivered": "{name} hat etwas zugestellt", "passed": "{name} ist vorbeigefahren, heute ist nichts dabei",
     "here": "{kategorie}: {name} ist da", "gone": "{kategorie}: {name} war da",
     "unknown": "Ein unbekanntes Fahrzeug ist in der Einfahrt",
+    "blocked": "Das Tor bleibt zu. {grund}",
     "waste": "Morgen wird abgeholt: {name}. Bitte hinausstellen", "waste_done": "Die Müllabfuhr war da. Die Tonne kann herein",
 }
 
@@ -63,7 +64,7 @@ def compose(template, event, name="", category="", plate_list=()):
     key = plates.normalize(name)
     if key and any(key == plates.normalize(p) for p in plate_list if p):
         name = "Ein eingetragenes Fahrzeug"
-    text = (template or EVENTS[event]).replace("{name}", str(name)).replace("{kategorie}", str(category or "Besuch"))
+    text = (template or EVENTS[event]).replace("{name}", str(name)).replace("{kategorie}", str(category or "Besuch")).replace("{grund}", str(category))
     text = text.replace("{zeit}", time.strftime("%H:%M"))
     return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f|/\\<>%#?&]", " ", text)).strip()[:MAX_TEXT]        # "|" would choose a language
 

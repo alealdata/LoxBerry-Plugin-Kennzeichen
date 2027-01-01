@@ -32,11 +32,11 @@ $post = $_SERVER['REQUEST_METHOD'] === 'POST' && stripos(isset($_SERVER['CONTENT
 $in = $post ? json_decode((string)file_get_contents('php://input'), true) : $_GET;
 if (!is_array($in)) $in = array();
 $action = str_in($in, 'action');
-if (!$post && !in_array($action, array('image', 'event_image', 'template', 'journal_csv'), true)) fail('Nur per POST');
+if (!$post && !in_array($action, array('image', 'event_image', 'spot_image', 'seen_image', 'template', 'journal_csv'), true)) fail('Nur per POST');
 if (kz_updating()) out(array('ok' => false, 'updating' => true, 'error' => 'Das Plugin wird gerade aktualisiert. Bitte warte, bis das Update fertig ist'));
 $cfg = kz_config();
 
-if (!empty($cfg['consent']['ask']) && in_array($action, array('picture', 'try', 'flash_test', 'trigger', 'discover', 'speech_test', 'onvif_test', 'focus_test', 'focus', 'tune'), true)) fail('Zuerst die Datenschutzerklärung bestätigen');
+if (!empty($cfg['consent']['ask']) && in_array($action, array('picture', 'try', 'flash_test', 'flash_site', 'trigger', 'discover', 'speech_test', 'onvif_test', 'focus_test', 'focus', 'tune'), true)) fail('Zuerst die Datenschutzerklärung bestätigen');
 
 define('KZ_BEFORE', LBPDATADIR . '/before_restore.json');       // settings before a backup was brought back; for a week
 if (file_exists(KZ_BEFORE) && time() - filemtime(KZ_BEFORE) > 7 * 86400) @unlink(KZ_BEFORE);
@@ -143,7 +143,8 @@ case 'save_hide':                                          // public areas as po
         if (!$same) { $c['hide'] = $areas; $c['hide_ask'] = false; $c['hide_skip'] = $areas || !empty($in['undo']) ? 0 : time(); if (!$areas) $c['hide_show'] = 0; }
         $old = $same && isset($c['hide_views']) && is_array($c['hide_views']) ? $c['hide_views'] : array();
         $c['hide_views'] = $view && !empty($c['hide']) ? array_slice(array_merge($old, array($view)), -6) : $old;
-        if (!$same) foreach (array('last', 'preview', 'flash', 'raw') as $k) @unlink(KZ_RAM . "/{$k}_{$c['id']}.jpg");
+        if (!$same) kz_spots_clear($c['id']);
+        if (!$same) foreach (array('last', 'preview', 'flash', 'raw', 'live') as $k) @unlink(KZ_RAM . "/{$k}_{$c['id']}.jpg");
     }
     unset($c);
     save($cfg);
@@ -152,7 +153,8 @@ case 'save_hide_show':                                     // the public area st
     foreach ($cfg['cameras'] as &$c) if ($c['id'] === str_in($in, 'id', 20)) {
         if (!empty($in['on']) && empty($c['hide'])) fail('Zuerst die öffentliche Grenze festlegen');
         $c['hide_show'] = !empty($in['on']) ? time() : 0;
-        foreach (array('last', 'preview', 'flash', 'raw') as $k) @unlink(KZ_RAM . "/{$k}_{$c['id']}.jpg");
+        kz_spots_clear($c['id']);
+        foreach (array('last', 'preview', 'flash', 'raw', 'live') as $k) @unlink(KZ_RAM . "/{$k}_{$c['id']}.jpg");
     }
     unset($c);
     save($cfg);
@@ -241,7 +243,7 @@ case 'save_access':                                        // headlight flash an
     if (!in_array($mode, array('all', 'any', 'one', 'plate'), true)) $mode = 'all';
     if ($mode !== 'plate' && !$list && (!empty($in['output']) || !empty($in['close']))) fail('Für diese Freigabe mindestens einen Nachweis wählen');
     $found = false;
-    foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $id) { $o['access'] = array('flash' => !empty($in['flash']), 'output' => !empty($in['output']), 'close' => !empty($in['close']), 'mode' => $mode, 'proofs' => $list); $found = true; }
+    foreach ($cfg['vehicles'] as &$o) if ((int)$o['id'] === $id) { $o['access'] = array('flash' => !empty($in['flash']), 'output' => !empty($in['output']), 'close' => !empty($in['close']), 'spot' => !empty($in['spot']), 'mode' => $mode, 'proofs' => $list); $found = true; }
     unset($o);
     if (!$found) fail('Fahrzeug nicht gefunden');
     save($cfg);
@@ -295,7 +297,7 @@ case 'save_tts':                                           // spoken messages
     $events = array();
     foreach ($rows('events') as $e) {
         $ev = str_in($e, 'event', 20);
-        if (!in_array($ev, array('arrived', 'left', 'stopped', 'delivered', 'passed', 'here', 'gone', 'unknown', 'waste', 'waste_done'), true)) fail('Unbekannte Meldung');
+        if (!in_array($ev, array('arrived', 'left', 'stopped', 'delivered', 'passed', 'here', 'gone', 'unknown', 'waste', 'waste_done', 'blocked'), true)) fail('Unbekannte Meldung');
         $events[] = array('event' => $ev, 'zones' => array_values(array_filter($ints(isset($e['zones']) ? $e['zones'] : array(), 999), function ($n) use ($ids) { return isset($ids[$n]); })), 'text' => str_in($e, 'text', 160));
     }
     $q = isset($s['quiet']) && is_array($s['quiet']) ? $s['quiet'] : array();
@@ -381,8 +383,31 @@ case 'proofs':
 case 'flash_test':
     out(kz_cli(empty($in['mail']) ? 'flash-test' : 'flash-mail', array('camera' => str_in($in, 'id', 20)), 10));
 
+case 'flash_site':                                         // page on the phone
+    $v = null;
+    foreach ($cfg['vehicles'] as $o) if ((int)$o['id'] === (int)str_in($in, 'vehicle', 8)) $v = $o;
+    if (!$v) fail('Fahrzeug nicht gefunden');
+    if (empty($v['access']['flash'])) fail('Zuerst beim Fahrzeug die Lichthupe einschalten (Reiter Fahrzeuge)');
+    out(kz_cli('flash-site', array('camera' => str_in($in, 'id', 20), 'values' => (int)$v['id'] . (str_in($in, 'kind') === 'close' ? ' close' : ' open')), 10));
+
+case 'flash_stop':
+    out(kz_cli('flash-stop', array('camera' => str_in($in, 'id', 20)), 10));
+
+case 'flash_forget':
+    out(kz_cli('flash-forget', array('camera' => str_in($in, 'id', 20), 'values' => (int)str_in($in, 'vehicle', 8) . (str_in($in, 'kind') === 'close' ? ' close' : ' open')), 10));
+
+case 'flash_clear':                                        // pictures and rows of lights that did not count
+    out(kz_cli('flash-clear', array('camera' => str_in($in, 'id', 20)), 10));
+
+case 'flash_own':                                          // values for one kind of light; without values the usual ones again
+    $mode = str_in($in, 'mode');
+    if (!in_array($mode, array('dark', 'light', 'day'), true)) fail('Unbekannt');
+    if (isset($in['need'], $in['gap'])) $mode .= ' need=' . (int)num($in['need'], 30, 150, 'Helligkeit') . ',gap=' . (int)num($in['gap'], 20, 90, 'Restlicht');
+    out(kz_cli('flash-own', array('camera' => str_in($in, 'id', 20), 'values' => $mode), 10));
+
 case 'delete_vehicle':
     $id = (int)$in['id'];
+    kz_spots_clear('*', $id);
     $cfg['vehicles'] = array_values(array_filter($cfg['vehicles'], function ($o) use ($id) { return (int)$o['id'] !== $id; }));
     save($cfg);
 
@@ -550,7 +575,8 @@ case 'restore':
     }
     umask($um);
     if (!kz_save_config($new)) fail('Einstellungen nicht speicherbar');
-    foreach (glob(KZ_RAM . '/{{last,preview,raw,flash}_,film/}*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);         // the hidden areas may be others now
+    kz_spots_clear();
+    foreach (glob(KZ_RAM . '/{{last,preview,raw,flash,live}_,film/}*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);         // the hidden areas may be others now
     out(array('ok' => true, 'config' => masked($new), 'missing' => $missing));
 
 case 'auto_backups':                                       // made on this LoxBerry before every update (preupgrade.sh)
@@ -576,7 +602,8 @@ case 'auto_restore':
     if (file_put_contents(KZ_BEFORE . '.tmp', json_encode($cfg, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), LOCK_EX) === false || !rename(KZ_BEFORE . '.tmp', KZ_BEFORE)) fail('Bisherige Einstellungen nicht sicherbar, es wurde nichts verändert');
     umask($um);
     if (!kz_save_config($new)) fail('Einstellungen nicht speicherbar');
-    foreach (glob(KZ_RAM . '/{{last,preview,raw,flash}_,film/}*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);         // the hidden areas may be others now
+    kz_spots_clear();
+    foreach (glob(KZ_RAM . '/{{last,preview,raw,flash,live}_,film/}*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);         // the hidden areas may be others now
     out(array('ok' => true, 'config' => masked(kz_config())));
 
 case 'auto_clear':
@@ -588,7 +615,8 @@ case 'restore_undo':
     if (!isset($old['cameras'], $old['vehicles'])) fail('Frühere Einstellungen nicht gefunden');
     if (!kz_save_config($old)) fail('Einstellungen nicht speicherbar');
     @unlink(KZ_BEFORE);
-    foreach (glob(KZ_RAM . '/{{last,preview,raw,flash}_,film/}*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);
+    kz_spots_clear();
+    foreach (glob(KZ_RAM . '/{{last,preview,raw,flash,live}_,film/}*.jpg', GLOB_BRACE) ?: array() as $f) @unlink($f);
     out(array('ok' => true, 'config' => masked($old)));
 
 case 'journal_csv':
@@ -612,6 +640,22 @@ case 'journal_csv':
 case 'picture':
     out(kz_cli('picture', array('camera' => str_in($in, 'id', 20), 'recognize' => empty($in['recognize']) ? '0' : '1', 'raw' => empty($in['raw']) ? '0' : '1'), 75));
 
+case 'seen_image':
+    $p = LBPDATADIR . '/seen/' . str_in($in, 'k', 30) . '.jpg';
+    if (!preg_match('#/seen/\d{1,12}_[0-9a-f]{8}\.jpg$#D', $p) || !is_file($p)) { http_response_code(404); exit; }
+    header('Content-Type: image/jpeg');
+    header('Cache-Control: no-store');
+    readfile($p);
+    exit;
+
+case 'spot_image':                                         // how the car has to stand
+    $p = LBPDATADIR . '/spots/' . str_in($in, 'id', 20) . '_' . (int)str_in($in, 'vehicle', 8) . '_' . str_in($in, 'kind', 5) . '_' . str_in($in, 'light', 5) . '.jpg';
+    if (!preg_match('#/spots/[a-z0-9_]{1,20}_\d{1,8}_(open|close)_(dark|light|day)\.jpg$#D', $p) || !is_file($p)) { http_response_code(404); exit; }
+    header('Content-Type: image/jpeg');
+    header('Cache-Control: no-store');
+    readfile($p);
+    exit;
+
 case 'event_image':
     $n = str_in($in, 'name', 40);
     $p = LBPDATADIR . '/pictures/' . $n;
@@ -623,7 +667,7 @@ case 'event_image':
 
 case 'image':
     $id = str_in($in, 'id', 20);
-    $kind = in_array(str_in($in, 'kind'), array('last', 'raw'), true) ? str_in($in, 'kind') : 'preview';
+    $kind = in_array(str_in($in, 'kind'), array('last', 'raw', 'live', 'flash'), true) ? str_in($in, 'kind') : 'preview';
     $p = KZ_RAM . "/{$kind}_$id.jpg";
     if (!preg_match('/^[a-z0-9_]{1,20}$/', $id) || !is_file($p)) { http_response_code(404); exit; }
     header('Content-Type: image/jpeg');

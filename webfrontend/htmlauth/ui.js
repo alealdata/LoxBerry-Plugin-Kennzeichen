@@ -684,8 +684,8 @@ function vehiclesTab() {
 
 // ------------------------------------------------------------------ headlight flash and proofs
 const proofBadge = p => `<span class="kz-badge ${p.ok ? "ok" : "warn"}">${esc(p.name)}: ${p.ok ? "ja" : esc(p.why || "nein")}</span>`;
-const flashText = e => `${e.n}× aufgeblendet${e.grey ? ", Graubild" : ""}<br>${proofBadge({ name: "Kennzeichen", ok: e.plate })} ${(e.proofs || []).map(proofBadge).join(" ")} <b>${e.sent ? `Auslöser gesendet${e.close ? ": Tor zu" : ""}` : e.allowed ? "Freigabe, nichts gesendet" : "keine Freigabe"}</b>`;
-const accessOf = v => Object.assign({ flash: false, output: false, close: false, mode: "all", proofs: [] }, v.access || {});
+const flashText = e => `${e.n}× aufgeblendet${e.grey ? ", Graubild" : ""}<br>${proofBadge({ name: "Kennzeichen", ok: e.plate })} ${(e.proofs || []).map(proofBadge).join(" ")} <b>${e.sent ? `Auslöser gesendet${e.close ? ": Tor zu" : ""}` : e.allowed ? "Freigabe, nichts gesendet" : "keine Freigabe"}${!e.sent && e.why ? ": " + esc(e.why) : ""}</b>`;
+const accessOf = v => Object.assign({ flash: false, output: false, close: false, spot: false, mode: "all", proofs: [] }, v.access || {});
 // a tag that lies in the car tells about leaving and arriving (the same rule as proofs.in_car)
 const plain = t => String(t || "").replace(/[^\p{L}\p{N}_]/gu, "").toLowerCase();
 const inCar = (p, v) => p.kind !== "event" && (typeof p.car === "boolean" ? p.car : p.field === "is_online" && !!plain(p.name) && plain(p.name) === plain(v.name));
@@ -695,6 +695,19 @@ const MODES = [
   ["one", "einer der Nachweise, auch ohne Kennzeichen", "Hilft bei Nacht oder verschmutztem Kennzeichen. Ohne Kennzeichen zählt ein Nachweis nur in den 5 Minuten, nachdem er dazugekommen ist, sonst würde der Anhänger im geparkten Auto jede Lichthupe freigeben."],
   ["plate", "Kennzeichen allein oder einer der Nachweise", "<b>Unsicher:</b> Ein Kennzeichen lässt sich ausdrucken, und aufblenden kann jeder. Wer dein Kennzeichen kennt, käme damit in die Garage.", true]];
 let PROOFS = null;                                       // what exists on this LoxBerry
+// places the test with the phone has remembered for this car
+const placesOf = id => { const s = new Set(); Object.values((D.state || {}).cameras || {}).forEach(c => Object.keys((c.flash_site || {}).spots || {}).forEach(k => { if (k.startsWith(id + " ")) s.add(k.endsWith("close") ? "Wegfahren" : "Ankommen"); })); return [...s]; };
+const LIGHT = { dark: "Dunkelheit", light: "Scheinwerfer", day: "Tageslicht" };
+// lights that looked like a headlight flash but did not count
+function seenLights(cams) {
+  return cams.map(c => {
+    const s = (((D.state || {}).cameras || {})[c.id] || {}).flash_site || {}, rows = s.seen || [];
+    return `${s.locked ? `<div class="kz-alert"><b>${esc(c.name)}: Lichthupe gesperrt bis ${esc(since(s.locked))}.</b> Es gab zu viele Lichter an verschiedenen Stellen. Jedes weitere verlängert die Sperre. Das Tor lässt sich mit dem Taster öffnen.</div>` : ""}
+      ${rows.length ? `<details><summary>Verworfene Lichter${cams.length > 1 ? " " + esc(c.name) : ""} (${rows.length === 30 ? "die letzten 30" : rows.length})</summary><p><small>Sah aus wie eine Lichthupe, hat aber nicht gezählt. Fotos und Einträge werden nach 3 Tagen gelöscht.</small></p>
+        <table class="kz-table"><tr><th>Zeit</th><th>Grund</th><th>Messwerte</th><th>Foto</th></tr>${rows.map(r => `<tr><td>${esc(since(r.ts))}</td><td>${esc(r.why)}</td><td>${esc(LIGHT[r.light] || "")}, ${esc(r.rise)} Stufen heller, ${Math.round(100 * r.dark)} % Restlicht</td><td>${r.pic ? `<button class="kz-thumb" type="button" data-seen="${esc(r.k)}" aria-label="Foto vergrößern"><img loading="lazy" alt="" src="ajax.php?action=seen_image&k=${encodeURIComponent(r.k)}"></button>` : "–"}</td></tr>`).join("")}</table>
+        <div class="kz-row"><button class="kz-btn small ghost" type="button" data-seenclear="${esc(c.id)}">Alle löschen</button></div></details>` : ""}`;
+  }).join("");
+}
 async function accessCard(el, open) {
   const cars = D.config.vehicles, cams = D.config.cameras;
   if (!cars.length || !cams.length) { el.innerHTML = ""; return; }
@@ -706,11 +719,14 @@ async function accessCard(el, open) {
     <p>Das Plugin prüft, wer da ist: am Kennzeichen, am Shelly-Taster, am iPhone oder an einer anderen Anwesenheit. Blendest du dann zweimal kurz auf, sendet es den <b>Auslöser für das Tor</b> an Loxone. Jeder Versuch steht mit Bild im Protokoll.</p>
     <table class="kz-table"><tr><th>Fahrzeug</th><th>Lichthupe</th><th>Freigabe durch</th><th>Nachweise</th><th>Öffnet das Tor</th><th>Schließt beim Wegfahren</th><th></th></tr>${cars.map(short).join("")}</table>
     <p><small>Weitere Fahrzeuge trägst du oben unter „Bekannte Fahrzeuge“ ein, danach stehen sie hier.${cars.some(v => accessOf(v).flash && accessOf(v).output) ? " Für das Tor genügt in Loxone ein Eingang: <code>open</code> gilt für alle Fahrzeuge, <code>open_N</code> nur für das mit der Nummer N." : ""}${cars.some(v => accessOf(v).flash && accessOf(v).close) ? " Zum Schließen gibt es <code>close</code> und <code>close_N</code>." : ""}</small></p>
+    ${seenLights(cams)}
     ${car ? `<div class="kz-edit"><h4>${esc(car.name)} einrichten</h4><div class="kz-form">
       ${check("a-flash", a.flash || !car.access, "Bei diesem Fahrzeug auf Lichthupe achten")}
       <label>Freigabe durch<select id="a-mode">${MODES.map(m => `<option value="${m[0]}" ${(car.access ? a.mode : "any") === m[0] ? "selected" : ""}>${m[1]}</option>`).join("")}</select></label>
       ${check("a-output", a.output, "Auslöser fürs Tor an Loxone senden")}
-      ${check("a-close-door", a.close, "Beim Wegfahren das Tor mit der Lichthupe schließen")}</div>
+      ${check("a-close-door", a.close, "Beim Wegfahren das Tor mit der Lichthupe schließen")}
+      ${check("a-spot", a.spot, "Lichthupe nur am gemerkten Platz zählen lassen")}</div>
+    <p id="a-place"><small>${placesOf(car.id).length ? `Gemerkt beim Test am Handy: ${placesOf(car.id).join(", ")}.` : "Noch kein Platz gemerkt. Mach zuerst den Test am Handy, sonst geht mit diesem Haken kein Signal ans Tor."} Hält die meisten falschen Auslöser ab.</small></p>
     <div id="a-closing" class="kz-alert" ${a.close ? "" : "hidden"}><b>Nur mit Lichtschranke oder Hinderniserkennung am Tor.</b> Die Kamera sieht nicht, ob jemand im Tor steht. Verbinde <code>close</code> in Loxone nur mit „Zu“, nie mit einem Taster zum Umschalten.</div>
     <div id="a-risk"></div>
     <div id="a-list"></div>
@@ -721,7 +737,10 @@ async function accessCard(el, open) {
     <div class="kz-row"><button class="kz-btn" id="a-save">Speichern</button><button class="kz-btn ghost" id="a-close">Schließen</button></div></div>` : ""}
     <p><small>Am besten ist ein Tastendruck oder ein Anhänger, der im Auto liegt. iPhone, „Person anwesend“ und „zu Hause laut Hersteller“ melden oft erst später, und das iPhone ist auch da, wenn du schon im Haus bist. Unverschlüsselte BLE-Signale lassen sich aufzeichnen und nachmachen.</small></p>
     <p><small><b>In Loxone:</b> Mit <code>open</code> nur „Auf“ ansteuern, nie umschalten. Und nur, wenn der Torkontakt „zu“ meldet und die Alarmanlage unscharf ist. Für jedes Fahrzeug gibt es höchstens einen Auslöser je Minute.</small></p>
-    <h4>Lichthupe jetzt ausprobieren</h4>
+    <h4>Mit dem Handy testen</h4>
+    <p>Zeigt im Auto das Kamerabild, erklärt jeden Versuch und merkt sich, wo du stehen sollst. Getrennt für Dunkelheit, Scheinwerfer und Tageslicht.</p>
+    <div class="kz-row"><a class="kz-btn" href="lichthupe.php${car ? "?car=" + car.id : ""}" target="_blank" rel="noopener">Testseite öffnen</a> <span><code>${esc(new URL("lichthupe.php", location.href).href)}</code>${cbtn(new URL("lichthupe.php", location.href).href)}</span></div>
+    <h4>Schnelltest</h4>
     <div class="kz-form">${cams.length > 1 ? `<label>Kamera<select id="a-cam">${cams.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label>` : ""}
       <label>Videostrom<input id="a-video" placeholder="leer = selbst wählen (INSTAR, Shelly)"><small>rtsp://…, am besten der kleine Strom. Benutzer und Passwort kommen von der Kamera.</small></label></div>
     ${D.mail ? check("a-mail", localStorage.getItem("kz-mail") !== "0", "Ergebnis mit Bild per E-Mail schicken, an die im LoxBerry eingetragene Adresse") : `<p><small>Für eine E-Mail mit dem Ergebnis zuerst im LoxBerry unter „Mailserver“ den Versand einrichten.</small></p>`}
@@ -731,7 +750,9 @@ async function accessCard(el, open) {
   const video = () => { $("a-video").value = cam().video || ""; };
   video();
   if ($("a-cam")) $("a-cam").onchange = video;
-  const same = () => !car || JSON.stringify([$("a-flash").checked, $("a-output").checked, $("a-close-door").checked, $("a-mode").value, draft]) === before;
+  el.querySelectorAll("[data-seen]").forEach(b => { b.onclick = () => { const d = document.createElement("dialog"); d.className = "kz-big"; d.innerHTML = `<img alt="Foto zum verworfenen Licht" src="${b.querySelector("img").src}"><button class="kz-btn small" type="button">Schließen</button>`; document.body.appendChild(d); d.querySelector("button").onclick = () => d.close(); d.onclose = () => d.remove(); d.showModal(); }; });
+  el.querySelectorAll("[data-seenclear]").forEach(b => { b.onclick = () => busy(b, async () => { if (!confirm("Alle verworfenen Lichter mit Fotos löschen?") || !(await api("flash_clear", { id: b.dataset.seenclear })).ok) return; b.closest("details").remove(); toast("Gelöscht"); }); });
+  const same = () => !car || JSON.stringify([$("a-flash").checked, $("a-output").checked, $("a-close-door").checked, $("a-spot").checked, $("a-mode").value, draft]) === before;
   const leave = id => { if (same() || confirm("Änderungen verwerfen?")) accessCard(el, id); };
   let before = "";
   el.querySelectorAll("[data-car]").forEach(b => { b.onclick = () => leave(Number(b.dataset.car)); });
@@ -777,8 +798,8 @@ async function accessCard(el, open) {
     $("a-add").innerHTML = `<option value="">Bitte wählen</option>${groups.map(g => `<optgroup label="${esc(g)}">${PROOFS.map((p, i) => p.group === g ? `<option value="${i}">${esc(p.name)}${p.now ? " (gerade da)" : p.kind === "state" && p.days > 0 ? ` (letzte Meldung vor ${p.days} ${p.days === 1 ? "Tag" : "Tagen"})` : ""}</option>` : "").join("")}</optgroup>`).join("")}<option value="own">Eigenes MQTT-Thema …</option>`;
   };
   list();
-  before = car.access ? JSON.stringify([$("a-flash").checked, $("a-output").checked, $("a-close-door").checked, $("a-mode").value, draft]) : "";
-  if (!car.access) before = JSON.stringify([true, false, false, "any", []]);
+  before = car.access ? JSON.stringify([$("a-flash").checked, $("a-output").checked, $("a-close-door").checked, $("a-spot").checked, $("a-mode").value, draft]) : "";
+  if (!car.access) before = JSON.stringify([true, false, false, false, "any", []]);
   $("a-close").onclick = () => leave(0);
   $("a-add").onchange = e => {
     const v = e.target.value;
@@ -791,7 +812,7 @@ async function accessCard(el, open) {
     put(p);
   };
   $("a-save").onclick = async () => {
-    const r = await api("save_access", { id: car.id, flash: $("a-flash").checked, mode: $("a-mode").value, output: $("a-output").checked, close: $("a-close-door").checked, proofs: draft });
+    const r = await api("save_access", { id: car.id, flash: $("a-flash").checked, mode: $("a-mode").value, output: $("a-output").checked, close: $("a-close-door").checked, spot: $("a-spot").checked, proofs: draft });
     if (r.ok) { D.config = r.config; toast("Gespeichert"); accessCard(el, 0); setTimeout(async () => { if (el.isConnected) { await load(); if (el.isConnected && !$("a-list") && !$("a-test").disabled) accessCard(el, 0); } }, 2500); }
   };
   if (!PROOFS) { const r = await api("proofs"); PROOFS = r.ok ? r.list : []; }
@@ -986,6 +1007,7 @@ function loxoneTab() {
   const vals = VALS.concat(wasteText() ? [["waste_tomorrow", "Müllabfuhr morgen", "0/1"], ["waste_today", "Müllabfuhr heute", "0/1"], ["waste_done", "Müllabfuhr war da, Tonne kann herein", "0/1 bis Mitternacht"]] : [], c.courier.enabled ? services(c.courier).flatMap(([n, name, kind]) => [["courier_day_" + n, `${name} heute (Nr. ${n})`, kind === "visit" ? "0 noch nicht, 1 vorbeigefahren, 2 war da" : "0 noch nicht, 1 nichts dabei, 2 zugestellt"], ["seen_" + n, name + " erkannt", "0/1, 1 solange er da steht"]]) : [],
     c.vehicles.some(v => accessOf(v).flash && accessOf(v).output) ? [["open", "Lichthupe mit Freigabe, alle Fahrzeuge (Tor auf)", "Impuls, 3 s lang 1"]] : [],
     c.vehicles.some(v => accessOf(v).flash && accessOf(v).close) ? [["close", "Lichthupe beim Wegfahren, alle Fahrzeuge (Tor zu)", "Impuls, 3 s lang 1"]] : [],
+    c.vehicles.some(v => accessOf(v).flash) ? [["flash_why", "Was aus der Lichthupe wurde", "0 nichts, 1 auf, 2 zu, ab 10 kein Signal (siehe Hilfe)"]] : [],
     c.vehicles.map(v => ["vehicle_" + v.id, v.name + " erkannt", "0/1"]).concat(c.vehicles.flatMap(v => [["arrived_" + v.id, v.name + " eingetroffen", "Impuls 0/1"], ["left_" + v.id, v.name + " weggefahren", "Impuls 0/1"], ["present_" + v.id, v.name + " anwesend", "0/1, bleibt stehen"], ["place_" + v.id, v.name + " steht wo", "Text, nur MQTT: Name des Bereichs, „Grundstück“ oder „weg“"]].concat(accessOf(v).flash && accessOf(v).output ? [["open_" + v.id, v.name + ": Lichthupe mit Freigabe (Tor auf)", "Impuls, 3 s lang 1"]] : [], accessOf(v).flash && accessOf(v).close ? [["close_" + v.id, v.name + ": Lichthupe beim Wegfahren (Tor zu)", "Impuls, 3 s lang 1"]] : []))));
   const url = `${TRIGGER_BASE}?key=${c.trigger_key}&camera=${id0}`;
   view.innerHTML = `<div class="kz-card"><h3>1. Auslösen</h3>
@@ -1004,7 +1026,7 @@ function loxoneTab() {
     <div class="kz-row"><a class="kz-btn small ghost" href="ajax.php?action=template&kind=udp">Vorlage UDP-Eingang</a><a class="kz-btn small ghost" href="ajax.php?action=template&kind=mqtt">Vorlage MQTT-Gateway</a></div>
     <p>Vorlage in Loxone Config: Rechtsklick auf <i>Virtuelle Eingänge</i> bzw. <i>Virtuelle Ausgänge</i> → Vorlage importieren. Es reicht einer der beiden Wege. Beim MQTT-Gateway V2 das Abo <code>${esc(p)}/#</code> ${cbtn(p + "/#")} selbst anlegen.</p>
     <table class="kz-table"><tr><th>Wert</th><th>Bedeutung</th><th></th><th>UDP-Befehlserkennung</th></tr>${vals.map(v => { const r = `${id0} ${v[0]}=\\v`; return `<tr><td><code>${esc(v[0])}</code></td><td>${esc(v[1])}</td><td>${esc(v[2])}</td><td><code>${esc(r)}</code> ${cbtn(r)}</td></tr>`; }).join("")}
-    <tr class="kz-text"><td><code>vehicle</code></td><td>Name des Fahrzeugs</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>last_event</code></td><td>Letztes Kommen oder Gehen, z. B. „Enyaq eingetroffen“</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>last_delivery</code></td><td>Letzte Zustellung, z. B. „Post 28.12. 10:20“</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>courier_today</code></td><td>Alle Zusteller und Beschriftungen von heute</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>last_visit</code></td><td>Letzte eigene Beschriftung, z. B. „Müllabfuhr: Huber war da 28.12. 07:10“</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>lettering</code></td><td>Zuletzt gelesene Aufschrift</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>event_ts</code></td><td>Zeit der letzten Erkennung</td><td>Text</td><td>nur MQTT</td></tr></table>
+    <tr class="kz-text"><td><code>vehicle</code></td><td>Name des Fahrzeugs</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>flash_text</code></td><td>Ergebnis der letzten Lichthupe, z. B. „Enyaq: Kennzeichen fehlt“</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>last_event</code></td><td>Letztes Kommen oder Gehen, z. B. „Enyaq eingetroffen“</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>last_delivery</code></td><td>Letzte Zustellung, z. B. „Post 28.12. 10:20“</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>courier_today</code></td><td>Alle Zusteller und Beschriftungen von heute</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>last_visit</code></td><td>Letzte eigene Beschriftung, z. B. „Müllabfuhr: Huber war da 28.12. 07:10“</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>lettering</code></td><td>Zuletzt gelesene Aufschrift</td><td>Text</td><td>nur MQTT</td></tr><tr class="kz-text"><td><code>event_ts</code></td><td>Zeit der letzten Erkennung</td><td>Text</td><td>nur MQTT</td></tr></table>
     <p>Erkennungen stehen ${esc(c.hold_seconds)} s lang an und gehen dann auf 0 zurück.</p></div>`;
   const collect = extra => Object.assign({ mqtt_enabled: $("s-mqtt").checked, mqtt_prefix: $("s-prefix").value, udp_enabled: $("s-udp").checked, udp_ms: $("s-udpms").value, udp_port: Number($("s-udpport").value) }, extra);
   const store = async extra => { const r = await api("save_settings", { settings: collect(extra) }); if (r.ok) { D.config = r.config; toast("Gespeichert"); redraw(loxoneTab, wLoxone); } };
@@ -1022,7 +1044,7 @@ function loxoneTab() {
 const SAY = [["arrived", "Eigenes Fahrzeug eingetroffen", "{name} ist eingetroffen"], ["left", "Eigenes Fahrzeug weggefahren", "{name} ist weggefahren"],
   ["stopped", "Zusteller ist gerade da", "{name} ist da"], ["delivered", "Zustellung erfolgt", "{name} hat etwas zugestellt"], ["passed", "Zusteller vorbeigefahren", "{name} ist vorbeigefahren, heute ist nichts dabei"],
   ["here", "Eigener Eintrag ist da", "{kategorie}: {name} ist da"], ["gone", "Eigener Eintrag war da", "{kategorie}: {name} war da"], ["unknown", "Unbekanntes Fahrzeug", "Ein unbekanntes Fahrzeug ist in der Einfahrt"],
-  ["waste", "Morgen Müllabfuhr", "Morgen wird abgeholt: {name}. Bitte hinausstellen"], ["waste_done", "Müllabfuhr war da", "Die Müllabfuhr war da. Die Tonne kann herein"]];
+  ["blocked", "Lichthupe, aber das Tor bleibt zu", "Das Tor bleibt zu. {grund}"], ["waste", "Morgen Müllabfuhr", "Morgen wird abgeholt: {name}. Bitte hinausstellen"], ["waste_done", "Müllabfuhr war da", "Die Müllabfuhr war da. Die Tonne kann herein"]];
 const DAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 const askSpeech = () => askDialog("Sprachausgabe einschalten?", `<p>Loxone wandelt den Text im Internet in Sprache um. <b>Jeder angesagte Text verlässt dabei dein Haus</b>, zum Beispiel „Enyaq ist weggefahren“.</p>
     <ul><li>Daraus lässt sich ablesen, wer wann kommt und geht. Verwende bei Fahrzeugen keine vollen Personennamen.</li>
@@ -1061,7 +1083,7 @@ function speechTab() {
     <div class="kz-card"><h3>Was wird wo angesagt?</h3>
       ${t.zones.length ? `<div style="overflow-x:auto"><table class="kz-table"><tr><th>Meldung</th>${t.zones.map(z => `<th>${esc(z.name || z.input || "neu")}</th>`).join("")}<th>Text (leer = Vorschlag)</th></tr>
       ${SAY.map(([k, label, text]) => `<tr data-e="${k}"><td>${label}</td>${t.zones.map(z => `<td><input type="checkbox" data-ez="${z.id}" ${ev(k).zones.includes(z.id) ? "checked" : ""} aria-label="${esc(label + ": " + (z.name || z.input || "neu"))}"></td>`).join("")}<td><input data-t maxlength="160" style="width:100%;min-width:16em" value="${esc(ev(k).text)}" placeholder="${esc(text)}" aria-label="Text: ${esc(label)}"></td></tr>`).join("")}</table></div>
-      <p><small>Platzhalter: <code>{name}</code> Fahrzeug, Zusteller oder Müllart, <code>{kategorie}</code> Kategorie des eigenen Eintrags, <code>{zeit}</code> Uhrzeit. Ein Name, der selbst ein Kennzeichen ist, wird durch „Ein eingetragenes Fahrzeug“ ersetzt.</small></p>
+      <p><small>Platzhalter: <code>{name}</code> Fahrzeug, Zusteller oder Müllart, <code>{kategorie}</code> Kategorie des eigenen Eintrags, <code>{grund}</code> warum das Tor zu bleibt, <code>{zeit}</code> Uhrzeit. Ein Name, der selbst ein Kennzeichen ist, wird durch „Ein eingetragenes Fahrzeug“ ersetzt.</small></p>
       ${D.config.vehicles.length ? `<h4>Diese Fahrzeuge ansagen</h4><div class="kz-row">${D.config.vehicles.map(v => `<label class="kz-check"><input type="checkbox" data-car="${v.id}" ${t.skip.includes(v.id) ? "" : "checked"}> ${esc(v.name)}</label>`).join("")}</div>` : ""}${save}` : "<p>Trage zuerst oben eine Audiozone ein.</p>"}</div>
     <div class="kz-card"><h3>Sperrzeiten</h3><div class="kz-form">${check("t-quiet", t.quiet.enabled, "In diesen Zeiten nichts ansagen")}</div>
       ${t.quiet.times.length ? `<table class="kz-table"><tr><th>Tage</th><th>Von</th><th>Bis</th><th></th></tr>${t.quiet.times.map((q, i) => `<tr data-q="${i}"><td>${DAYS.map((d, n) => `<label class="kz-check" style="display:inline-block;margin-right:8px"><input type="checkbox" data-d="${n}" ${q.days.includes(n) ? "checked" : ""}> ${d}</label>`).join("")}</td><td><input type="time" data-from value="${esc(q.from)}" aria-label="Von"></td><td><input type="time" data-to value="${esc(q.to)}" aria-label="Bis"></td><td><button class="kz-btn small danger" type="button" data-qdel="${i}">Entfernen</button></td></tr>`).join("")}</table>` : "<p>Keine Sperrzeit eingetragen.</p>"}

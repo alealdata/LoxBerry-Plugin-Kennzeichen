@@ -36,14 +36,17 @@ GREY = (1, 4)                  # difference between red and blue: below it is a 
 LAMP = (0.06, 0.09)            # so far around a lamp nothing counts (part of the width and height)
 CAR_S, CAR_EDGE = 120, 0.05    # something big has driven there within this time, with a margin around it
 CAR_SIZE = 0.05                # part of the picture. The light of a car that is still round the corner moved 0.03 on a parked van (2026-12-31)
+LIVE_S = 1.0                   # so often a picture for the page on the phone
 STALL_S, OPEN_MAX = 3.0, 3        # no picture for so long: open the video anew; so many failures in a row end it
 
 
 class Flash:
     """feed(time, small BGR picture W x H) -> None or a dict"""
 
-    def __init__(self, visible=None, own=None, lamps=(), road=False):
-        """visible: cells that are not blackened (public area); own: cells of the own ground; None = all; road: also tell flashes outside of it"""
+    def __init__(self, visible=None, own=None, lamps=(), road=False, strong=STRONG, dark=DARK):
+        """visible: cells that are not blackened (public area); own: cells of the own ground; None = all; road: also tell flashes outside of it
+        strong, dark: the loosest values of all kinds of light, the service knows which one counts"""
+        self.strong, self.dark = strong, dark
         self.seen = np.ones((H, W), bool) if visible is None else visible
         self.own = self.seen if own is None else own & self.seen
         self.road = self.seen & ~self.own if road else np.zeros((H, W), bool)
@@ -76,9 +79,9 @@ class Flash:
         self.checked = t
         if min(x[3] for x in self.f) < GREY[0] and max(x[3] for x in self.f) > GREY[1]:                    # the camera has changed between night and day picture: everything became brighter or darker
             return None
-        hit = self.look(STRONG)
+        hit = self.look(self.strong)
         if not hit and self.road.any():
-            hit = self.look(STRONG, True)
+            hit = self.look(self.strong, True)
         if not hit and t >= self.told:
             hit = self.look(RISE)
             if hit:                                             # goes on looking: a real flash may follow at once
@@ -149,7 +152,7 @@ class Flash:
         light = np.clip(plain[:, wide & self.seen] - 12, 0, None).sum(axis=1)
         dark = max(float(np.median(light[a:b])) / max(1.0, min(float(np.median(light[up[i]:a])), float(np.median(light[b:down[i + 1]]))))
                    for i, (a, b) in enumerate(zip(down[:-1], up[1:])))
-        if dark > DARK:
+        if dark > self.dark:
             return None
         return {"n": int(len(up)), "dark": round(dark, 2), "ago": float(t[-1] - t[up[0]]), "at": int(up[0]), "pos": [round(float(xs.mean()) / W, 3), round(float(ys.mean()) / H, 3)],
                 "cells": int(same.sum()), "grey": bool(colourless), "road": road, "rise": int(np.median((g.max(axis=0) - low)[same]))}
@@ -252,6 +255,7 @@ def main():
     if hasattr(os, "nice"):
         os.nice(5)                                             # before the recognition: a missed picture cannot be read again
     cv2.setNumThreads(1)
+    limits = {"strong": float(req.get("strong") or STRONG), "dark": float(req.get("dark") or DARK)}
     state = {"flash": req.get("flash", True), "lamps": req.get("lamps") or [], "road": bool(req.get("road"))}
     try:
         src = Video(lambda: worker.RtspCamera(req["camera"], every=True, rate=lambda: LIGHTS if state["flash"] else FILM))
@@ -262,6 +266,7 @@ def main():
     state["until"] = begin + float(req["seconds"])
     threading.Thread(target=longer, args=(state,), daemon=True).start()
     drive, told, new = None, 0, False                          # collects pictures of the drive
+    live = 0
     keep = []                                                  # (time, picture): the one with the light on is shown in the journal
     try:
         while time.time() < state["until"]:
@@ -271,14 +276,14 @@ def main():
                 error = "Videostrom abgebrochen"
                 break
             if got is None:
-                look, keep = Flash(look.seen, look.own, look.lamps, state["road"]), []      # nothing may be compared across the gap
+                look, keep = Flash(look.seen, look.own, look.lamps, state["road"], **limits), []      # nothing may be compared across the gap
                 continue
             t, img = got
             n += 1
             if n == 1:
                 state["until"], begin = state["until"] + time.time() - begin, time.time()
                 say(type="ready", size=[img.shape[1], img.shape[0]])
-                look = Flash(*cells(req["camera"], img.shape, worker), state["lamps"], state["road"])
+                look = Flash(*cells(req["camera"], img.shape, worker), state["lamps"], state["road"], **limits)
                 if worker.turned(req["camera"], src.src.view):
                     req["out"] = ""                             # no picture: the public area would be on it
                 drive = film.Collector("" if worker.turned(req["camera"], src.src.view) else req.get("film") or "", req["camera"]["id"])
@@ -286,6 +291,12 @@ def main():
             if new and time.time() - told > 1:
                 told, new = time.time(), False
                 say(type="film")
+            if req.get("live") and req.get("out") and time.time() - live >= LIVE_S:      # "out" is empty when the public area would be on it
+                live = time.time()
+                try:
+                    worker.write_jpeg(cv2.resize(img, (960, int(img.shape[0] * 960.0 / img.shape[1]))), req["live"], 75)
+                except (OSError, worker.CameraError):
+                    pass
             if not state["flash"]:
                 continue
             if state["lamps"] != look.lamps:
@@ -298,7 +309,7 @@ def main():
             if hit:
                 hit["car"] = at_car(drive.things, t - hit["ago"], hit["pos"])
             if hit and hit["weak"]:
-                say(type="flash", ts=t - hit["ago"], need=STRONG, **hit)
+                say(type="flash", ts=t - hit["ago"], need=int(limits["strong"]), **hit)
             elif hit:
                 hits += 1
                 on = t - hit["ago"] + 0.08

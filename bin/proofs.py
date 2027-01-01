@@ -211,10 +211,10 @@ def in_car(p, vehicle):
 
 
 def clean(vehicle):
-    """settings of one vehicle: {"flash": bool, "output": bool (opens), "close": bool (closes when leaving), "mode": ..., "proofs": [...]}
+    """settings of one vehicle: {"flash": bool, "output": bool (opens), "close": bool (closes when leaving), "spot": bool (only at the remembered place), "mode": ..., "proofs": [...]}
     mode "all": plate and all proofs, "any": plate and one of them, "one": one of them, plate not needed, "plate": plate or one of them"""
     a = vehicle.get("access") if isinstance(vehicle.get("access"), dict) else {}
     ps = [p for p in a.get("proofs") or [] if isinstance(p, dict) and p.get("topic") and p.get("name")]
-    return {"flash": bool(a.get("flash")), "output": bool(a.get("output")), "close": bool(a.get("close")), "mode": a["mode"] if a.get("mode") in MODES else "all",
+    return {"flash": bool(a.get("flash")), "output": bool(a.get("output")), "close": bool(a.get("close")), "spot": bool(a.get("spot")), "mode": a["mode"] if a.get("mode") in MODES else "all",
             "proofs": [dict({"name": str(p["name"]), "topic": str(p["topic"]), "field": str(p.get("field") or ""), "value": str(p.get("value") or "1"),
                              "kind": "event" if p.get("kind") == "event" else "state"}, **({"car": True} if in_car(p, vehicle) else {})) for p in ps]}

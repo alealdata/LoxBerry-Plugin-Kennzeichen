@@ -139,7 +139,7 @@
 <ol><li>Reiter <a href="index.php?tab=vehicles">Fahrzeuge</a>, Karte „Garagentor mit der Lichthupe“: beim Fahrzeug auf <b>„Einrichten“</b> klicken.</li>
 <li>Unter „Freigabe durch“ wählen, was nötig ist (Tabelle unten).</li>
 <li>Unter „Nachweis hinzufügen“ den Taster oder eine andere Anwesenheit wählen. Die Liste zeigt, was der LoxBerry über MQTT kennt. „Jetzt“ zeigt, ob der Nachweis gerade da ist.</li>
-<li>Speichern und den <b>Lichthupen-Test</b> machen.</li>
+<li>Speichern und den <b>Lichthupen-Test</b> machen, am besten mit dem Handy.</li>
 <li>Erst wenn der Test bei Tag und bei Nacht klappt: „Auslöser fürs Tor an Loxone senden“ einschalten.</li></ol>
 <h4>Beim Wegfahren schließen</h4>
 <p>Mit <b>„Beim Wegfahren das Tor mit der Lichthupe schließen“</b> sendet das Plugin <code>close</code> statt <code>open</code>, wenn du nach dem Hinausfahren aufblendest.</p>
@@ -160,6 +160,27 @@
 <li><b>iPhone, Person oder Standort laut Hersteller:</b> melden oft erst spät. Das iPhone ist auch da, wenn du schon im Haus bist.</li>
 <li><b>Eigenes MQTT-Thema:</b> jede andere Anwesenheit, die auf dem LoxBerry per MQTT ankommt.</li></ul>
 <p>Unverschlüsselte Bluetooth-Signale lassen sich aufzeichnen und nachmachen. Wähle deshalb nicht „auch ohne Kennzeichen“, wenn dir das wichtig ist.</p>
+<h4>Wann das Tor zu bleibt</h4>
+<table class="kz-table"><tr><th><code>flash_why</code></th><th>Bedeutung</th></tr>
+<tr><td>1, 2</td><td>Signal gesendet: Tor auf, Tor zu</td></tr>
+<tr><td>10</td><td>Kennzeichen wurde nicht gelesen. Kommt nur, wenn ein Nachweis gerade neu dazugekommen ist, sonst wäre jedes fremde Licht eine Meldung.</td></tr>
+<tr><td>11</td><td>Ein Nachweis fehlt</td></tr>
+<tr><td>12, 13</td><td>Auto steht nicht am gemerkten Platz, oder es ist noch keiner gemerkt. Nur mit dem Haken „Lichthupe nur am gemerkten Platz zählen lassen“.</td></tr>
+<tr><td>14</td><td>Du fährst gerade weg. Dann öffnet die Lichthupe nie.</td></tr>
+<tr><td>15</td><td>Gesperrt: In 10 Minuten gab es Lichter an 4 verschiedenen Stellen, zum Beispiel durch Insekten oder Tropfen vor der Kamera. Die Sperre endet nach 30 Minuten Ruhe. Du bekommst dazu eine LoxBerry-Benachrichtigung.</td></tr>
+<tr><td>16</td><td>Das Signal ist bei diesem Fahrzeug ausgeschaltet</td></tr>
+<tr><td>17</td><td>Je Fahrzeug gibt es höchstens ein Signal pro Minute</td></tr>
+<tr><td>18</td><td>Beim Schließen: Das Auto ist noch am Tor, oder das Tor bewegt sich gerade</td></tr></table>
+<p>Die Zahl steht 10 Sekunden lang an, den Text dazu liefert <code>flash_text</code> über MQTT. Im Reiter <a href="index.php?tab=speech">Sprache</a> kannst du den Grund auch ansagen lassen (10 bis 13 und 15).</p>
+<p>Unter <b>„Verworfene Lichter“</b> auf der Karte „Garagentor mit der Lichthupe“ siehst du 3 Tage lang mit Foto, was wie eine Lichthupe aussah und nicht gezählt hat.</p>
+<h4>Mit dem Handy testen</h4>
+<p>Reiter <a href="index.php?tab=vehicles">Fahrzeuge</a>, Karte „Garagentor mit der Lichthupe“: <b>„Testseite öffnen“</b>. Öffne die angezeigte Adresse am Handy, solange es im WLAN ist, und melde dich wie am LoxBerry an.</p>
+<ol><li>Fahrzeug wählen und „Ankommen“ oder „Wegfahren“.</li>
+<li>Beim passenden Licht auf <b>„Testen“</b> tippen. Mach den Test einmal bei <b>Dunkelheit</b>, einmal mit eingeschalteten <b>Scheinwerfern am Haus</b> und einmal bei <b>Tageslicht</b>.</li>
+<li>Das Auto hinstellen und zweimal kurz aufblenden. Die Seite zeigt das Kamerabild und sagt bei jedem Versuch, was gepasst hat und was nicht. Du hast drei Minuten Zeit für mehrere Versuche. Ein hoher Ton heißt „Passt“, ein tiefer „Noch nicht“. Hörst du nichts, prüfe Lautstärke und Stummschalter.</li>
+<li>Passt alles, merkt sich das Plugin den Platz für dieses Licht. Es macht dazu ein Foto, damit du siehst, wie das Auto stehen soll. Im Kamerabild zeigen beim nächsten Mal ein blauer Rahmen die Stelle für das Kennzeichen und ein Kreis die für die Scheinwerfer.</li></ol>
+<p>Aus den Versuchen schlägt das Plugin <b>Werte</b> vor: wie viel heller es werden muss und wie viel Licht zwischen zwei Lichtblitzen bleiben darf. Mit „Einstellen“ änderst du sie für jedes Licht. Sie gelten auch im Alltag. Welches Licht gerade zählt, erkennt das Plugin selbst: graues Nachtbild ist Dunkelheit, Farbbild nach Sonnenuntergang ist Scheinwerfer.</p>
+<p>Während des Tests sendet diese Kamera kein Signal ans Tor, auch nicht bei einer echten Lichthupe. Der gemerkte Platz gilt nur, solange die Kamera gleich ausgerichtet ist. Foto und Messwerte bleiben auf dem LoxBerry, bis du „Gemerkten Platz löschen“ wählst. Hebst du unter „Einstellungen“ keine Bilder auf, wird kein Foto gemacht.</p>
 <h4>Richtig aufblenden</h4>
 <ul><li><b>Zwei- bis dreimal kurz</b> aufblenden, danach etwa zwei Sekunden Pause.</li>
 <li>Gezählt wird von 4 Sekunden vor bis 30 Sekunden nach dem Lesen des Kennzeichens. Du kannst also gleich beim Hinfahren aufblenden.</li>

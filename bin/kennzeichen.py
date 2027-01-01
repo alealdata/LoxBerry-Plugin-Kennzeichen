@@ -45,7 +45,7 @@ import tune
 import udp
 import waste
 
-VERSION = "0.9.30"
+VERSION = "0.9.31"
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
@@ -68,10 +68,25 @@ WASTE_FILE = os.path.join(DATADIR, "waste.json")              # which messages h
 UNKNOWN_MAX, UNKNOWN_S = 50, 7 * 86400
 VIEWS_FILE = os.path.join(DATADIR, "views.json")              # what the camera shows in other light, learned from the parked cars
 LAMPS_FILE = os.path.join(DATADIR, "lamps.json")              # places in the picture that keep flickering: no headlight flash there
+FLASH_FILE = os.path.join(DATADIR, "flash.json")              # test of the headlight flash by kind of light: own values, tries, where the car stood
 TUNE_FILE = os.path.join(DATADIR, "tune.json")                # picture settings of the camera: old values, proposal
 FOCUS_FILE = os.path.join(DATADIR, "focus.json")              # usual sharpness of each camera for each kind of light
 TUNE_WAIT_S = 5
 OWN_RE = r"^(?:dark|light|day) (?:[a-z]+=[0-9]{1,3},?){0,3}$"       # values of the user for one light
+SPOT_DIR = os.path.join(DATADIR, "spots")                     # one picture for each place: how the car has to stand for the headlight flash
+SEEN_DIR = os.path.join(DATADIR, "seen")                      # pictures of lights that were not taken for a headlight flash of an own car
+SEEN_S, SEEN_MAX = 3 * 86400, 100
+HIT_DIR = os.path.join(RAMDIR, "hits")                        # the picture of each flash until it is known what becomes of it
+HIT_S, HIT_MAX = 1800, 40
+# many flashes at different places within a short time are no headlights (35 in the night to 2027-01-01): nothing moves the door for a while
+FLURRY_N, FLURRY_S, FLURRY_LOCK_S, FLURRY_APART, FLURRY_TELL_S = 4, 600, 1800, 0.1, 12 * 3600
+SPOT_NEAR = 0.12                                # the headlights are so near to the remembered place (part of the picture width)
+# why the door does not move: number for the Miniserver, text; spoken only if the user was surely waiting for it
+WHY = {"open": (1, "Tor auf"), "close": (2, "Tor zu"), "plate": (10, "Kennzeichen fehlt"), "proof": (11, "Nachweis fehlt"), "place": (12, "Auto steht nicht am gemerkten Platz"),
+       "unknown_place": (13, "Platz noch nicht gemerkt, zuerst den Test am Handy machen"), "leaving": (14, "Beim Wegfahren wird nicht geöffnet"), "flurry": (15, "Gesperrt, zu viele Lichter in kurzer Zeit"),
+       "off": (16, "Signal ist ausgeschaltet"), "pause": (17, "Signal wurde gerade erst gesendet"), "doorway": (18, "Auto ist noch am Tor, oder das Tor bewegt sich gerade")}
+NOT_SPOKEN = ("open", "close", "leaving", "off", "pause", "doorway")
+FLASH_WORDS = {"flash-clear": r"^$", "flash-site": r"^\d{1,6} (open|close)$", "flash-forget": r"^\d{1,6} (open|close)$", "flash-own": r"^(dark|light|day)( need=\d{1,3},gap=\d{1,3})?$"}
 TESTS = {"Kameratest": "", "Kameratest dark": "dark", "Kameratest light": "light", "Kameratest day": "day"}
 SOFT_CONF = 0.5                                                # readings of an own plate below that are worthless
 COMING_S = 180                                                 # so long the headlight flash is looked for after a proof has come near
@@ -110,6 +125,9 @@ FULL_S = 60                  # resend everything every minute
 MAX_RSS_MB = 900             # restart the worker above this
 FLASH_S, FLASH_BEFORE_S = 30, 4                # a headlight flash counts this long after the plate, and a little before it was confirmed
 FLASH_TEST_S = 60
+FLASH_SITE_S = 180                              # test with the page on the phone: time to drive there and to try several times
+FLASH_LIMITS = {"need": (30, 150, 45), "gap": (20, 90, 70)}      # lowest, highest, usual: so much brighter; percent of the light that may be left between two flashes
+FLASH_NEAR = 0.05                               # the car stands where it stood before (part of the picture width)
 LAMP_N, LAMP_SPAN_S, LAMP_GAP_S, LAMP_NEAR = 4, 180, 20, 0.06      # so many weak lights at one place within an hour, over this time, count as a lamp
 LAMP_KEEP_S = 7 * 86400                        # then it is learned anew: the lamp may be gone
 OPEN_S, OPEN_PAUSE_S = 3, 60                    # length of the trigger for the gate, and the time until the next one
@@ -440,14 +458,29 @@ def learn_view(cam, view):
         log("WARNING", "Ansicht der Kamera nicht speicherbar: %s" % e)
 
 
+def flash_values(d, light):
+    """what counts as a headlight flash in this light: own values, else the usual ones"""
+    own = ((d or {}).get("own") or {}).get(light) or {}
+    return {k: own.get(k, x[2]) for k, x in FLASH_LIMITS.items()}
+
+
+def flash_advice(tries, light):
+    """values from the last tries at the own car -> dict or None. Some distance to what was measured, never looser than the limits"""
+    rows = [t for t in tries if t["light"] == light and t["place"]][-5:]
+    if not rows:
+        return None
+    want = {"need": 0.75 * min(t["rise"] for t in rows), "gap": 100 * max(t["dark"] for t in rows) + 25}
+    return {k: int(min(max(want[k], FLASH_LIMITS[k][0]), {"need": 100, "gap": FLASH_LIMITS[k][1]}[k])) for k in want}
+
+
 class Watcher:
     """bin/flash.py for one camera: looks for a headlight flash while a vehicle arrives"""
 
-    def __init__(self, cam, seconds, out, on_event, flash=True, folder="", places=(), road=False):
+    def __init__(self, cam, seconds, out, on_event, flash=True, folder="", places=(), road=False, more=None):
         self.on_event, self.end = on_event, time.time() + seconds + 25      # opening the video, also a second time
         env = dict(os.environ, HOME=MODEL_HOME, USERPROFILE=MODEL_HOME, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", ORT_DISABLE_TELEMETRY="1")
         self.p = subprocess.Popen([VENV_PY, os.path.join(BINDIR, "flash.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=DATADIR)
-        self.p.stdin.write((json.dumps({"camera": cam, "seconds": seconds, "out": out, "flash": flash, "film": folder, "lamps": list(places), "road": road}) + "\n").encode("utf-8"))      # never as argument: it holds the password
+        self.p.stdin.write((json.dumps({"camera": cam, "seconds": seconds, "out": out, "flash": flash, "film": folder, "lamps": list(places), "road": road, **(more or {})}) + "\n").encode("utf-8"))      # never as argument: it holds the password
         self.p.stdin.flush()
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -627,8 +660,8 @@ class Camera:
     def __init__(self, cid):
         self.id = cid
         self.vals = {"busy": 0, "known": 0, "unknown": 0, "vehicle_id": 0, "confidence": 0, "counter": 0, "camera_ok": 1,
-                     "courier": 0, "courier_id": 0, "delivered": 0, "passed": 0}
-        self.texts = {"vehicle": "-", "event_ts": "-", "last_event": "-", "courier_name": "-", "last_delivery": "-", "lettering": "-", "courier_today": "-", "last_visit": "-", "waste_text": "-"}
+                     "courier": 0, "courier_id": 0, "delivered": 0, "passed": 0, "flash_why": 0}
+        self.texts = {"flash_text": "-", "vehicle": "-", "event_ts": "-", "last_event": "-", "courier_name": "-", "last_delivery": "-", "lettering": "-", "courier_today": "-", "last_visit": "-", "waste_text": "-"}
         self.courier, self.said, self.day = None, {}, ""
         self.hold_until, self.last_seen, self.fails = 0, {}, 0
         self.error, self.last_scan, self.turned = "", {}, None
@@ -649,6 +682,8 @@ class Camera:
         self.scanning, self.stay, self.after, self.again = False, False, False, ""   # recognition runs, it waits for a car behind the door, only the lettering is still being read, what came meanwhile
         self.sure, self.stand = {}, []                         # how sure an own plate was read {id: (percent, time)}, where foreign cars stand [(x, y, time)]
         self.reads, self.things, self.read = [], [], {}        # from the pictures of the drive: readings of own plates, what moved where, confirmed {id: [times]}
+        self.flurry, self.locked, self.lock_told = [], 0, 0    # lights lately [(ts, pos)], no signal until, when the user was told
+        self.why_until = 0
         self.near, self.lit = {}, []                           # plates just confirmed {id: ts}, flashes not used yet
         self.at = {}                                           # where these plates were {id: (x, y, width)}
 
@@ -656,7 +691,7 @@ class Camera:
 EVENT_TEXT = {"arrived": "eingetroffen", "left": "weggefahren", "stopped": "ist da (Zusteller)", "delivered": "Zustellung erfolgt",
               "passed": "vorbeigefahren",
               "here": "ist da", "gone": "war da", "by": "vorbeigefahren", "lettering": "Aufschrift gelesen", "flash": "Lichthupe erkannt"}
-EVENT_NAME = dict(EVENT_TEXT, unknown="unbekanntes Fahrzeug", waste="morgen Abholung", waste_done="Müllabfuhr war da")
+EVENT_NAME = dict(EVENT_TEXT, unknown="unbekanntes Fahrzeug", waste="morgen Abholung", waste_done="Müllabfuhr war da", blocked="Lichthupe ohne Signal")
 
 
 def ocr_ready():
@@ -671,6 +706,8 @@ class Daemon:
         self.cams, self.jobs = {}, queue.Queue()
         self.pending, self.lock = set(), threading.RLock()
         self.worker, self.events = Worker(), read_json(EVENTS_FILE, []) or []
+        self.photo_q, self.hit_no = queue.Queue(HIT_MAX), 0    # pictures of lights that did not count
+        self.flash_all = None                                  # content of FLASH_FILE, read when it is needed
         self.notes, self.films, self.film_ts = [], set(), 0    # entries that may still be confirmed, cameras with a waiting job
         self.flash_from, self.begun = {}, time.time()          # proofs that have already started looking for the headlight flash
         self.shots, self.waste, self.waste_ts, self.tidy_ts = [], {}, 0, 0
@@ -1350,7 +1387,7 @@ class Daemon:
         except OSError:
             return
         for n in names:
-            m = re.match(r"^(?:scan|flash|flashmail|focus|focusok|tune|tunedark|tunelight|tuneday|tuneset|tuneundo|tunedayset|tunedayundo|tuneread|tuneown)\.([a-z0-9_]{1,20})$", n)
+            m = re.match(r"^(?:scan|flash|flashmail|flashsite|flashstop|flashown|flashforget|flashclear|focus|focusok|tune|tunedark|tunelight|tuneday|tuneset|tuneundo|tunedayset|tunedayundo|tuneread|tuneown)\.([a-z0-9_]{1,20})$", n)
             path = os.path.join(QUEUE_DIR, n)
             try:
                 age = time.time() - os.path.getmtime(path)
@@ -1375,6 +1412,14 @@ class Daemon:
                     if c and not c.focus.get("busy"):
                         c.focus = dict(c.focus, busy=True, text="", refused=False)
                         self.jobs.put((c.id, "Scharfstellen"))
+                elif n.startswith("flashsite."):
+                    self.flash_site(m.group(1), words)
+                elif n.startswith("flashstop."):
+                    self.flash_stop(m.group(1))
+                elif n.startswith("flashclear."):
+                    self.seen_clear(m.group(1))
+                elif n.startswith(("flashown.", "flashforget.")):
+                    self.flash_set(m.group(1), n.startswith("flashown."), words)
                 elif n.startswith("flash"):
                     self.flash_test(m.group(1), n.startswith("flashmail."))
                 else:
@@ -1885,8 +1930,9 @@ class Daemon:
             if c.lit:                                          # a flash was there before the fob was heard
                 self.match_flash(c)
 
-    def watch_flash(self, c, cam, seconds, test=False, mail=False, auto=False, lights=True):
-        """auto: nobody has asked for it, so nothing is reported when it does not work. lights=False: nobody is expected who may flash,
+    def watch_flash(self, c, cam, seconds, test=False, mail=False, auto=False, lights=True, site=None):
+        """site: {"vehicle", "kind"}, test with the page on the phone
+        auto: nobody has asked for it, so nothing is reported when it does not work. lights=False: nobody is expected who may flash,
         only pictures of the drive are collected; looking for the flash takes three times as much of the processor"""
         lights = test or lights and any(v.get("enabled", True) and v["access"]["flash"] for v in self.cfg["vehicles"])
         if c.watcher and c.watcher.alive():
@@ -1902,6 +1948,8 @@ class Daemon:
         c.flash = {"lights": lights, "running": bool(url), "test": test, "ts": int(time.time()), "hits": [], "weak": [], "fps": 0, "error": "" if url else "Adresse des Videostroms fehlt"}
         if mail:
             c.flash["mail"] = "wait"
+        if site:
+            c.flash.update(site=site, tries=[], until=int(time.time() + seconds))
         if not url or not self.worker.installed():
             c.flash.update(running=False, error=c.flash["error"] or "Erkennung ist nicht installiert")
             log("WARNING", "%s: Lichthupe: %s" % (c.id, c.flash["error"]))
@@ -1914,7 +1962,8 @@ class Daemon:
         me = c.flash                                           # a late answer of an earlier process must not change this one
         try:
             c.watcher = Watcher(dict(with_views(cam), url=url), seconds, os.path.join(RAMDIR, "flash_%s.jpg" % c.id), lambda m: self.flash_event(c, me, m), lights, FILM_DIR if self.film_on(cam) else "", lamps(c.id),
-                                any(v.get("enabled", True) and v["access"]["flash"] and v["access"]["close"] for v in self.cfg["vehicles"]))
+                                bool(site) or any(v.get("enabled", True) and v["access"]["flash"] and v["access"]["close"] for v in self.cfg["vehicles"]),
+                                dict(self.flash_loosest(c.id, bool(site)), **({"live": os.path.join(RAMDIR, "live_%s.jpg" % c.id)} if site else {})))
         except OSError as e:
             c.flash.update(running=False, error=str(e))
             self.start_mail(c, me)
@@ -1925,6 +1974,127 @@ class Daemon:
             log("INFO", "%s: Lichthupen-Test gestartet" % cid)
             self.watch_flash(c, cam, FLASH_TEST_S, True, mail)
 
+    # ---- test with the page on the phone: several tries, each one is explained; where the car stood is remembered
+    def flash_data(self, cid):
+        if self.flash_all is None:
+            self.flash_all = read_json(FLASH_FILE, {}) or {}
+        return self.flash_all.setdefault(cid, {})
+
+    def flash_keep(self):
+        try:
+            with self.lock:                                    # the video, the pictures and the recognition run in threads of their own
+                write_json(FLASH_FILE, {k: v for k, v in self.flash_all.items() if v}, 0o600)
+        except OSError as e:
+            log("WARNING", "Werte der Lichthupe nicht speicherbar: %s" % e)
+
+    def flash_loosest(self, cid, test=False):
+        """for bin/flash.py, which does not know the kind of light; a test shows what was only just missed, too"""
+        rows = [flash_values(self.flash_data(cid), m) for m in tune.MODES]
+        return {"strong": min(r["need"] for r in rows), "dark": 0.9 if test else max(r["gap"] for r in rows) / 100.0}
+
+    def flash_site(self, cid, words):
+        cam, c = next((x for x in self.cfg["cameras"] if x["id"] == cid), None), self.cams.get(cid)
+        m = re.match(r"^(\d{1,6}) (open|close)$", words)
+        v = m and next((x for x in self.cfg["vehicles"] if x["id"] == int(m.group(1))), None)
+        if not cam or not c or not v or self.cfg["consent"]["ask"]:
+            return
+        log("INFO", "%s: Lichthupen-Test am Handy gestartet: %s, %s" % (cid, v["name"], "Wegfahren" if m.group(2) == "close" else "Ankommen"))
+        try:
+            os.remove(os.path.join(RAMDIR, "live_%s.jpg" % cid))
+        except OSError:
+            pass
+        self.watch_flash(c, cam, FLASH_SITE_S, True, site={"vehicle": v["id"], "kind": m.group(2)})
+
+    def flash_stop(self, cid):
+        c = self.cams.get(cid)
+        if c and c.flash.get("site") and c.flash.get("running"):
+            c.flash = dict(c.flash, running=False, stopped=True)      # a new object: what the process still says does not count any more
+            if c.watcher:
+                c.watcher.stop()
+
+    def flash_set(self, cid, own, words):
+        """own values for one kind of light ("dark need=60,gap=50", without values: the usual ones again), or forget a place ("1 open")"""
+        if cid not in self.cams:
+            return
+        d, w = self.flash_data(cid), words.split(" ")
+        if own and w[0] in tune.MODES:
+            try:
+                new = {k: int(v) for k, v in (x.split("=") for x in w[1].split(","))} if len(w) > 1 else {}
+            except ValueError:
+                return
+            new = {k: min(max(v, FLASH_LIMITS[k][0]), FLASH_LIMITS[k][1]) for k, v in new.items() if k in FLASH_LIMITS}
+            d.setdefault("own", {}).pop(w[0], None)
+            if new:
+                d["own"][w[0]] = new
+            log("INFO", "%s: Lichthupe bei %s: %s" % (cid, tune.MODES[w[0]], "mindestens %(need)d heller, dazwischen höchstens %(gap)d %%" % flash_values(d, w[0])))
+        elif not own and len(w) == 2:
+            (d.get("spots") or {}).pop("%s %s" % (w[0], w[1]), None)
+            for m in tune.MODES:
+                try:
+                    os.remove(os.path.join(SPOT_DIR, "%s_%d_%s_%s.jpg" % (cid, int(w[0]), w[1], m)))
+                except (OSError, ValueError):
+                    pass
+        self.flash_keep()
+
+    def flash_judge(self, c, me):
+        """what was right and what was wrong with the last try; again when the plate is read after the flash"""
+        site, t = me.get("site"), (me.get("tries") or [None])[-1]
+        v = site and next((x for x in self.cfg["vehicles"] if x["id"] == site["vehicle"]), None)
+        if not t or not v or t.get("done"):
+            return
+        a, res, close = v["access"], self.proof_state(v), site["kind"] == "close"
+        ok, plate, limit = [p["ok"] for p in res], me.get("plate"), flash_values(self.flash_data(c.id), t["light"])
+        cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), {})
+        near = bool(plate) and self.at_vehicle(c, v["id"], t)
+        t["bright"], t["short"] = t["rise"] >= limit["need"], t["dark"] * 100 <= limit["gap"]
+        t["place"] = (near or t["car"] and not t["road"]) and (close or not t["road"]) and not (close and in_garage(cam, t["pos"]))
+        t["garage"] = close and in_garage(cam, t["pos"])
+        t["plate"] = near
+        t["proofs"] = [{"name": p["name"], "ok": p["ok"], "why": p["why"]} for p in res]
+        if near:
+            t["allowed"] = {"all": bool(ok) and all(ok), "any": any(ok), "one": any(ok), "plate": True}[a["mode"]]
+        else:
+            t["allowed"] = not close and a["mode"] in ("one", "plate") and t["car"] and any(self.proofs.fresh(p) for p in a["proofs"])
+        t["limit"], t["ok"] = limit, bool(t["bright"] and t["short"] and t["place"] and t["allowed"])
+        if t["place"] and not t.get("noted"):
+            t["noted"] = True
+            d = self.flash_data(c.id)
+            d["tries"] = (d.get("tries") or [])[-29:] + [{k: t[k] for k in ("ts", "light", "rise", "dark", "pos", "n", "place")}]
+            self.flash_keep()
+        if t["ok"]:
+            t["done"] = True
+            d = self.flash_data(c.id)
+            old = d.setdefault("spots", {}).setdefault("%d %s" % (v["id"], site["kind"]), {})
+            old[t["light"]] = {"ts": int(t["ts"]), "pos": t["pos"], "plate": [round(x, 4) for x in plate["at"]] if plate and plate.get("at") else None, "rise": t["rise"], "dark": t["dark"], "pic": 0}
+            self.flash_keep()
+            if self.cfg["pictures"]["days"]:                   # 0 = the user wants no pictures on the disk
+                threading.Thread(target=self.flash_photo, args=(c, old[t["light"]], "%s_%d_%s_%s.jpg" % (c.id, v["id"], site["kind"], t["light"])), daemon=True).start()
+            log("INFO", "%s: Lichthupen-Test bestanden: %s, %s, %s (Stelle %s, %d heller, dazwischen %d %%). Der Platz ist gemerkt" % (c.id, v["name"], "Wegfahren" if close else "Ankommen", tune.MODES[t["light"]], t["pos"], t["rise"], round(100 * t["dark"])))
+
+    def flash_photo(self, c, spot, name):
+        """how the car stands: the live picture right after the flash, the headlights do not dazzle any more. Foreign plates become unreadable"""
+        tmp = os.path.join(RAMDIR, "spot_%s.jpg" % c.id)
+        try:
+            shutil.copyfile(os.path.join(RAMDIR, "live_%s.jpg" % c.id), tmp)      # at once: the next one is written within a second
+            os.makedirs(SPOT_DIR, mode=0o700, exist_ok=True)
+            if self.worker.call({"cmd": "shot", "file": tmp, "out": os.path.join(SPOT_DIR, name), "vehicles": self.cfg["vehicles"], "tolerant": self.cfg["recognition"]["tolerant"],
+                                 "threads": self.cfg["recognition"]["threads"]}, 60).get("ok"):
+                spot["pic"] = int(time.time())
+                self.flash_keep()
+        except (WorkerError, OSError) as e:                    # the test itself has passed
+            log("WARNING", "%s: Kein Foto vom gemerkten Platz: %s" % (c.id, e))
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+    def flash_state(self, cid):
+        """for the page: values, advice and remembered places by kind of light"""
+        d = self.flash_data(cid)
+        tries = d.get("tries") or []
+        return {"lights": {m: {"now": flash_values(d, m), "own": m in (d.get("own") or {}), "best": flash_advice(tries, m), "ts": max([int(t["ts"]) for t in tries if t["light"] == m] or [0])} for m in tune.MODES},
+                "spots": {k: s for k, s in (d.get("spots") or {}).items() if any(k.split(" ")[0] == str(v["id"]) for v in self.cfg["vehicles"])}, "sky": tune.colour(time.time()),
+                "seen": (d.get("seen") or [])[:30], "locked": int(self.cams[cid].locked) if cid in self.cams and self.cams[cid].locked > time.time() else 0}
+
     def flash_event(self, c, me, m):
         if m["type"] == "film":
             self.film_ready(c)
@@ -1933,6 +2103,8 @@ class Daemon:
             return
         if m["type"] == "ready":
             me["ready"] = True
+            if me.get("site"):
+                self.trigger(c.id, "Lichthupen-Test")           # reads the plate of the car that stands there
         elif m["type"] == "end":
             me.update(running=False, fps=m.get("fps") or 0, error=m.get("error") or "")
             if me["error"]:
@@ -1940,6 +2112,19 @@ class Daemon:
             elif not me["hits"] and me.get("lights", True):
                 log("INFO", "%s: keine Lichthupe gesehen (%s Bilder/s)" % (c.id, me["fps"]))
             self.start_mail(c, me)
+        elif m["type"] == "flash" and me.get("site"):
+            me["tries"] = me["tries"][-9:] + [{"ts": m["ts"], "n": m["n"], "light": self.flash_light(m), "rise": m["rise"], "dark": m.get("dark", 0), "pos": m["pos"], "car": bool(m.get("car")), "road": bool(m.get("road"))}]
+            t = me["tries"][-1]
+            self.flash_judge(c, me)
+            log("INFO", "%s: Lichthupen-Test: %s, Stelle %s, %d heller, dazwischen %d %%, am Fahrzeug %s, Kennzeichen %s, Freigabe %s" % (
+                c.id, tune.MODES[t["light"]], t["pos"], t["rise"], round(100 * t["dark"]), *["ja" if t.get(k) else "nein" for k in ("place", "plate", "allowed")]))
+        elif m["type"] == "flash" and not m.get("weak") and not self.flash_counts(c, m):
+            log("INFO", "%s: Licht zählt bei %s nicht als Lichthupe (Stelle %s, %d heller, dazwischen %d %%)" % (c.id, tune.MODES[self.flash_light(m)], m["pos"], m["rise"], round(100 * m.get("dark", 0))))
+            if me.get("test"):
+                me["weak"] = (me.get("weak") or [])[-9:] + [{"ts": int(m["ts"]), "rise": m["rise"], "need": flash_values(self.flash_data(c.id), self.flash_light(m))["need"]}]
+            else:
+                self.no_flash(c, m)
+                self.reject(c, dict(m, file=self.hit_file(c)), "Werte für dieses Licht nicht erreicht")
         elif m["type"] == "flash" and m.get("weak"):
             me["weak"] = (me.get("weak") or [])[-9:] + [{"ts": int(m["ts"]), "rise": m["rise"], "need": m.get("need", 0)}]
             if me.get("test"):
@@ -1949,9 +2134,19 @@ class Daemon:
         elif m["type"] == "flash":
             me["hits"] = me["hits"][-9:] + [{"ts": int(m["ts"]), "n": m["n"], "grey": m["grey"], "road": bool(m.get("road"))}]
             log("INFO", "%s: Lichthupe: %d-mal aufgeblendet (Stelle %s, %d heller, dazwischen %d %%%s%s%s)" % (c.id, m["n"], m["pos"], m["rise"], round(100 * m.get("dark", 0)), ", Graubild" if m["grey"] else "", ", auf der Straße" if m.get("road") else "", "" if m.get("car") else ", dort ist bisher kein Fahrzeug gefahren"))
+            if not me.get("test"):
+                self.flurry(c, m)
             with self.lock:
-                c.lit = c.lit[-4:] + [dict(m, test=bool(me.get("test")))]
+                c.lit = c.lit[-4:] + [dict(m, test=bool(me.get("test")), file="" if me.get("test") else self.hit_file(c))]
             self.match_flash(c)
+
+    @staticmethod
+    def flash_light(m):
+        return "dark" if m["grey"] else tune.colour(m["ts"])
+
+    def flash_counts(self, c, m):
+        x = flash_values(self.flash_data(c.id), self.flash_light(m))
+        return m["rise"] >= x["need"] and m.get("dark", 0) * 100 <= x["gap"]
 
     def no_flash(self, c, m):
         """too weak, or no car there: when it goes on like that, it is a lamp"""
@@ -2033,6 +2228,10 @@ class Daemon:
             with self.lock:
                 c.near[vid] = time.time()
                 c.at[vid] = (track.last[0], track.last[1], track.width) if track else None
+                site = c.flash.get("site") or {}
+                if site.get("vehicle") == vid and c.flash.get("running"):
+                    c.flash["plate"] = {"ts": int(time.time()), "at": list(c.at[vid]) if track else None}
+                    self.flash_judge(c, c.flash)
             self.match_flash(c)
             cam = next((x for x in self.cfg["cameras"] if x["id"] == c.id), None)
             if cam:
@@ -2045,6 +2244,8 @@ class Daemon:
                 c.lit.remove(m)
                 if not m.get("car") and not m.get("test") and not m.get("road"):
                     self.no_flash(c, m)
+                if not m.get("test"):
+                    self.unmatched(c, m)
             for m in list(c.lit):
                 cars = [v for v in self.cfg["vehicles"] if v.get("enabled", True) and v["access"]["flash"]]
                 near = [v for v in cars if v["id"] in c.near and -FLASH_BEFORE_S <= m["ts"] - c.near[v["id"]] <= FLASH_S and self.at_vehicle(c, v["id"], m)]
@@ -2061,21 +2262,155 @@ class Daemon:
                 shut = v["id"] in out and bool(near)
                 if shut and self.in_doorway(c, m):
                     log("INFO", "%s: %s: Lichthupe zum Schließen zählt noch nicht, das Auto ist noch am Tor oder das Tor bewegt sich gerade" % (c.id, v["name"]))
+                    if not m.get("test"):
+                        self.tell_why(c, v, "doorway")
                     continue
                 plate = c.near.pop(v["id"], None) is not None and bool(near)
                 res, a = self.proof_state(v), v["access"]
                 ok = [p["ok"] for p in res]
                 allowed = {"all": plate and bool(ok) and all(ok), "any": plate and any(ok), "one": any(ok) if plate else True, "plate": True}[a["mode"]]
                 name, times = ("close", c.closed) if shut else ("open", c.opened)
-                sent = allowed and a["close" if shut else "output"] and not c.flash.get("test") and time.time() - times.get(v["id"], 0) > OPEN_PAUSE_S
+                test = bool(c.flash.get("test"))
+                why = self.why_not(c, v, m, name, allowed, plate, ok, time.time() - times.get(v["id"], 0) <= OPEN_PAUSE_S)
+                sent = not why and not test
                 if sent:                                       # before everything else: somebody is waiting at the gate
                     times[v["id"]] = time.time()
                     for k in [k for k in c.vals if re.match(r"(open|close)(_\d+)?$", k) and not k.startswith(name)]:
                         c.vals[k] = 0                          # never both at once
                     c.vals["%s_%d" % (name, v["id"])] = c.vals[name] = 1
+                if not test:
+                    self.tell_why(c, v, why or name, not shut)
+                if sent:
                     self.publish(c)
-                self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": "flash", "n": m["n"], "grey": m["grey"], "plate": plate, "proofs": [{"name": p["name"], "ok": p["ok"]} for p in res],
-                               "allowed": bool(allowed), "sent": bool(sent), **({"close": True} if shut else {})}, None, {"file": os.path.join(RAMDIR, "flash_%s.jpg" % c.id)})
+                self.entry(c, {"id": v["id"], "vehicle": v["name"], "event": "flash", **({"why": WHY[why][1]} if why else {}), "n": m["n"], "grey": m["grey"], "plate": plate, "proofs": [{"name": p["name"], "ok": p["ok"]} for p in res],
+                               "allowed": bool(allowed), "sent": bool(sent), **({"close": True} if shut else {})}, None, {"file": m.get("file") or os.path.join(RAMDIR, "flash_%s.jpg" % c.id)})
+
+    def why_not(self, c, v, m, name, allowed, plate, ok, pause):
+        """"" = the signal may be sent, else a key of WHY"""
+        a = v["access"]
+        if time.time() < c.locked:
+            return "flurry"
+        if not allowed:
+            return "proof" if plate or not any(ok) else "plate"
+        if name == "open" and self.leaving(c, v, m["ts"]):
+            return "leaving"
+        if a["spot"]:
+            at = self.at_spot(c, v, name, m)
+            if not at:
+                return "place" if at is False else "unknown_place"
+        return "off" if not a["close" if name == "close" else "output"] else "pause" if pause else ""
+
+    def at_spot(self, c, v, name, m):
+        """None: no place is remembered for this car and this direction"""
+        rows = list(((self.flash_data(c.id).get("spots") or {}).get("%d %s" % (v["id"], name)) or {}).values())
+        return any(((s["pos"][0] - m["pos"][0]) ** 2 + ((s["pos"][1] - m["pos"][1]) * 0.5625) ** 2) ** 0.5 <= SPOT_NEAR for s in rows) if rows else None
+
+    def flurry(self, c, m):
+        """lights that flash here and there: insects or drops in front of the lens, not a car"""
+        now = time.time()
+        c.flurry = [x for x in c.flurry if now - x[0] < FLURRY_S][-30:] + [(now, m["pos"])]
+        places = []
+        for _ts, p in c.flurry:
+            if all(((p[0] - q[0]) ** 2 + ((p[1] - q[1]) * 0.5625) ** 2) ** 0.5 > FLURRY_APART for q in places):
+                places.append(p)
+        if len(places) < FLURRY_N:
+            return
+        if now >= c.locked:
+            log("WARNING", "%s: %d Lichthupen an %d verschiedenen Stellen in %d Minuten: %d Minuten lang kein Signal ans Tor" % (c.id, len(c.flurry), len(places), FLURRY_S // 60, FLURRY_LOCK_S // 60))
+            if now - c.lock_told > FLURRY_TELL_S and any(v["access"]["flash"] and (v["access"]["output"] or v["access"]["close"]) for v in self.cfg["vehicles"]):
+                c.lock_told = now
+                notify("Kennzeichenerkennung: Zu viele Lichter vor der Kamera. Die Lichthupe ist gesperrt, bis %d Minuten Ruhe ist. Das Tor lässt sich weiter mit dem Taster öffnen." % (FLURRY_LOCK_S // 60))
+        c.locked = now + FLURRY_LOCK_S
+
+    def tell_why(self, c, v, key, speak=True):
+        """for the Miniserver: what has become of the flash"""
+        c.vals["flash_why"], c.texts["flash_text"] = WHY[key][0], "%s: %s" % (v["name"], WHY[key][1])
+        c.why_until = time.time() + max(3, self.cfg["hold_seconds"])
+        if key not in ("open", "close"):
+            log("INFO", "%s: %s: Lichthupe ohne Signal: %s" % (c.id, v["name"], WHY[key][1]))
+            if speak and key not in NOT_SPOKEN and v["access"]["output"]:
+                self.speak("blocked", v["name"], WHY[key][1], v["id"], True)
+
+    def unmatched(self, c, m):
+        """a light that belongs to no car. Only if the fob of an own car has just come somebody may be waiting for the door"""
+        v = next((v for v in self.cfg["vehicles"] if v.get("enabled", True) and v["access"]["flash"] and v["access"]["mode"] in ("all", "any") and m.get("car") and not m.get("road")
+                  and time.time() >= c.locked and any(self.proofs.fresh(p) for p in v["access"]["proofs"])), None)
+        if v:
+            self.tell_why(c, v, "plate")
+        self.reject(c, m, "%s: Kennzeichen fehlt" % v["name"] if v else "Auf der Straße" if m.get("road") else "Kein eigenes Auto" if m.get("car") else "Kein Auto an dieser Stelle")
+
+    def hit_file(self, c):
+        """keeps the picture of this flash: the next one overwrites it. Nothing if there is none, because the public area would be on it"""
+        try:
+            os.makedirs(HIT_DIR, mode=0o700, exist_ok=True)
+            if not self.cfg["pictures"]["days"] or len(os.listdir(HIT_DIR)) >= HIT_MAX:
+                return ""
+            self.hit_no += 1
+            name = os.path.join(HIT_DIR, "%s_%d_%d.jpg" % (c.id, int(time.time()), self.hit_no))
+            shutil.copyfile(os.path.join(RAMDIR, "flash_%s.jpg" % c.id), name)
+            return name
+        except OSError:
+            return ""
+
+    def reject(self, c, m, why):
+        d = self.flash_data(c.id)
+        row = {"k": "%d_%s" % (int(m["ts"]), secrets.token_hex(4)), "ts": int(m["ts"]), "light": self.flash_light(m), "pos": m["pos"], "rise": m["rise"], "dark": m.get("dark", 0), "why": why, "pic": 0}
+        with self.lock:
+            d["seen"] = ([row] + (d.get("seen") or []))[:SEEN_MAX]
+        self.flash_keep()
+        if m.get("file"):
+            try:
+                self.photo_q.put_nowait((c.id, row, m["file"]))
+            except queue.Full:
+                pass                                           # tidied up later
+
+    def photo_loop(self):
+        while self.running:
+            try:
+                self.seen_photo(*self.photo_q.get(timeout=1))
+            except queue.Empty:
+                pass
+
+    def seen_photo(self, cid, row, source):
+        try:
+            os.makedirs(SEEN_DIR, mode=0o700, exist_ok=True)
+            out = os.path.join(SEEN_DIR, row["k"] + ".jpg")
+            ok = self.worker.call({"cmd": "shot", "file": source, "out": out, "vehicles": self.cfg["vehicles"], "tolerant": self.cfg["recognition"]["tolerant"], "threads": self.cfg["recognition"]["threads"]}, 60).get("ok")
+            if ok and not any(r is row for r in self.flash_data(cid).get("seen") or []):
+                os.remove(out)                                 # deleted meanwhile
+            elif ok:
+                row["pic"] = 1
+                self.flash_keep()
+        except (WorkerError, OSError) as e:
+            log("WARNING", "%s: Kein Bild zum verworfenen Licht: %s" % (cid, e))
+        finally:
+            if os.path.exists(source):
+                os.remove(source)
+
+    def seen_clear(self, cid):
+        if cid in self.cams:
+            self.flash_data(cid).pop("seen", None)
+            self.flash_keep()
+            self.seen_tidy()
+
+    def seen_tidy(self):
+        """three days, then rows and pictures go; also pictures without a row"""
+        now, known = time.time(), set()
+        for cid in list(self.cams):
+            d = self.flash_data(cid)
+            rows = [r for r in d.get("seen") or [] if now - r["ts"] < SEEN_S]
+            if len(rows) != len(d.get("seen") or []):
+                d["seen"] = rows
+                self.flash_keep()
+            known.update(r["k"] + ".jpg" for r in rows)
+        for folder, old in ((SEEN_DIR, lambda n, p: n not in known or not self.cfg["pictures"]["days"]), (HIT_DIR, lambda n, p: now - os.path.getmtime(p) > HIT_S)):
+            try:
+                for n in os.listdir(folder):
+                    p = os.path.join(folder, n)
+                    if old(n, p):
+                        os.remove(p)
+            except OSError:
+                pass
 
     def proof_state(self, v):
         out = []
@@ -2713,6 +3048,8 @@ class Daemon:
                     c.vals["%s_%d" % (name, i)] = 0
                     if not any(v for k, v in c.vals.items() if k.startswith(name + "_")):
                         c.vals[name] = 0
+        if c.why_until and time.time() >= c.why_until:
+            c.why_until, c.vals["flash_why"] = 0, 0
         if c.hold_until and time.time() >= c.hold_until:
             c.hold_until = 0
             for k in c.vals:
@@ -2740,7 +3077,7 @@ class Daemon:
               "adapters": self.adapter_state(),
               "proofs": {str(v["id"]): self.proof_state(v) for v in self.cfg["vehicles"] if v["access"]["proofs"]}}
         for c in list(self.cams.values()):
-            st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan, "flash": c.flash,
+            st["cameras"][c.id] = {"values": dict(c.vals), "texts": dict(c.texts), "error": c.error, "last_scan": c.last_scan, "flash": c.flash, "flash_site": self.flash_state(c.id),
                                    "onvif": dict(self.onvif[c.id].state) if c.id in self.onvif else None, "look": c.look, "focus": c.focus, "tune": c.tune, "weather": c.weather, "picture_ts": picture_time(c.id), "turned": c.turned,
                                    "presence": {str(i): {"present": p.get("present"), "since": p.get("since", 0), "hidden": bool(p.get("hidden")), "place": c.texts.get("place_%d" % i, "")} for i, p in c.presence.items()}}
         write_json(STATE_FILE, st)
@@ -2756,6 +3093,7 @@ class Daemon:
         self.first_look(self.apply_config())
         threading.Thread(target=self.scan_loop, daemon=True).start()
         threading.Thread(target=self.speak_loop, daemon=True).start()
+        threading.Thread(target=self.photo_loop, daemon=True).start()
         last = 0
         while self.running:
             m = self._mtime()
@@ -2770,6 +3108,7 @@ class Daemon:
             if time.time() - self.tidy_ts >= 3600:
                 self.tidy_ts = time.time()
                 self.tidy_pictures()
+                self.seen_tidy()
                 self.tidy_journal()
                 for c in self.cams.values():
                     if c.saved:
@@ -2916,6 +3255,8 @@ def output_list(cfg):
     if any(v["access"]["flash"] and v["access"]["close"] for v in cfg["vehicles"]):
         out.append(("close", "Lichthupe beim Wegfahren, alle Fahrzeuge (Tor zu)"))
     out += [("close_%d" % v["id"], "%s Lichthupe beim Wegfahren (Tor zu)" % v["name"]) for v in cfg["vehicles"] if v["access"]["flash"] and v["access"]["close"]]
+    if any(v["access"]["flash"] for v in cfg["vehicles"]):
+        out.append(("flash_why", "Lichthupe Ergebnis (1 auf, 2 zu, ab 10 kein Signal)"))
     return out + [("%s_%d" % (k, v["id"]), "%s %s" % (v["name"], t)) for v in cfg["vehicles"]
                   for k, t in (("vehicle", "erkannt"), ("arrived", "eingetroffen"), ("left", "weggefahren"), ("present", "anwesend"))]
 
@@ -3042,13 +3383,15 @@ def main():
             out = {"ok": True, "message": "An %s gesendet" % z["name"]}
         elif a.action == "proofs":
             out = {"ok": True, "list": proofs.suggest(*proofs.known())}
-        elif a.action in ("trigger", "flash-test", "flash-mail", "focus", "focus-ok", "tune", "tune-dark", "tune-light", "tune-day", "tune-set", "tune-undo", "tune-day-set", "tune-day-undo", "tune-read", "tune-own"):
+        elif a.action in ("trigger", "flash-test", "flash-mail", "flash-site", "flash-stop", "flash-own", "flash-forget", "flash-clear", "focus", "focus-ok", "tune", "tune-dark", "tune-light", "tune-day", "tune-set", "tune-undo", "tune-day-set", "tune-day-undo", "tune-read", "tune-own"):
             if not re.match(r"^[a-z0-9_]{1,20}$", a.camera):
                 raise ValueError("Kamera fehlt")
             os.makedirs(QUEUE_DIR, exist_ok=True)
             if a.action == "tune-own" and not re.match(OWN_RE, a.values):
                 raise ValueError("Werte ungültig")
-            path = os.path.join(QUEUE_DIR, {"trigger": "scan.", "flash-test": "flash.", "flash-mail": "flashmail.", "focus": "focus.", "focus-ok": "focusok.", "tune": "tune.", "tune-dark": "tunedark.", "tune-light": "tunelight.", "tune-day": "tuneday.", "tune-set": "tuneset.", "tune-undo": "tuneundo.", "tune-day-set": "tunedayset.", "tune-day-undo": "tunedayundo.", "tune-read": "tuneread.", "tune-own": "tuneown."}[a.action] + a.camera)
+            if a.action in FLASH_WORDS and not re.match(FLASH_WORDS[a.action], a.values):
+                raise ValueError("Werte ungültig")
+            path = os.path.join(QUEUE_DIR, {"flash-site": "flashsite.", "flash-stop": "flashstop.", "flash-own": "flashown.", "flash-forget": "flashforget.", "flash-clear": "flashclear.", "trigger": "scan.", "flash-test": "flash.", "flash-mail": "flashmail.", "focus": "focus.", "focus-ok": "focusok.", "tune": "tune.", "tune-dark": "tunedark.", "tune-light": "tunelight.", "tune-day": "tuneday.", "tune-set": "tuneset.", "tune-undo": "tuneundo.", "tune-day-set": "tunedayset.", "tune-day-undo": "tunedayundo.", "tune-read": "tuneread.", "tune-own": "tuneown."}[a.action] + a.camera)
             tmp = "%s.%d.tmp" % (QUEUE_DIR, os.getpid())        # complete at once: the service empties the directory at any time
             with open(tmp, "w") as f:
                 f.write(a.values)
